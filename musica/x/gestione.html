@@ -56,6 +56,7 @@
 .rnota a{word-break:break-all}
 .rerr{background:rgba(255,59,48,.1);border-radius:10px;padding:10px 12px;margin:10px 0 0;font-size:14px}
 .rerr pre{white-space:pre-wrap;word-break:break-all;font-size:12px;margin:8px 0 0;color:var(--fg2)}
+#tcmd{white-space:pre-wrap;word-break:break-all;font-size:12px;background:var(--fill);border-radius:8px;padding:8px 10px;margin:10px 0 0}
 .rconf{background:var(--fill);border-radius:10px;padding:10px 12px;margin:10px 0 0}
 details.rimp{margin:10px 0 0;font-size:14px}
 details.rimp summary{color:var(--link);cursor:pointer}
@@ -101,6 +102,10 @@ details.rimp summary{color:var(--link);cursor:pointer}
   <h2 class="h2">Ascolti in Atlante</h2>
   <p class="small">Le stesse classifiche che vedono tutti: di una persona si vede solo quello che ha scelto di condividere.</p>
   <div class="list" id="alist"></div>
+  <div id="trasloco">
+    <h2 class="h2">Atlante nel cloud</h2>
+    <div class="card" id="tcard"><p class="sub">Un momento…</p></div>
+  </div>
   <div id="rete">
     <h2 class="h2">Rete</h2>
     <p class="small">Tailscale sul Mac mini. Il VPN del telefono non si accende da qui (iPhone e Android non lo permettono alle app web): si accende dall'app Tailscale, con la <a href="rete.html">guida per il telefono</a>.</p>
@@ -456,6 +461,48 @@ function testiConferma(j, corpo) {
   }
   leggi();
   setInterval(() => { if (document.visibilityState === 'visible' && !conferma && !occupato) leggi(); }, 15000);
+})();
+</script>
+<script>
+// ----- Atlante nel cloud (api/extra/trasloco/stato): dal Mac mini a un server gratuito, vedi server/cloud/LEGGIMI.md -----
+// Prima la riga da incollare in Oracle Cloud Shell; poi la copia dal Mac (come la racconta il cloud); alla fine «il Mac
+// si può spegnere». Sul server del cloud, dopo il passaggio: da quando Atlante risponde da lì.
+(() => {
+  'use strict';
+  const $ = AX.$, esc = AX.esc;
+  const COMANDO = 'curl -fsSL https://raw.githubusercontent.com/samuelemanfredi/atlante/main/musica/server/cloud/oracle.sh | bash';
+  const GUIDA = 'https://github.com/samuelemanfredi/atlante/blob/main/musica/server/cloud/LEGGIMI.md';
+  const gb = b => ((b || 0) / 1073741824).toLocaleString('it-IT', {maximumFractionDigits:1});
+  const giorno = t => new Date(t * 1000).toLocaleDateString('it-IT', {day:'numeric', month:'long', year:'numeric'});
+  function testo(s) {
+    if (s.luogo === 'cloud') return '<p class="sub"><span class="pill ok">nel cloud</span> Atlante risponde dal server gratuito nel cloud' +
+      (s.fatto && s.fatto.quando ? ' dal ' + esc(giorno(s.fatto.quando)) : '') + '. Il Mac mini si può spegnere.</p>';
+    if (s.ceduto && s.ceduto.fatto) return '<p class="sub"><span class="pill ok">fatto</span> Atlante ora risponde dal cloud, allo stesso indirizzo. ' +
+      'Il Mac mini (ora «' + esc(s.ceduto.nuovo) + '» nella rete Tailscale) si può spegnere.</p>';
+    if (s.bloccato) return '<p class="sub"><span class="pill warn">passaggio</span> Il server nel cloud sta prendendo il posto del Mac mini: un minuto.</p>';
+    if (s.copia) {
+      const c = s.copia, pc = c.byte ? Math.min(100, Math.floor(100 * (c.byte_fatti || 0) / c.byte)) : 0;
+      return '<p class="sub"><span class="pill">copia ' + pc + '%</span> ' + esc(c.testo || '') + '</p>' +
+        '<p class="small">' + gb(c.byte_fatti) + ' GB di ' + gb(c.byte) + ' GB copiati dal Mac mini. Lascialo acceso finché non ha finito: ' +
+        'poi il cloud prende il suo posto da solo, quando nessuno sta ascoltando.</p>';
+    }
+    return '<p class="sub">Atlante può girare su un server gratuito per sempre (Oracle Cloud), così il Mac mini si può spegnere, senza abbonamenti. ' +
+      'Servono tre cose, una volta sola: l\'account Oracle, questa riga in Cloud Shell e il link di Tailscale che compare alla fine.</p>' +
+      '<pre id="tcmd">' + esc(COMANDO) + '</pre><div class="btns"><button class="btn sm pri" id="tcopia">Copia la riga</button>' +
+      '<a class="btn sm" target="_blank" rel="noopener" href="' + GUIDA + '">Guida</a></div>';
+  }
+  async function leggi() {
+    let s;
+    try { s = await AX.api('trasloco/stato', {timeout:20000}); }
+    catch (e) { $('tcard').innerHTML = '<p class="sub">Non riesco a leggere il trasloco: ' + esc(e.message) + '</p>'; return; }
+    $('tcard').innerHTML = testo(s || {});
+    if ($('tcopia')) $('tcopia').onclick = async () => {
+      try { await navigator.clipboard.writeText(COMANDO); AX.toast('Riga copiata'); }
+      catch (e) { AX.toast('Tienila premuta per copiarla'); }
+    };
+  }
+  leggi();
+  setInterval(() => { if (document.visibilityState === 'visible') leggi(); }, 30000);
 })();
 </script>
 <script>

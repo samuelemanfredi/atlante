@@ -298,3 +298,15 @@ Le soste si scelgono con la programmazione dinamica sulle colonnine CCS lungo la
 rapide, Ionity prima): il costo è la fascia d'arrivo (0 all'ideale 33%; 25–33% preferita; 20–25% e 33–45% tollerate solo
 se convengono; sotto il 20% mai), i minuti di ricarica (curva della ID. Buzz, batteria scaldata o fredda), le deviazioni e
 8 punti per ogni sosta; le aree di servizio della carreggiata opposta (in autostrada, a sinistra entro 400 m) si scartano.
+
+## Atlante nel cloud: il trasloco dal Mac mini (Gestione → «Atlante nel cloud»; vedi `server/cloud/LEGGIMI.md`)
+Un server gratuito (Oracle Cloud) copia dal Mac, nella rete Tailscale, stato e musica negli stessi percorsi; poi prende il
+nome del Mac (`mac-mini-di-samuele` → il Mac diventa `mac-mini-di-samuele-casa`): l'app resta allo stesso indirizzo.
+Solo Samuele; `elenco`, `file` e `passa` solo dalla rete Tailscale o dal Mac stesso (mai da Internet).
+
+| Metodo | Percorso | Risposta |
+|---|---|---|
+| GET | `trasloco/stato` | sul Mac `{luogo:'mac', bloccato:''\|'passaggio'\|'fatto', ceduto:{vecchio, nuovo, dominio, fatto}\|null, copia:{fase, testo, file, fatti, byte, byte_fatti, senza_spazio, errori}\|null, visto}`; sul cloud dopo il passaggio `{luogo:'cloud', fatto:{quando, nome, mac}}` |
+| GET | `trasloco/elenco` | `{versione, home, argv, ambiente, porta, nome, serve, suonano, sistema, aree:[{nome:'stato'\|'musica'\|'altro'\|'film', radice, solo?, esiste, mancante, file:[[percorso, byte, data_ns] \| [percorso, -1, 0, collegamento]]}]}` (gzip se chiesto) |
+| GET | `trasloco/file?a=<radice>&r=<percorso>` | il file, con Range e `X-Atlante-Mtime-Ns` |
+| POST | `trasloco/passa` `{fase:'blocca'\|'cedi'\|'annulla'\|'fatto'\|'avanza', stato?, cloud?}` | `{ok, …}`; durante il passaggio (e dopo) le altre richieste che cambiano qualcosa rispondono 503 |

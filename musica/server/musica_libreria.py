@@ -47,6 +47,10 @@ Playlist di Atlante (playlist tematiche per tutti), «Per ritmo» e «Crea con l
 generi (MusicBrainz), BPM ed energia (dall'audio) di ogni brano, acceso di serie (ATLANTE_TEMATICHE=0 lo spegne). Le
 regole delle playlist sono in playlist-atlante.json; le proprie modifiche in <cache>/tematiche/regole.json.
 
+Nel cloud gratuito, con il Mac mini spento (server/cloud/LEGGIMI.md): `--cloud <cartella>` è il servizio sulla macchina di
+Oracle Cloud. Prima copia dal Mac (api/extra/trasloco, nella rete Tailscale) stato e musica negli stessi percorsi, poi
+prende il nome del Mac nella rete Tailscale e parte con le sue stesse opzioni: l'app non cambia indirizzo.
+
 Testi e karaoke (api/extra/testi, vedi x/CONTRATTO.md): il testo a tempo del brano che suona, dal file o da LRCLIB.
 Il lavoro su tutta la libreria (i testi di tutti i brani e, con Whisper, le parole a tempo dalla voce) parte solo da
 Gestione → Testi e karaoke, a bassa priorità e un brano alla volta; da lì si mette anche in pausa.
@@ -16661,6 +16665,8 @@ def _instrada(h, metodo, parti, corpo):
         _ascoltati(h, metodo, resto, corpo)
     elif cosa == "gestione":
         _gestione(h, metodo, resto, corpo)
+    elif cosa == "trasloco":   # il trasloco nel cloud: solo Samuele, dalla rete Tailscale (vedi la sua sezione)
+        _trasloco_rotte(h, metodo, resto, corpo)
     elif cosa == "classifiche" and not resto:   # le classifiche come playlist, per tutti (anche gli invitati)
         solo("GET")
         _json(h, CL.classifiche_app() if CL else {"classifiche": []})
@@ -16837,6 +16843,7 @@ def gestisci_extra(h, metodo=None):
             raise ErroreExtra(404, "Richiesta sconosciuta: un indirizzo con due api/extra/")
         if metodo in ("POST", "DELETE", "PUT", "PATCH") and not _stessa_origine(h):
             raise ErroreExtra(403, "Richiesta da un altro sito: rifiutata")
+        _trasloco_controlla(metodo, parti)   # durante il passaggio al cloud (e dopo) il Mac non cambia più niente
         h._grezzo = dati   # PUT: i byte di un pezzo di file o di una copertina; POST: i pezzi cifrati della chat
         corpo = _da_json(dati) if metodo == "POST" and not _byte_grezzi(h) and not _corpo_testo(parti) else {}
         _instrada(h, metodo, parti, corpo)
@@ -19060,6 +19067,946 @@ def _imposta_password(file):
     return 0
 
 
+# ---------- trasloco nel cloud ----------
+#
+# 27/11/2026: Atlante gira anche su una macchina Linux gratuita nel cloud (Oracle Cloud Always Free: 2 processori Arm,
+# 12 GB di memoria, 200 GB di disco, 10 TB di traffico al mese; vedi server/cloud/LEGGIMI.md), così il Mac mini si può
+# spegnere. La macchina nuova entra nella rete Tailscale di Samuele e copia dal Mac, con le rotte qui sotto, quello che
+# serve: lo stato (la cartella della cache: indice, copertine, account, playlist, testi, BPM, chat…), la musica e il
+# resto, negli STESSI percorsi assoluti del Mac (anche /Users/… e /Volumes/…). Così gli id dei brani, che vengono dal
+# percorso del file, restano gli stessi: preferiti, playlist e brani salvati sull'iPhone non cambiano.
+# Quando la copia è completa e nessuno ascolta, il passaggio: il Mac si ferma per le modifiche («blocca»), il cloud copia
+# le ultime cose, il Mac cede il suo nome nella rete Tailscale (mac-mini-di-samuele → mac-mini-di-samuele-casa, «cedi»)
+# e il cloud lo prende. L'indirizzo dell'app resta lo stesso (anche l'icona sulla schermata Home dell'iPhone) e da lì in
+# poi risponde il cloud. Se un passo non riesce si torna indietro (il Mac riprende il suo nome e riparte, «annulla») e il
+# cloud riprova più tardi; se il cloud sparisce a metà, il Mac fa lo stesso da solo dopo TRASLOCO_BLOCCO_MAX secondi.
+#
+#   GET  api/extra/trasloco/elenco          le aree da copiare con i loro file, le opzioni del server, la cartella di
+#                                           casa, gli indirizzi di Tailscale (serve e funnel) e quanti ascoltano
+#   GET  api/extra/trasloco/file?a=&r=      un file (a: la radice dell'area, r: il percorso dentro), con Range
+#   POST api/extra/trasloco/passa {fase}    blocca | cedi | annulla | fatto | avanza (vedi _trasloco_passa)
+#   GET  api/extra/trasloco/stato           a che punto è il trasloco
+# Solo Samuele e solo dalla rete Tailscale o dal Mac stesso: da Internet no, nemmeno con il biscotto.
+# Un file dell'elenco è [percorso relativo, byte, data in ns] e, per un collegamento simbolico (le playlist del Mac sono
+# cartelle di collegamenti ai brani), [percorso relativo, -1, 0, dove punta]: sul cloud si rifà uguale.
+
+TRASLOCO_V = 1
+TRASLOCO_MARGINE_GB = 8                 # spazio che la copia lascia sempre libero sul disco del cloud
+TRASLOCO_ATTESA = 600                   # secondi tra un giro e l'altro quando non c'è niente di nuovo o il Mac tace
+TRASLOCO_SILENZIO_MAX = 7200            # il passaggio aspetta che nessuno ascolti dal Mac, al più 2 ore
+TRASLOCO_BLOCCO_MAX = 900               # il Mac fermo per il passaggio: al più 15 minuti, poi riparte da solo
+TRASLOCO_PORTE = (443, 8448, 10000)     # dove il cloud cerca Atlante sul Mac, dentro la rete Tailscale
+TRASLOCO_NOME_CLOUD = "atlante-cloud"   # il nome del cloud nella rete Tailscale fino al passaggio
+TRASLOCO_SUFFISSO_MAC = "-casa"         # il nome che il Mac prende al passaggio: <il suo nome>-casa
+# file che non si copiano mai: lavori a metà e file temporanei; e, dalla cache, i file temporanei dei moduli, l'audio
+# ascoltato prima di scaricarlo e gli ambienti Python del modulo dell'auto (programmi per Mac: il cloud li rifà da solo)
+_TRASLOCO_SALTA = re.compile(r"(?:^|/)(?:__pycache__|\.DS_Store)(?:/|$)|\.(?:tmp|part|trasloco-parte)$")
+_TRASLOCO_SALTA_STATO = re.compile(r"^(?:extra/tmp|extra/ascolta|auto/python|auto/pythons|auto/strumenti)(?:/|$)"
+                                   r"|^trasloco\.json$")   # lo stato del trasloco è del Mac, non del cloud
+# opzioni del server del Mac che sul cloud non valgono (l'app, i certificati, il disco di backup) e variabili d'ambiente
+# che restano quelle del cloud (ascolta solo su 127.0.0.1: davanti c'è tailscale serve)
+_TRASLOCO_OPZIONI_NO = {"--app": 1, "--cert": 1, "--chiave": 1, "--backup-dir": 1, "--cloud": 1,
+                        "--imposta-password": 0, "--idee-nuove": 0}
+_TRASLOCO_AMBIENTE_NO = ("ATLANTE_ASCOLTO", "ATLANTE_BACKUP_DIR", "ATLANTE_IP_MAC", "ATLANTE_REPO", "ATLANTE_APP",
+                         "ATLANTE_SERVIZIO", "ATLANTE_RAMO", "ATLANTE_PORTA", "ATLANTE_CLOUD", "ATLANTE_TRASLOCO_DA")
+_TRASLOCO = {"bloccato": 0.0, "ceduto": None, "porta": 8790, "argv": [], "avanza": None, "visto": 0.0,
+             "blocco": threading.RLock()}
+
+
+class ErroreTrasloco(Exception):
+    pass
+
+
+def _trasloco_file_stato():
+    return os.path.join(_cart("cache"), "trasloco.json")
+
+
+def _trasloco_carica():
+    """All'avvio del server del Mac: se il nome è già passato al cloud, il Mac resta fermo per le modifiche. Sul cloud
+    (ATLANTE_CLOUD) mai: lì il server è quello vero."""
+    if os.environ.get("ATLANTE_CLOUD"):
+        return
+    try:
+        with open(_trasloco_file_stato(), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return
+    if isinstance(d, dict) and d.get("fatto") and d.get("vecchio") and d.get("nuovo"):
+        _TRASLOCO["ceduto"] = d
+
+
+def _trasloco_aree():
+    """Le aree da copiare, in ordine: lo stato (la cache), la musica, il resto, i film per ultimi (sono i più grandi):
+    [{"nome", "radice"}] e, per i file sciolti, {"nome", "radice", "solo": [nomi dei file]}. Una radice già in elenco
+    non si ripete; un file sciolto che sta già in un'area non si ripete."""
+    voci = [("stato", _cart("cache"), None)]
+    for r in (getattr(LIB, "cartelle", None) or []):
+        voci.append(("musica", r, None))
+    for k in ("libri_dir", "video_dir", "controllo_dir", "tolti_dir"):
+        if CONF.get(k):
+            voci.append(("altro", _cart(k), None))
+    if CLIP is not None:
+        voci.append(("altro", CLIP.dir, None))
+        if CLIP.file_piano:
+            voci.append(("altro", os.path.dirname(os.path.abspath(CLIP.file_piano)), os.path.basename(CLIP.file_piano)))
+    if PLAYLIST_MAC is not None:
+        if PLAYLIST_MAC.cartella:
+            voci.append(("altro", PLAYLIST_MAC.cartella, None))
+        if PLAYLIST_MAC.radio:
+            voci.append(("altro", os.path.dirname(PLAYLIST_MAC.radio), os.path.basename(PLAYLIST_MAC.radio)))
+    if CONF.get("film_dir"):
+        voci.append(("film", _cart("film_dir"), None))
+    aree = []
+    for nome, radice, solo in voci:
+        radice = os.path.abspath(os.path.expanduser(radice))
+        intere = [a["radice"] for a in aree if "solo" not in a]
+        if solo is None:
+            if radice not in intere:
+                aree.append({"nome": nome, "radice": radice})
+            continue
+        if any(radice == r or _dentro(radice, r) for r in intere):
+            continue
+        a = next((a for a in aree if a.get("solo") is not None and a["radice"] == radice), None)
+        if a is None:
+            aree.append({"nome": nome, "radice": radice, "solo": [solo]})
+        elif solo not in a["solo"]:
+            a["solo"].append(solo)
+    return aree
+
+
+def _trasloco_voce(p, rel):
+    """[rel, byte, data in ns] di un file normale, [rel, -1, 0, dove punta] di un collegamento; None per il resto."""
+    try:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            return [rel, -1, 0, os.readlink(p)]
+    except OSError:
+        return None
+    return [rel, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
+
+
+def _trasloco_salta(area, rel):
+    return bool(_TRASLOCO_SALTA.search(rel) or (area["nome"] == "stato" and _TRASLOCO_SALTA_STATO.search(rel)))
+
+
+def _trasloco_file(area, radici):
+    """I file dell'area (vedi sopra). Le cartelle che sono la radice di un'altra area stanno solo in quella; fuori dallo
+    stato niente file e cartelle nascosti (come nella libreria)."""
+    radice, solo, stato_ = area["radice"], area.get("solo"), area["nome"] == "stato"
+    out = []
+    if not os.path.isdir(radice):
+        return out
+    if solo is not None:
+        for n in solo:
+            v = _trasloco_voce(os.path.join(radice, n), n)
+            if v and v[1] >= 0:
+                out.append(v)
+        return out
+    altre = {r for r in radici if r != radice}
+    for cart, sotto, files in os.walk(radice):
+        rel_c = os.path.relpath(cart, radice).replace(os.sep, "/")
+        rel_c = "" if rel_c == "." else rel_c + "/"
+        tieni = []
+        for s in sorted(sotto):
+            p = os.path.join(cart, s)
+            if p in altre or (not stato_ and s.startswith(".")) or _trasloco_salta(area, rel_c + s):
+                continue
+            if os.path.islink(p):   # una cartella collegata: si rifà il collegamento, dentro non si entra
+                v = _trasloco_voce(p, rel_c + s)
+                if v:
+                    out.append(v)
+                continue
+            tieni.append(s)
+        sotto[:] = tieni
+        for n in sorted(files):
+            rel = rel_c + n
+            if (not stato_ and n.startswith(".")) or _trasloco_salta(area, rel):
+                continue
+            v = _trasloco_voce(os.path.join(cart, n), rel)
+            if v:
+                out.append(v)
+    return out
+
+
+def _trasloco_mancante(radice, file):
+    """Un'area di musica che sul Mac adesso non c'è (disco scollegato, o montato male e vuoto) ma che la libreria conosce:
+    finché è così il passaggio non si fa e sul cloud non si cancella niente."""
+    if file:
+        return False
+    vecchie = getattr(LIB, "vecchie", None) or {}
+    return any(_dentro(p, radice) for p in vecchie)
+
+
+def _trasloco_elenco():
+    aree = _trasloco_aree()
+    radici = [a["radice"] for a in aree if "solo" not in a]
+    for a in aree:
+        a["file"] = _trasloco_file(a, radici)
+        a["esiste"] = os.path.isdir(a["radice"])
+        a["mancante"] = a["nome"] == "musica" and _trasloco_mancante(a["radice"], a["file"])
+    serve = []
+    if _tailscale_programma():
+        conf, _ = _tailscale_json(["funnel", "status", "--json"])
+        if conf is None:
+            conf, _ = _tailscale_json(["serve", "status", "--json"])
+        serve = _rete_serve(conf) if conf else []
+    return {"versione": TRASLOCO_V, "home": os.path.expanduser("~"), "argv": list(_TRASLOCO["argv"]),
+            "ambiente": {k: v for k, v in os.environ.items() if k.startswith("ATLANTE_") and k not in _TRASLOCO_AMBIENTE_NO},
+            "porta": _TRASLOCO["porta"], "nome": _nome_tailscale(), "serve": serve, "suonano": DISP.suonano(),
+            "sistema": sys.platform, "aree": aree, "ora": time.time()}
+
+
+def _trasloco_file_rotta(h):
+    q = parse_qs(urlsplit(h.path).query)
+    radice, rel = (q.get("a") or [""])[0], (q.get("r") or [""])[0]
+    area = next((a for a in _trasloco_aree() if a["radice"] == radice), None)
+    if area is None:
+        raise ErroreExtra(404, "Area sconosciuta")
+    parti = rel.split("/")
+    if not rel or "\x00" in rel or any(x in ("", ".", "..") for x in parti):
+        raise ErroreExtra(400, "Percorso non valido")
+    if area.get("solo") is not None and rel not in area["solo"]:
+        raise ErroreExtra(404, "File sconosciuto")
+    p = os.path.join(radice, *parti)
+    vero = os.path.realpath(p)
+    if not _dentro(vero, os.path.realpath(radice)):   # un collegamento verso fuori dall'area: no
+        raise ErroreExtra(404, "File sconosciuto")
+    try:
+        st = os.stat(vero)
+    except OSError:
+        raise ErroreExtra(404, "File sconosciuto")
+    if not stat.S_ISREG(st.st_mode):
+        raise ErroreExtra(404, "File sconosciuto")
+    _invia_file(h, vero, "application/octet-stream", {"X-Atlante-Mtime-Ns": str(st.st_mtime_ns)})
+
+
+def _trasloco_bloccato():
+    """"fatto" se il nome è già passato al cloud, "passaggio" se il Mac è fermo per il passaggio (da meno di
+    TRASLOCO_BLOCCO_MAX secondi), "" se no."""
+    c = _TRASLOCO["ceduto"]
+    if c and c.get("fatto"):
+        return "fatto"
+    b = _TRASLOCO["bloccato"]
+    return "passaggio" if b and time.time() - b < TRASLOCO_BLOCCO_MAX else ""
+
+
+def _trasloco_controlla(metodo, parti):
+    """Durante il passaggio (e dopo) il Mac non accetta modifiche: andrebbero perse. Le richieste che leggono passano."""
+    if metodo not in ("POST", "PUT", "DELETE", "PATCH") or parti[:1] == ["trasloco"]:
+        return
+    b = _trasloco_bloccato()
+    if b == "fatto":
+        raise ErroreExtra(503, "Atlante ora è nel cloud: questo è il Mac, che non cambia più niente")
+    if b:
+        raise ErroreExtra(503, "Atlante si sta trasferendo nel cloud: riprova tra un minuto")
+
+
+def _trasloco_nome_mio():
+    """(nome, dominio) del Mac nella rete Tailscale, letti adesso: ("mac-mini-di-samuele", "tail1b5bf3.ts.net")."""
+    st, _ = _tailscale_json(["status", "--json"])
+    dns = _nome_host(str(((st or {}).get("Self") or {}).get("DNSName") or ""))
+    nome, _, dominio = dns.partition(".")
+    return nome, dominio
+
+
+def _trasloco_cambia_nome(nome, aspetta=30.0, passo=1.0):
+    """`tailscale set --hostname=<nome>`, poi aspetta (al più `aspetta` secondi) che il nome nella rete sia proprio
+    quello. True se è successo; False se Tailscale dice di no o il nome resta un altro (scelto a mano nel pannello, o
+    ancora di un altro dispositivo: allora Tailscale dà «<nome>-1»)."""
+    if not _tailscale_programma():
+        return False
+    codice, _, _ = _tailscale(["set", "--hostname=" + nome], TEMPO_TAILSCALE_CAMBIO)
+    if codice != 0:
+        return False
+    fine = time.monotonic() + aspetta
+    while True:
+        if _trasloco_nome_mio()[0] == nome:
+            with _NOME_TS_BLOCCO:
+                _NOME_TS.update(letto=None)   # il nome nuovo vale subito (controlla_host)
+            return True
+        if time.monotonic() >= fine:
+            return False
+        time.sleep(passo)
+
+
+def _trasloco_salva():
+    c = _TRASLOCO["ceduto"]
+    p = _trasloco_file_stato()
+    try:
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(c or {}, f, ensure_ascii=False)
+        os.replace(p + ".tmp", p)
+    except OSError as e:
+        print("Atlante: trasloco non salvato: %s" % e, flush=True)
+
+
+def _trasloco_scadenza(c):
+    """Dopo «cedi» il Mac aspetta «fatto» al più TRASLOCO_BLOCCO_MAX secondi. Se non arriva: se il suo nome vecchio ora è
+    di un altro dispositivo, il cloud l'ha preso (e «fatto» si è perso per strada): il passaggio è fatto; se no riprende
+    il suo nome e riparte."""
+    fine = c["t"] + TRASLOCO_BLOCCO_MAX
+    while time.time() < fine:
+        if _TRASLOCO["ceduto"] is not c or c.get("fatto"):
+            return
+        time.sleep(min(5.0, max(0.1, fine - time.time())))
+    with _TRASLOCO["blocco"]:
+        if _TRASLOCO["ceduto"] is not c or c.get("fatto"):
+            return
+        st, _ = _tailscale_json(["status", "--json"])
+        altri = ((st or {}).get("Peer") or {}).values() if isinstance((st or {}).get("Peer"), dict) else []
+        if any(_nome_host(str(p.get("DNSName") or "")).split(".")[0] == c["vecchio"] for p in altri if isinstance(p, dict)):
+            c["fatto"] = True
+            _trasloco_salva()
+            print("Atlante: il nome %s è passato al cloud" % c["vecchio"], flush=True)
+            return
+        _trasloco_cambia_nome(c["vecchio"])
+        _TRASLOCO.update(ceduto=None, bloccato=0.0)
+        print("Atlante: passaggio al cloud non finito, il Mac riprende il nome %s" % c["vecchio"], flush=True)
+
+
+def _trasloco_passa(corpo):
+    """Le fasi del passaggio, chieste dal cloud:
+    blocca   il Mac non accetta più modifiche (al più TRASLOCO_BLOCCO_MAX secondi, poi riparte da solo);
+    cedi     il Mac prende il nome <il suo nome>-casa nella rete Tailscale e lascia il suo al cloud;
+    annulla  il Mac riprende il suo nome e riparte (il cloud ha avuto un problema);
+    fatto    il cloud ha preso il nome: il Mac resta fermo per le modifiche (anche dopo un riavvio);
+    avanza   il cloud dice a che punto è la copia (si vede in trasloco/stato)."""
+    fase = corpo.get("fase") if isinstance(corpo, dict) else None
+    with _TRASLOCO["blocco"]:
+        _TRASLOCO["visto"] = time.time()
+        c = _TRASLOCO["ceduto"]
+        if fase == "avanza":
+            a = corpo.get("stato")
+            _TRASLOCO["avanza"] = dict(a, t=time.time()) if isinstance(a, dict) else None
+            return {"ok": True}
+        if fase == "blocca":
+            if c:
+                raise ErroreExtra(409, "Il nome del Mac è già passato al cloud")
+            _TRASLOCO["bloccato"] = time.time()
+            return {"ok": True, "suonano": DISP.suonano()}
+        if fase == "cedi":
+            if c:
+                if c.get("fatto"):
+                    raise ErroreExtra(409, "Il nome del Mac è già passato al cloud")
+                return {"ok": True, "vecchio": c["vecchio"], "nuovo": c["nuovo"], "dominio": c["dominio"]}
+            if _trasloco_bloccato() != "passaggio":
+                raise ErroreExtra(409, "Prima il Mac va fermato per il passaggio (fase «blocca»)")
+            if not _tailscale_programma():
+                raise ErroreExtra(503, "Tailscale non è installato sul Mac mini")
+            vecchio, dominio = _trasloco_nome_mio()
+            if not vecchio or not dominio:
+                raise ErroreExtra(503, "Il nome del Mac nella rete Tailscale non si legge")
+            nuovo = (vecchio + TRASLOCO_SUFFISSO_MAC)[:63]
+            aspetta = _numero_ambiente("ATLANTE_TRASLOCO_ATTESA_NOME", 30)   # le prove la accorciano
+            if not _trasloco_cambia_nome(nuovo, aspetta=aspetta, passo=min(1.0, aspetta / 10)):
+                _trasloco_cambia_nome(vecchio, aspetta=min(10.0, aspetta), passo=min(1.0, aspetta / 10))
+                raise ErroreExtra(409, "Il Mac non ha cambiato nome nella rete Tailscale (forse il nome è stato scelto a "
+                                       "mano nel pannello di Tailscale)")
+            HOST_OK.add("%s.%s" % (nuovo, dominio))   # il cloud lo chiama con il nome nuovo per le fasi dopo
+            c = {"vecchio": vecchio, "nuovo": nuovo, "dominio": dominio, "t": time.time(), "fatto": False}
+            _TRASLOCO["ceduto"] = c
+            _TRASLOCO["bloccato"] = time.time()
+            threading.Thread(target=_trasloco_scadenza, args=(c,), daemon=True).start()
+            print("Atlante: il Mac ora è %s nella rete Tailscale (il nome %s va al cloud)" % (nuovo, vecchio), flush=True)
+            return {"ok": True, "vecchio": vecchio, "nuovo": nuovo, "dominio": dominio}
+        if fase == "annulla":
+            if c and c.get("fatto"):
+                raise ErroreExtra(409, "Il nome del Mac è già passato al cloud")
+            if c:
+                _trasloco_cambia_nome(c["vecchio"])
+            _TRASLOCO.update(ceduto=None, bloccato=0.0)
+            return {"ok": True}
+        if fase == "fatto":
+            if not c:
+                raise ErroreExtra(409, "Il nome del Mac non è passato al cloud")
+            c["fatto"] = True
+            c["cloud"] = str(corpo.get("cloud") or "")[:200]
+            c["quando"] = time.time()
+            _trasloco_salva()
+            print("Atlante: trasloco nel cloud finito: ora Atlante risponde da lì", flush=True)
+            return {"ok": True}
+    raise ErroreExtra(400, "Fase sconosciuta")
+
+
+def _trasloco_stato_qui():
+    """A che punto è il trasloco, visto da qui: dal Mac (fermo, nome ceduto, la copia come la racconta il cloud) o dal
+    server vero sul cloud (ATLANTE_CLOUD), dopo il passaggio."""
+    cloud = os.environ.get("ATLANTE_CLOUD")
+    if cloud:
+        try:
+            with open(os.path.join(cloud, "trasloco.fatto"), encoding="utf-8") as f:
+                fatto = json.load(f)
+        except (OSError, ValueError):
+            fatto = None
+        return {"luogo": "cloud", "fatto": fatto if isinstance(fatto, dict) else None}
+    c = _TRASLOCO["ceduto"]
+    return {"luogo": "mac", "bloccato": _trasloco_bloccato(), "ceduto": dict(c) if c else None,
+            "copia": _TRASLOCO["avanza"], "visto": _TRASLOCO["visto"] or None}
+
+
+def _json_compresso(h, dati):
+    """Come _json, compresso (gzip) se chi chiede lo accetta: l'elenco del trasloco con 50 000 file è di parecchi MB."""
+    corpo = json.dumps(dati, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    gz = _accetta_gzip(h.headers.get("Accept-Encoding"))
+    if gz:
+        corpo = gzip.compress(corpo, 6)
+    h._musica_risposto = True
+    h.send_response(200)
+    h.send_header("Content-Type", "application/json; charset=utf-8")
+    if gz:
+        h.send_header("Content-Encoding", "gzip")
+    h.send_header("Content-Length", str(len(corpo)))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    if h.command != "HEAD":
+        h.wfile.write(corpo)
+
+
+def _trasloco_rotte(h, metodo, resto, corpo):
+    """api/extra/trasloco/…: solo Samuele; elenco, file e passaggio solo dalla rete Tailscale o dal Mac stesso."""
+    if _chi_e(h)["ruolo"] != "proprietario":
+        raise ErroreExtra(403, "Solo per Samuele")
+    if resto == ["stato"] and metodo == "GET":   # a che punto è (Gestione): anche da Internet, non dice niente dei file
+        return _json(h, _trasloco_stato_qui())
+    if _via(h) not in ("tailscale", "casa"):
+        raise ErroreExtra(403, "Solo per Samuele, dalla rete Tailscale")
+    if resto == ["elenco"] and metodo == "GET":
+        with _TRASLOCO["blocco"]:
+            _TRASLOCO["visto"] = time.time()
+        return _json_compresso(h, _trasloco_elenco())
+    if resto == ["file"] and metodo == "GET":
+        return _trasloco_file_rotta(h)
+    if resto == ["passa"] and metodo == "POST":
+        return _json(h, _trasloco_passa(corpo))
+    raise ErroreExtra(404, "Richiesta sconosciuta")
+
+
+def _trasloco_argv(argv):
+    """Le opzioni del server del Mac che valgono anche sul cloud (vedi _TRASLOCO_OPZIONI_NO)."""
+    out, salta = [], 0
+    for x in argv:
+        if salta:
+            salta -= 1
+            continue
+        nome = str(x).split("=", 1)[0]
+        if nome in _TRASLOCO_OPZIONI_NO:
+            if "=" not in str(x):
+                salta = _TRASLOCO_OPZIONI_NO[nome]
+            continue
+        out.append(str(x))
+    return out
+
+
+class Trasloco:
+    """Sul cloud: la copia dal Mac e il passaggio del nome (vedi sopra). Gira nel modo «trasloco» del server
+    (`python3 musica_libreria.py --cloud <cartella>`, vedi _cloud): finché non ha finito il server vero non parte.
+    In <cartella>: avvio.json (le opzioni del server del Mac, per quando parte il server vero), trasloco.json (a che punto
+    è) e, alla fine, trasloco.fatto. `radice` solo nelle prove: i percorsi del Mac vanno sotto quella cartella."""
+
+    def __init__(self, cartella, da="auto", radice="", margine=None, pausa=5.0, aspetta_nome=20.0, margine_altro=None):
+        self.cartella = os.path.abspath(cartella)
+        self.aspetta_nome = aspetta_nome   # secondi per vedere il nome nuovo nella rete Tailscale
+        self.da = (da or "auto").strip()
+        self.radice = radice.rstrip("/") if radice else ""
+        self.margine = int(TRASLOCO_MARGINE_GB * 1024 ** 3) if margine is None else int(margine)
+        # il resto (audiolibri, video, film) solo se dopo restano almeno altri 20 GB: al server servono per lavorare
+        self.margine_altro = self.margine + 20 * 1024 ** 3 if margine_altro is None else int(margine_altro)
+        self.pausa = pausa
+        self.mac = None            # l'indirizzo di Atlante sul Mac, trovato nella rete Tailscale
+        self.elenco = None
+        self.pronto_da = None      # da quando la copia è completa (il passaggio aspetta che nessuno ascolti)
+        self.blocco = threading.Lock()
+        self.stato = {"luogo": "cloud", "fase": "avvio", "testo": "Il trasloco sta cominciando", "mac": "", "file": 0,
+                      "fatti": 0, "byte": 0, "byte_fatti": 0, "senza_spazio": 0, "errori": 0, "giri": 0, "ultimo": 0}
+        self._apri = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=ssl.create_default_context())).open
+        os.makedirs(self.cartella, exist_ok=True)
+
+    # ----- quello che vede chi guarda -----
+    def _fase(self, fase, testo, **altro):
+        with self.blocco:
+            self.stato.update(fase=fase, testo=testo, **altro)
+            copia = dict(self.stato)
+        try:
+            with open(os.path.join(self.cartella, "trasloco.json.tmp"), "w", encoding="utf-8") as f:
+                json.dump(copia, f, ensure_ascii=False)
+            os.replace(os.path.join(self.cartella, "trasloco.json.tmp"), os.path.join(self.cartella, "trasloco.json"))
+        except OSError:
+            pass
+
+    def vedi(self):
+        with self.blocco:
+            return dict(self.stato)
+
+    def qui(self, p):
+        """Dove sta qui un percorso del Mac: lo stesso (nelle prove sotto `radice`)."""
+        return self.radice + p if self.radice else p
+
+    # ----- il Mac -----
+    def _richiesta(self, percorso, metodo="GET", corpo=None, intest=None, tempo=120, base=None):
+        dati = None if corpo is None else json.dumps(corpo).encode("utf-8")
+        r = urllib.request.Request((base or self.mac) + percorso, data=dati, method=metodo,
+                                   headers=dict({"User-Agent": "Atlante cloud"}, **(intest or {})))
+        if dati is not None:
+            r.add_header("Content-Type", "application/json")
+        return self._apri(r, timeout=tempo)
+
+    def _json(self, percorso, metodo="GET", corpo=None, tempo=120, base=None):
+        try:
+            with self._richiesta(percorso, metodo, corpo, {"Accept-Encoding": "gzip"}, tempo=tempo, base=base) as r:
+                dati = r.read()
+                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    dati = gzip.decompress(dati)
+                return json.loads(dati.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                testo = json.loads(e.read().decode("utf-8")).get("errore") or ""
+            except (ValueError, AttributeError, OSError):
+                testo = ""
+            raise ErroreTrasloco("il Mac risponde %d%s" % (e.code, ": " + testo if testo else ""))
+
+    def _candidati(self):
+        if self.da != "auto":
+            return [self.da if self.da.endswith("/") else self.da + "/"]
+        nomi = []
+        if _tailscale_programma():
+            st, _ = _tailscale_json(["status", "--json"])
+            pari = (st or {}).get("Peer") if isinstance(st, dict) else None
+            for p in (pari.values() if isinstance(pari, dict) else []):
+                if not isinstance(p, dict) or not p.get("Online"):
+                    continue
+                if str(p.get("OS") or "").lower() not in ("macos", "darwin"):
+                    continue
+                n = _nome_host(str(p.get("DNSName") or ""))
+                if n:
+                    nomi.append(n)
+        return ["https://%s%s/" % (n, "" if porta == 443 else ":%d" % porta) for n in nomi for porta in TRASLOCO_PORTE]
+
+    def _leggi_elenco(self, base):
+        el = self._json("api/extra/trasloco/elenco", tempo=300, base=base)
+        if not isinstance(el, dict) or not el.get("versione") or not isinstance(el.get("aree"), list):
+            raise ErroreTrasloco("risposta del Mac non leggibile")
+        return el
+
+    def trova_mac(self):
+        """L'elenco del Mac (e il suo indirizzo in self.mac); None se nessun Mac risponde."""
+        if self.mac:
+            try:
+                return self._leggi_elenco(self.mac)
+            except (OSError, ValueError, ErroreTrasloco):
+                self.mac = None
+        for base in self._candidati():
+            try:
+                el = self._leggi_elenco(base)
+            except (OSError, ValueError, ErroreTrasloco):
+                continue
+            self.mac = base
+            return el
+        return None
+
+    # ----- la copia -----
+    def _uguale(self, dest, voce):
+        try:
+            st = os.lstat(dest)
+        except OSError:
+            return False
+        if voce[1] < 0:
+            return stat.S_ISLNK(st.st_mode) and os.readlink(dest) == self._punta(voce[3])
+        return stat.S_ISREG(st.st_mode) and st.st_size == voce[1] and st.st_mtime_ns == voce[2]
+
+    def _punta(self, dove):
+        return self.qui(dove) if os.path.isabs(dove) else dove
+
+    def _spazio(self, dest, dim, margine=None):
+        d = os.path.dirname(dest)
+        while d and not os.path.isdir(d):
+            d = os.path.dirname(d)
+        try:
+            return shutil.disk_usage(d or "/").free - dim >= (self.margine if margine is None else margine)
+        except OSError:
+            return False
+
+    def _collega(self, dest, dove):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.lexists(dest):
+            if os.path.isdir(dest) and not os.path.islink(dest):
+                shutil.rmtree(dest)
+            else:
+                os.unlink(dest)
+        os.symlink(self._punta(dove), dest)
+
+    def _copia(self, radice, rel, dest, dim, mt):
+        """Il file dal Mac in `dest`, con la sua data. Un pezzo già arrivato in un giro di prima (stesso file, stessa
+        data: «<dest>.<data>.trasloco-parte») si riprende da dove era. Se sul Mac il file è cambiato dopo l'elenco si
+        prende la versione di adesso (un file che cambia di continuo, come un registro, così arriva lo stesso); il pezzo
+        di una versione vecchia si butta. False solo in quel caso: al prossimo giro da capo."""
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        parte = "%s.%d.trasloco-parte" % (dest, mt)
+        fatto = os.path.getsize(parte) if os.path.isfile(parte) else 0
+        if fatto > dim:
+            os.unlink(parte)
+            fatto = 0
+        atteso = dim
+        if fatto < dim or dim == 0:
+            q = "api/extra/trasloco/file?" + urlencode({"a": radice, "r": rel})
+            with self._richiesta(q, intest={"Range": "bytes=%d-" % fatto} if fatto else None, tempo=60) as r:
+                mt_mac = int(r.headers.get("X-Atlante-Mtime-Ns") or mt)
+                parziale = bool(fatto) and r.status == 206
+                if mt_mac != mt:
+                    if parziale:
+                        os.unlink(parte)
+                        return False
+                    mt, fatto = mt_mac, 0
+                    parte = "%s.%d.trasloco-parte" % (dest, mt)
+                elif not parziale:
+                    fatto = 0   # il Mac ha mandato il file intero
+                try:
+                    atteso = fatto + int(r.headers["Content-Length"])
+                except (KeyError, TypeError, ValueError):
+                    atteso = dim if mt == mt_mac else None
+                with open(parte, "ab" if fatto else "wb") as f:
+                    while True:
+                        b = r.read(1024 * 1024)
+                        if not b:
+                            break
+                        f.write(b)
+                        with self.blocco:
+                            self.stato["byte_fatti"] += len(b)
+        n = os.path.getsize(parte)
+        if atteso is None or n != atteso:
+            if atteso is None or n > atteso:
+                os.unlink(parte)
+            raise ErroreTrasloco("copia incompleta di %s" % rel)
+        os.utime(parte, ns=(mt, mt))
+        os.replace(parte, dest)
+        return True
+
+    def _togli_vecchi(self, area, radici):
+        """I file qui che sul Mac non ci sono più (copia esatta). Mai se l'area sul Mac non c'è o è vuota mentre qui ha
+        file (disco scollegato o montato male)."""
+        if "solo" in area or not area.get("esiste") or area.get("mancante") or not area["file"]:
+            return 0
+        radice = self.qui(area["radice"])
+        voluti = set()
+        for v in area["file"]:
+            voluti.add(v[0])
+            if v[1] >= 0:
+                voluti.add("%s.%d.trasloco-parte" % (v[0], v[2]))
+        altre = {self.qui(r) for r in radici if r != area["radice"]}
+        tolti = 0
+        for cart, sotto, files in os.walk(radice):
+            rel_c = os.path.relpath(cart, radice).replace(os.sep, "/")
+            rel_c = "" if rel_c == "." else rel_c + "/"
+            tieni = []
+            for s in sotto:
+                p = os.path.join(cart, s)
+                if p in altre:
+                    continue
+                if os.path.islink(p):
+                    if rel_c + s not in voluti:
+                        os.unlink(p)
+                        tolti += 1
+                    continue
+                tieni.append(s)
+            sotto[:] = tieni
+            for n in files:
+                if rel_c + n not in voluti:
+                    try:
+                        os.unlink(os.path.join(cart, n))
+                        tolti += 1
+                    except OSError:
+                        pass
+        return tolti
+
+    def _scrivi_avvio(self, el):
+        avvio = {"home": str(el.get("home") or ""), "argv": _trasloco_argv(el.get("argv") or []),
+                 "ambiente": {k: str(v) for k, v in (el.get("ambiente") or {}).items()
+                              if str(k).startswith("ATLANTE_") and k not in _TRASLOCO_AMBIENTE_NO},
+                 "porta": int(el.get("porta") or 8790), "serve": el.get("serve") or [], "nome": str(el.get("nome") or ""),
+                 "mac": self.mac or ""}
+        p = os.path.join(self.cartella, "avvio.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                if json.load(f) == avvio:
+                    return
+        except (OSError, ValueError):
+            pass
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(avvio, f, ensure_ascii=False, indent=1)
+        os.replace(p + ".tmp", p)
+
+    def giro(self):
+        """Un giro di copia. True se tutto quello che c'è sul Mac nello stato e nella musica ora c'è anche qui (nelle
+        aree «altro» e «film» i file che non stanno sul disco restano fuori)."""
+        el = self.trova_mac()
+        if el is None:
+            self._fase("mac", "Il Mac non risponde nella rete Tailscale (spento?): riprovo tra poco", mac="")
+            return False
+        self.elenco = el
+        self._scrivi_avvio(el)
+        if el.get("home"):
+            os.makedirs(self.qui(el["home"]), exist_ok=True)
+        aree = el["aree"]
+        radici = [a["radice"] for a in aree if "solo" not in a]
+        n = sum(len(a["file"]) for a in aree)
+        byte = sum(max(0, v[1]) for a in aree for v in a["file"])
+        with self.blocco:
+            self.stato.update(mac=self.mac, file=n, byte=byte, fatti=0, byte_fatti=0, senza_spazio=0, errori=0)
+            self.stato["giri"] += 1
+        self._fase("copia", "Copia dal Mac in corso")
+        completo, fatti_prima = True, 0
+        for a in aree:
+            if a.get("mancante"):
+                completo = False   # il disco della musica sul Mac ora non c'è: si aspetta che torni
+            for v in a["file"]:
+                rel = v[0]
+                if not isinstance(rel, str) or rel.startswith("/") or ".." in rel.split("/"):
+                    continue
+                dest = self.qui(os.path.join(a["radice"], *rel.split("/")))
+                try:
+                    if self._uguale(dest, v):
+                        with self.blocco:
+                            self.stato["fatti"] += 1
+                            self.stato["byte_fatti"] += max(0, v[1])
+                        continue
+                    if v[1] < 0:
+                        self._collega(dest, v[3])
+                    elif not self._spazio(dest, v[1], self.margine if a["nome"] in ("stato", "musica") else self.margine_altro):
+                        with self.blocco:
+                            self.stato["senza_spazio"] += 1
+                        if a["nome"] in ("stato", "musica"):
+                            completo = False
+                        continue
+                    elif not self._copia(a["radice"], rel, dest, v[1], v[2]):
+                        completo = False
+                        continue
+                    fatti_prima += 1
+                    with self.blocco:
+                        self.stato["fatti"] += 1
+                except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException) as e:
+                    completo = False
+                    with self.blocco:
+                        self.stato["errori"] += 1
+                        self.stato["ultimo_errore"] = "%s: %s" % (rel, e)
+                    if isinstance(e, (urllib.error.URLError, ConnectionError, socket.timeout)) and not isinstance(
+                            e, urllib.error.HTTPError):
+                        self._fase("mac", "Il Mac non risponde più: riprovo tra poco")
+                        return False
+            self._togli_vecchi(a, radici)
+        with self.blocco:
+            self.stato["ultimo"] = time.time()
+            self.stato["nuovi"] = fatti_prima
+        if completo:
+            self._fase("completa", "Copia completa")
+        else:
+            st = self.vedi()
+            self._fase("copia", "Copia dal Mac: %d file su %d%s" % (st["fatti"], st["file"],
+                       ", %d non stanno sul disco" % st["senza_spazio"] if st["senza_spazio"] else ""))
+        self._avvisa_mac()
+        return completo
+
+    def _avvisa_mac(self):
+        if not self.mac:
+            return
+        st = self.vedi()
+        try:
+            self._json("api/extra/trasloco/passa", "POST", {"fase": "avanza", "stato": {
+                k: st.get(k) for k in ("fase", "testo", "file", "fatti", "byte", "byte_fatti", "senza_spazio", "errori")}},
+                tempo=20)
+        except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException):
+            pass
+
+    # ----- il passaggio -----
+    def _prendi_nome(self, nome):
+        """Il cloud prende il nome lasciato dal Mac. Se Tailscale dà «<nome>-1» (il nome era ancora del Mac) si ripassa da
+        quello di prima e si riprova."""
+        passo = min(1.0, self.pausa or 0.05)
+        for _ in range(6):
+            if _trasloco_cambia_nome(nome, aspetta=self.aspetta_nome, passo=passo):
+                return
+            _trasloco_cambia_nome(TRASLOCO_NOME_CLOUD, aspetta=min(10.0, self.aspetta_nome), passo=passo)
+            time.sleep(self.pausa)
+        raise ErroreTrasloco("il nome %s non è passato al cloud" % nome)
+
+    def _pubblica(self, el):
+        """Sul cloud gli stessi indirizzi che il Mac aveva per Atlante (tailscale serve e funnel, stesse porte), verso il
+        server di qui. Funnel (Internet) solo sulla porta 10000, mai sulle altre."""
+        porta = int(el.get("porta") or 8790)
+        voci = [v for v in el.get("serve") or [] if isinstance(v, dict) and _rete_porta_locale(str(v.get("destino") or "")) == porta]
+        if not voci:
+            voci = [{"porta": 443, "funnel": False}, {"porta": FUNNEL_PORTA, "funnel": True}]
+        codice, out, err = _tailscale(["serve", "reset"], TEMPO_TAILSCALE_CAMBIO)
+        if codice != 0:
+            raise ErroreTrasloco("tailscale serve reset: %s" % (err or out))
+        for v in sorted(voci, key=lambda x: int(x.get("porta") or 0)):
+            p, dest = int(v.get("porta") or 0), "http://127.0.0.1:%d" % porta
+            if p <= 0:
+                continue
+            funnel = bool(v.get("funnel")) and p == FUNNEL_PORTA
+            args = ["funnel" if funnel else "serve", "--bg", "--https=%d" % p, dest]
+            codice, out, err = _tailscale(args, TEMPO_TAILSCALE_CAMBIO)
+            if codice != 0:
+                raise ErroreTrasloco("tailscale %s: %s" % (" ".join(args[:3]), (err or out)[:300]))
+
+    def passaggio(self):
+        """Il passaggio (vedi sopra), con la copia già completa. True se il cloud ora ha il nome del Mac."""
+        el = self.elenco
+        if self.pronto_da is None:
+            self.pronto_da = time.time()
+        if el.get("suonano") and time.time() - self.pronto_da < TRASLOCO_SILENZIO_MAX:
+            self._fase("ascolto", "Copia completa: il passaggio aspetta che nessuno stia ascoltando dal Mac")
+            return False
+        self._fase("passaggio", "Passaggio al cloud: il Mac si ferma un momento")
+        mac, nuovo_mac, preso = self.mac, None, False
+        self._json("api/extra/trasloco/passa", "POST", {"fase": "blocca"}, tempo=30)
+        try:
+            if not self.giro():
+                raise ErroreTrasloco("l'ultima copia non è completa")
+            r = self._json("api/extra/trasloco/passa", "POST", {"fase": "cedi"}, tempo=120)
+            u = urlsplit(mac)
+            # trovato nella rete Tailscale: da qui in poi si chiama con il nome nuovo (un indirizzo scritto a mano resta)
+            nuovo_mac = ("https://%s.%s%s/" % (r["nuovo"], r["dominio"], ":%d" % u.port if u.port else "")
+                         if self.da == "auto" else mac)
+            self._fase("passaggio", "Passaggio al cloud: il nome %s passa qui" % r["vecchio"])
+            preso = True
+            self._prendi_nome(r["vecchio"])
+            self._pubblica(el)
+        except Exception as e:   # noqa: BLE001  si torna indietro, qualunque cosa sia successa
+            if preso:
+                _trasloco_cambia_nome(TRASLOCO_NOME_CLOUD, aspetta=self.aspetta_nome, passo=min(1.0, self.pausa or 0.05))
+            for base in [b for b in (nuovo_mac, mac) if b]:
+                try:
+                    self._json("api/extra/trasloco/passa", "POST", {"fase": "annulla"}, tempo=60, base=base)
+                    break
+                except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException):
+                    continue
+            self.mac = mac
+            self._fase("errore", "Passaggio non riuscito (riprovo più tardi): %s" % e)
+            return False
+        nome = r["vecchio"]
+        for _ in range(12):   # il nome nuovo del Mac può metterci un po' (DNS, certificato); se «fatto» non arriva
+            # proprio, il Mac se ne accorge da solo (vedi _trasloco_scadenza)
+            try:
+                self._json("api/extra/trasloco/passa", "POST", {"fase": "fatto", "cloud": nome}, tempo=30, base=nuovo_mac)
+                break
+            except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException):
+                time.sleep(self.pausa)
+        with open(os.path.join(self.cartella, "trasloco.fatto"), "w", encoding="utf-8") as f:
+            json.dump({"quando": time.time(), "nome": nome, "mac": nuovo_mac}, f)
+        self._fase("fatto", "Atlante ora è nel cloud: il Mac si può spegnere")
+        return True
+
+    def lavora(self, ferma=None):
+        """Giri di copia finché il passaggio non è fatto (o `ferma` è acceso). True a passaggio fatto."""
+        ferma = ferma or threading.Event()
+        while not ferma.is_set():
+            try:
+                if self.giro() and self.passaggio():
+                    return True
+                st = self.vedi()
+                # il Mac non risponde (spento, o si sta aggiornando): si riprova presto; dopo un giro con file nuovi subito
+                attesa = 120 if st.get("fase") == "mac" else 5 if st.get("nuovi") else TRASLOCO_ATTESA
+            except Exception as e:   # noqa: BLE001  il trasloco non si ferma per un errore: riprova
+                self._fase("errore", "Errore nel trasloco (riprovo tra poco): %s" % e)
+                attesa = TRASLOCO_ATTESA
+            ferma.wait(attesa)
+        return False
+
+
+_PAGINA_TRASLOCO = """<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="30"><meta name="robots" content="noindex"><title>Atlante: trasloco nel cloud</title>
+<style>body{margin:0;font:17px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Roboto,Arial,sans-serif;
+background:#fff;color:#000}main{max-width:420px;margin:0 auto;padding:48px 16px;text-align:center}h1{font-size:24px}
+.barra{height:10px;border-radius:5px;background:rgba(118,118,128,.16);overflow:hidden;margin:20px 0}
+.barra i{display:block;height:100%;background:#fa2d48}p{color:rgba(60,60,67,.75)}
+@media (prefers-color-scheme:dark){body{background:#000;color:#fff}p{color:rgba(235,235,245,.7)}}</style></head>
+<body><main><h1>Atlante si sta trasferendo nel cloud</h1><div class="barra"><i style="width:@P%"></i></div>
+<p>@T</p><p>@C</p></main></body></html>"""
+
+
+def _cloud_pagina(st):
+    pc = int(100 * st.get("byte_fatti", 0) / st["byte"]) if st.get("byte") else 0
+    gb = lambda b: ("%.1f" % (b / 1024 ** 3)).replace(".", ",")   # noqa: E731
+    copia = ("%s GB di %s GB copiati" % (gb(st.get("byte_fatti", 0)), gb(st["byte"]))) if st.get("byte") else ""
+    return (_PAGINA_TRASLOCO.replace("@P", str(max(0, min(100, pc)))).replace("@T", html.escape(st.get("testo") or ""))
+            .replace("@C", html.escape(copia)))
+
+
+def _modo_trasloco(cartella, porta=None, ferma=None):
+    """Il server del cloud finché il trasloco non è finito: copia dal Mac e, su 127.0.0.1, solo una pagina che dice a che
+    punto è (e api/extra/trasloco/stato). A passaggio fatto esce: systemd lo riavvia e parte il server vero."""
+    t = Trasloco(cartella, da=os.environ.get("ATLANTE_TRASLOCO_DA", "auto"))
+    porta = porta or int(os.environ.get("ATLANTE_PORTA") or 8790)
+
+    class H(SimpleHTTPRequestHandler):
+        def log_message(self, *x):
+            pass
+
+        def _manda(self, codice, tipo, corpo):
+            self.send_response(codice)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(corpo)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(corpo)
+
+        def do_GET(self):
+            p = urlsplit(self.path).path
+            if p.endswith("/api/extra/trasloco/stato"):
+                return self._manda(200, "application/json; charset=utf-8", json.dumps(t.vedi(), ensure_ascii=False).encode("utf-8"))
+            if p in ("/", "/index.html"):
+                return self._manda(200, "text/html; charset=utf-8", _cloud_pagina(t.vedi()).encode("utf-8"))
+            self._manda(503, "text/plain; charset=utf-8", "Atlante si sta trasferendo nel cloud: riprova più tardi.\n".encode("utf-8"))
+
+        do_HEAD = do_GET
+
+    srv = ThreadingHTTPServer(("127.0.0.1", porta), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("Atlante: trasloco nel cloud, pagina su http://127.0.0.1:%d/" % porta, flush=True)
+    try:
+        fatto = t.lavora(ferma)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    return 0 if fatto else 1
+
+
+def _cloud_comando(cartella, script=None):
+    """Il comando e l'ambiente del server vero sul cloud, dalle opzioni del Mac (avvio.json): stessi percorsi, stessa
+    cartella di casa, le variabili ATLANTE_ del Mac (tranne quelle di _TRASLOCO_AMBIENTE_NO)."""
+    with open(os.path.join(cartella, "avvio.json"), encoding="utf-8") as f:
+        avvio = json.load(f)
+    env = dict(os.environ)
+    for k in _TRASLOCO_AMBIENTE_NO:
+        if k != "ATLANTE_CLOUD":
+            env.pop(k, None)
+    env.update({str(k): str(v) for k, v in (avvio.get("ambiente") or {}).items()
+                if str(k).startswith("ATLANTE_") and k not in _TRASLOCO_AMBIENTE_NO})
+    if avvio.get("home"):
+        env["HOME"] = avvio["home"]
+    env.setdefault("ATLANTE_SPAZIO_MIN_GB", "10")   # i caricamenti sul Mac si fermano a 50 GB liberi: qui il disco è da 200
+    env["ATLANTE_CLOUD"] = os.path.abspath(cartella)
+    script = script or os.path.abspath(__file__)
+    return [sys.executable, "-I", script] + _trasloco_argv(avvio.get("argv") or []), env
+
+
+def _cloud(cartella):
+    """`python3 musica_libreria.py --cloud <cartella>` (il servizio systemd sul cloud, vedi server/cloud/): prima il
+    trasloco dal Mac, poi il server vero con le opzioni del Mac."""
+    cartella = os.path.abspath(os.path.expanduser(cartella))
+    os.makedirs(cartella, exist_ok=True)
+    if not os.path.exists(os.path.join(cartella, "trasloco.fatto")):
+        return _modo_trasloco(cartella)
+    args, env = _cloud_comando(cartella)
+    try:
+        os.chdir(env.get("HOME") or "/")
+    except OSError:
+        os.chdir("/")
+    os.execve(sys.executable, args, env)
+
+
 def main():
     global ACC, CLIP, PERS, PROPRIETARI, PUBBLICO
     global IDEE, CL_SPAZIO_MIN, LISTE, LIBAPP
@@ -19135,6 +20082,7 @@ def main():
     ap.add_argument("--idee-nuove", action="store_true", help="scrive in testo semplice le idee nuove mandate dal riquadro "
                     "«Idee» (dalla cartella di --cache) e esce: così Claude le legge sul Mac mini e le sottopone a Samuele")
     a = ap.parse_args()
+    _TRASLOCO.update(argv=list(sys.argv[1:]), porta=a.porta)   # per il trasloco nel cloud (api/extra/trasloco/elenco)
     file_accesso = os.path.join(os.path.expanduser(a.cache), "accesso.json")
     if a.imposta_password:
         sys.exit(_imposta_password(file_accesso))
@@ -19174,6 +20122,7 @@ def main():
     avvia_playlist_mac(a.playlist_dir.strip(), a.playlist_json.strip(), a.cache)
     avvia_extra(cache=a.cache, video_dir=a.video_dir, libri_dir=a.libri_dir, ia_modello=a.ia_modello.strip(),
                 ia_indirizzo=a.ia_indirizzo.strip(), musica_dir=a.musica_dir)
+    _trasloco_carica()   # il nome già passato al cloud: il Mac resta fermo per le modifiche
     # la chat pronta da subito (dopo avvia_extra, che sceglie la cartella della cache): le chiamate ne usano le
     # notifiche e i blocchi anche prima che qualcuno la apra
     try:
@@ -19283,4 +20232,6 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--misura-audio"]:   # misura dell'audio per le playlist di Atlante, in un processo a parte
         sys.exit(_misura_da_riga(sys.argv[2:]))
+    if sys.argv[1:2] == ["--cloud"]:   # il server nel cloud (systemd): prima il trasloco dal Mac, poi il server vero
+        sys.exit(_cloud(sys.argv[2] if len(sys.argv) > 2 else "/opt/atlante/stato"))
     main()

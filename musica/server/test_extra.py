@@ -9,6 +9,7 @@ anche su un Mac dove Ollama c'è). Il proxy verso un sito pubblico si prova solo
 """
 import array
 import collections
+import gzip
 import base64
 import http.client
 import http.server
@@ -13654,6 +13655,656 @@ class TestAscoltoApp(unittest.TestCase):
         if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
             self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
         self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+# ---------- trasloco nel cloud (api/extra/trasloco, Trasloco, --cloud) ----------
+# Un Mac di prova (il server vero, in un processo) e il cloud (la classe Trasloco, qui dentro) con un tailscale finto che
+# tiene due dispositivi nella stessa rete: i nomi sono unici come in Tailscale (un nome ancora preso dà «<nome>-1»).
+# I percorsi del Mac sul cloud vanno sotto una cartella di prova (`radice`): sul cloud vero sono gli stessi del Mac.
+
+FINTO_TAILSCALE_RETE = r'''
+import fcntl, json, os, re, sys
+a = sys.argv[1:]
+cart, io = os.environ["FINTO_RETE"], os.environ["FINTO_NODO"]
+DOMINIO = "tail1b5bf3.ts.net"
+with open(os.path.join(cart, "rete.lock"), "w") as chiave:
+    fcntl.flock(chiave, fcntl.LOCK_EX)
+    fs = os.path.join(cart, "rete.json")
+    with open(fs) as f:
+        st = json.load(f)
+    with open(os.path.join(cart, "tailscale-%s.log" % io), "a") as f:
+        f.write(json.dumps(a) + "\n")
+    me = st["nodi"][io]
+    serve = me.setdefault("serve", {})
+
+    def host(n):
+        return "%s.%s" % (n["dns"], DOMINIO)
+
+    def salva():
+        with open(fs + ".tmp", "w") as f:
+            json.dump(st, f)
+        os.replace(fs + ".tmp", fs)
+
+    def voce(n):
+        return {"HostName": n["dns"], "DNSName": host(n) + ".", "OS": n["os"], "Online": n.get("acceso", True),
+                "TailscaleIPs": [n["ip"]]}
+
+    if a == ["status", "--json"]:
+        print(json.dumps({"BackendState": "Running", "Self": voce(me), "MagicDNSSuffix": DOMINIO,
+                          "Peer": {"nodekey:" + k: voce(n) for k, n in st["nodi"].items() if k != io}}))
+    elif a in (["funnel", "status", "--json"], ["serve", "status", "--json"]):
+        print(json.dumps(serve))
+    elif len(a) == 2 and a[0] == "set" and a[1].startswith("--hostname="):
+        if st.get("rifiuta_set", {}).get(io):
+            sys.stderr.write("permesso negato\n")
+            sys.exit(1)
+        nome = a[1].split("=", 1)[1]
+        if not st.get("manuale", {}).get(io):   # nome scelto a mano nel pannello: il nome nella rete non cambia
+            altri = {n["dns"] for k, n in st["nodi"].items() if k != io}
+            me["dns"] = nome if nome not in altri else nome + "-1"
+        salva()
+    elif a == ["serve", "reset"]:
+        me["serve"] = {}
+        salva()
+    elif (len(a) == 4 and a[0] in ("serve", "funnel") and a[1] == "--bg" and re.match(r"^--https=\d+$", a[2])
+          and re.match(r"^http://127\.0\.0\.1:\d+$", a[3])):
+        if a[0] == "funnel" and st.get("funnel_vietato", {}).get(io):
+            print("Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/funnel?node=nF\n")
+            sys.exit(1)
+        porta = a[2].split("=")[1]
+        hp = "%s:%s" % (host(me), porta)
+        serve.setdefault("TCP", {})[porta] = {"HTTPS": True}
+        serve.setdefault("Web", {})[hp] = {"Handlers": {"/": {"Proxy": a[3]}}}
+        if a[0] == "funnel":
+            serve.setdefault("AllowFunnel", {})[hp] = True
+        salva()
+    else:
+        sys.stderr.write("comando sconosciuto al finto: %r\n" % a)
+        sys.exit(2)
+'''
+
+
+class ProvaTrasloco:
+    """Il Mac di prova: musica, cache con file da copiare e da lasciare, un collegamento come le playlist del Mac."""
+
+    @classmethod
+    def prepara_mac(cls, nodi_extra=None):
+        cls.base = tempfile.mkdtemp(prefix="atlante-trasloco-")
+        cls.c = prepara_cartelle(cls.base)
+        cls.rete = os.path.join(cls.base, "rete")
+        os.makedirs(cls.rete)
+        p = os.path.join(cls.c["bin"], "tailscale")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("#!%s\n%s" % (sys.executable, FINTO_TAILSCALE_RETE))
+        os.chmod(p, 0o755)
+        mus = cls.c["musica"]
+        os.makedirs(os.path.join(mus, "Artista", "Album"))
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "01 Uno.mp3"), mp3_finto("Uno", "Artista", "Album"))
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "02 Due.mp3"), mp3_finto("Due", "Artista", "Album", 40))
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "cover.jpg"), b"\xff\xd8\xff" + bytes(300))
+        cls.scrivi(os.path.join(mus, ".nascosto.mp3"), MP3_FINTO)                 # nascosto: non si copia
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "03 Tre.mp3.part"), b"a meta")   # a metà: non si copia
+        os.symlink(os.path.join(mus, "Artista", "Album", "01 Uno.mp3"), os.path.join(mus, "Collegato.mp3"))
+        os.symlink("/etc", os.path.join(mus, "Fuori"))                            # una cartella collegata: non si entra
+        cache = cls.c["cache"]
+        cls.scrivi(os.path.join(cache, "liste", "samuele.json"), b'{"playlist": []}')
+        cls.scrivi(os.path.join(cache, "extra", "tmp", "scarto.bin"), b"x" * 50)          # temporaneo: no
+        cls.scrivi(os.path.join(cache, "auto", "python", "bin", "python3"), b"#!/bin/sh")  # programma del Mac: no
+        cls.scrivi(os.path.join(cache, "auto", "token.json"), b'{"sessione": 1}')          # la sessione sì
+        cls.scrivi(os.path.join(cache, "trasloco.json"), b'{"fatto": true}')             # del Mac: no
+        cls.s = Server(cls.base, cls.c, ambiente={"FINTO_RETE": cls.rete, "FINTO_NODO": "mac",
+                                                  "ATLANTE_TRASLOCO_ATTESA_NOME": "1", "ATLANTE_PROPRIETARI": None})
+        porta = cls.s.porta
+        mac = "mac-mini-di-samuele.tail1b5bf3.ts.net"
+        web = lambda d: {"Handlers": {"/": {"Proxy": d}}}   # noqa: E731
+        nodi = {"mac": {"dns": "mac-mini-di-samuele", "os": "macOS", "ip": "100.64.0.1", "serve": {
+                    "TCP": {"8448": {"HTTPS": True}, "10000": {"HTTPS": True}, "8443": {"HTTPS": True}},
+                    "Web": {mac + ":8448": web("http://127.0.0.1:%d" % porta), mac + ":10000": web("http://127.0.0.1:%d" % porta),
+                            mac + ":8443": web("http://127.0.0.1:9")},   # Atlante Accessi: un altro programma
+                    "AllowFunnel": {mac + ":10000": True, mac + ":8443": True}}},
+                "cloud": {"dns": "atlante-cloud", "os": "linux", "ip": "100.64.0.2", "serve": {}},
+                "iphone": {"dns": "iphone-di-samuele", "os": "iOS", "ip": "100.64.0.3"}}
+        nodi.update(nodi_extra or {})
+        cls.rete_scrivi({"nodi": nodi})
+        cls.s.avvia()
+        cls.m = modulo_server("musica_libreria_trasloco_" + cls.__name__)
+
+    @classmethod
+    def finisci(cls):
+        cls.s.ferma()
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    @staticmethod
+    def scrivi(p, dati):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(dati)
+
+    @classmethod
+    def rete_scrivi(cls, st):
+        with open(os.path.join(cls.rete, "rete.json"), "w") as f:
+            json.dump(st, f)
+
+    @classmethod
+    def rete_leggi(cls):
+        with open(os.path.join(cls.rete, "rete.json")) as f:
+            return json.load(f)
+
+    def cloud(self, nome="cloud", **k):
+        """Il Trasloco del cloud, con i percorsi del Mac sotto <base>/<nome>, contro il Mac di prova."""
+        k.setdefault("margine", 0)
+        k.setdefault("margine_altro", 0)
+        return self.m.Trasloco(os.path.join(self.base, nome + "-stato"), da="http://127.0.0.1:%d/" % self.s.porta,
+                               radice=os.path.join(self.base, nome), pausa=0, aspetta_nome=0.5, **k)
+
+    def sul_cloud(self, t, p):
+        return t.qui(p)
+
+    def come_cloud(self):
+        """Il tailscale finto, per i comandi lanciati da qui (il cloud), risponde come il dispositivo «cloud»."""
+        return unittest.mock.patch.dict(os.environ, {"FINTO_RETE": self.rete, "FINTO_NODO": "cloud",
+                                                     "PATH": self.c["bin"] + os.pathsep + os.environ.get("PATH", "")})
+
+
+class TestTraslocoMac(ProvaTrasloco, unittest.TestCase):
+    """Il Mac: l'elenco e i file per il cloud, solo per Samuele dalla rete Tailscale; la copia e le sue regole."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def elenco(self, **k):
+        return self.s.json("GET", "/api/extra/trasloco/elenco", **k)
+
+    def test_1_elenco(self):
+        el = self.elenco()
+        self.assertEqual(el["versione"], 1)
+        nomi = [(a["nome"], a["radice"]) for a in el["aree"]]
+        self.assertEqual(nomi[:3], [("stato", self.c["cache"]), ("musica", self.c["musica"]), ("musica", self.c["scaricati"])])
+        self.assertEqual(nomi[-1], ("film", self.c["film"]))   # i film per ultimi
+        self.assertIn(("altro", self.c["libri"]), nomi)
+        stato = {v[0]: v for v in el["aree"][0]["file"]}
+        self.assertIn("liste/samuele.json", stato)
+        self.assertIn("auto/token.json", stato)
+        for no in ("extra/tmp/scarto.bin", "auto/python/bin/python3", "trasloco.json"):
+            self.assertNotIn(no, stato)
+        mus = {v[0]: v for v in el["aree"][1]["file"]}
+        uno = os.path.join(self.c["musica"], "Artista", "Album", "01 Uno.mp3")
+        st = os.stat(uno)
+        self.assertEqual(mus["Artista/Album/01 Uno.mp3"], ["Artista/Album/01 Uno.mp3", st.st_size, st.st_mtime_ns])
+        self.assertIn("Artista/Album/cover.jpg", mus)    # anche le copertine nelle cartelle
+        self.assertEqual(mus["Collegato.mp3"], ["Collegato.mp3", -1, 0, uno])
+        self.assertEqual(mus["Fuori"], ["Fuori", -1, 0, "/etc"])
+        self.assertNotIn(".nascosto.mp3", mus)
+        self.assertNotIn("Artista/Album/03 Tre.mp3.part", mus)
+        self.assertFalse(any(k.startswith("Fuori/") for k in mus))   # nella cartella collegata non si entra
+        self.assertEqual((el["porta"], el["nome"], el["sistema"]), (self.s.porta, "mac-mini-di-samuele.tail1b5bf3.ts.net", sys.platform))
+        self.assertIn("--porta", el["argv"])
+        self.assertEqual(el["home"], os.path.expanduser("~"))
+        self.assertEqual(sorted((v["porta"], v["funnel"]) for v in el["serve"]), [(8443, True), (8448, False), (10000, True)])
+        self.assertEqual(el["suonano"], 0)
+        # compresso a chi lo chiede (con 50 000 file sono MB)
+        st_, h, b = self.s.get("/api/extra/trasloco/elenco", intest={"Accept-Encoding": "gzip"})
+        self.assertEqual((st_, h.get("Content-Encoding")), (200, "gzip"))
+        self.assertEqual(json.loads(gzip.decompress(b))["versione"], 1)
+
+    def test_2_solo_samuele_dalla_rete(self):
+        # dalla rete Tailscale, come Samuele (tailscale serve aggiunge chi è): sì
+        self.elenco(intest={"X-Forwarded-For": "100.64.0.2", "Tailscale-User-Login": "samuele@example.com"})
+        # da Internet (Funnel, con il nome del Mac): serve la password...
+        nome = "mac-mini-di-samuele.tail1b5bf3.ts.net:10000"
+        fuori = dict(FUNNEL, Host=nome, **{"X-Forwarded-Host": nome})
+        self.assertEqual(self.s.get("/api/extra/trasloco/elenco", intest=fuori)[0], 401)
+        # ...e anche con il biscotto di Samuele (la password giusta) il trasloco da Internet no
+        r = subprocess.run([sys.executable, "-I", SERVER, "--imposta-password", "--cache", self.c["cache"]],
+                           input=b"password-di-prova\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        st, h, _ = richiesta(self.s.porta, "POST", "/accesso", b"nome=Atlante+Musica&password=password-di-prova",
+                             intest=dict(fuori, **{"Content-Type": "application/x-www-form-urlencoded",
+                                                   "Origin": "https://" + nome}))
+        biscotto = next((v.split(";")[0] for v in h.get_all("Set-Cookie") or [] if v.startswith("am_accesso=")), "")
+        self.assertTrue(biscotto, (st, h.get_all("Set-Cookie")))
+        st, _, b = self.s.get("/api/extra/trasloco/elenco", intest=dict(fuori, Cookie=biscotto))
+        self.assertEqual(st, 403, b)
+        self.assertIn("rete Tailscale", json.loads(b)["errore"])
+        # a che punto è sì (la Gestione lo mostra anche da Internet: non dice niente dei file)
+        st, _, b = self.s.get("/api/extra/trasloco/stato", intest=dict(fuori, Cookie=biscotto))
+        self.assertEqual((st, json.loads(b)["luogo"]), (200, "mac"))
+        # un percorso fuori dall'area, un'area che non c'è, un collegamento verso fuori
+        a = quote(self.c["musica"])
+        for r, codice in (("../cache/liste/samuele.json", 400), ("/etc/passwd", 400), ("Artista//Album", 400),
+                          ("Fuori/hostname", 404), ("Collegato.mp3", 200)):
+            self.assertEqual(self.s.get("/api/extra/trasloco/file?a=%s&r=%s" % (a, quote(r)))[0], codice, r)
+        self.assertEqual(self.s.get("/api/extra/trasloco/file?a=%s&r=passwd" % quote("/etc"))[0], 404)
+
+    def test_3_file_con_range(self):
+        uno = os.path.join(self.c["musica"], "Artista", "Album", "01 Uno.mp3")
+        with open(uno, "rb") as f:
+            dati = f.read()
+        q = "/api/extra/trasloco/file?a=%s&r=%s" % (quote(self.c["musica"]), quote("Artista/Album/01 Uno.mp3"))
+        st, h, b = self.s.get(q)
+        self.assertEqual((st, b, h["X-Atlante-Mtime-Ns"]), (200, dati, str(os.stat(uno).st_mtime_ns)))
+        st, h, b = self.s.get(q, intest={"Range": "bytes=10-"})
+        self.assertEqual((st, b), (206, dati[10:]))
+
+    def test_4_copia(self):
+        t = self.cloud("copia")
+        self.assertTrue(t.giro())
+        uno = os.path.join(self.c["musica"], "Artista", "Album", "01 Uno.mp3")
+        qui = t.qui(uno)
+        with open(uno, "rb") as f, open(qui, "rb") as g:
+            self.assertEqual(f.read(), g.read())
+        self.assertEqual(os.stat(qui).st_mtime_ns, os.stat(uno).st_mtime_ns)   # la stessa data: la stessa firma
+        self.assertTrue(os.path.isfile(t.qui(os.path.join(self.c["cache"], "liste", "samuele.json"))))
+        self.assertTrue(os.path.isfile(t.qui(os.path.join(self.c["cache"], "auto", "token.json"))))
+        for no in (os.path.join(self.c["cache"], "extra", "tmp", "scarto.bin"), os.path.join(self.c["cache"], "trasloco.json"),
+                   os.path.join(self.c["musica"], ".nascosto.mp3")):
+            self.assertFalse(os.path.exists(t.qui(no)), no)
+        # i collegamenti uguali (un percorso assoluto del Mac è lo stesso percorso sul cloud)
+        self.assertEqual(os.readlink(t.qui(os.path.join(self.c["musica"], "Collegato.mp3"))), qui)
+        self.assertEqual(os.readlink(t.qui(os.path.join(self.c["musica"], "Fuori"))), t.qui("/etc"))
+        self.assertTrue(os.path.isdir(t.qui(os.path.expanduser("~"))))
+        # le opzioni del server del Mac per il server vero del cloud (senza --app)
+        with open(os.path.join(t.cartella, "avvio.json"), encoding="utf-8") as f:
+            avvio = json.load(f)
+        self.assertEqual(avvio["porta"], self.s.porta)
+        self.assertIn(self.c["musica"], avvio["argv"])
+        self.assertNotIn("--app", avvio["argv"])
+        self.assertEqual(avvio["home"], os.path.expanduser("~"))
+        self.assertEqual(t.vedi()["fase"], "completa")
+        # un secondo giro non copia niente
+        self.assertTrue(t.giro())
+        self.assertEqual(t.vedi()["nuovi"], 0)
+        # cambiato sul Mac: si ricopia; tolto dal Mac: si toglie; nuovo: arriva
+        due = os.path.join(self.c["musica"], "Artista", "Album", "02 Due.mp3")
+        with open(due, "ab") as f:
+            f.write(b"\x00" * 1000)
+        os.utime(due, ns=(os.stat(due).st_atime_ns, os.stat(due).st_mtime_ns + 5 * 10 ** 9))
+        nuovo = os.path.join(self.c["musica"], "Nuovo", "04 Quattro.mp3")
+        self.scrivi(nuovo, mp3_finto("Quattro", "Nuovo"))
+        cover = os.path.join(self.c["musica"], "Artista", "Album", "cover.jpg")
+        os.rename(cover, cover + ".via")   # sul Mac un nome nuovo: sul cloud il vecchio va via, il nuovo arriva
+        try:
+            self.assertTrue(t.giro())
+            self.assertEqual(os.path.getsize(t.qui(due)), os.path.getsize(due))
+            self.assertEqual(os.stat(t.qui(due)).st_mtime_ns, os.stat(due).st_mtime_ns)
+            self.assertTrue(os.path.isfile(t.qui(nuovo)))
+            self.assertFalse(os.path.exists(t.qui(cover)))
+            self.assertTrue(os.path.isfile(t.qui(cover + ".via")))
+        finally:
+            os.rename(cover + ".via", cover)
+            os.unlink(nuovo)
+            os.rmdir(os.path.dirname(nuovo))
+        # un pezzo arrivato in un giro di prima si riprende con Range
+        mt = os.stat(uno).st_mtime_ns
+        os.unlink(qui)
+        with open(uno, "rb") as f:
+            dati = f.read()
+        with open("%s.%d.trasloco-parte" % (qui, mt), "wb") as f:
+            f.write(dati[:100])
+        self.assertTrue(t.giro())
+        with open(qui, "rb") as g:
+            self.assertEqual(g.read(), dati)
+        self.assertFalse(os.path.exists("%s.%d.trasloco-parte" % (qui, mt)))
+        # cambiato sul Mac dopo l'elenco (un file che cambia di continuo): arriva la versione di adesso, con la sua data
+        reg = os.path.join(self.c["cache"], "registro-prova.log")
+        self.scrivi(reg, b"riga 1\n")
+        vecchio = t.trova_mac()
+        reg_mt = os.stat(reg).st_mtime_ns
+        with open(reg, "ab") as f:
+            f.write(b"riga 2\n")
+        os.utime(reg, ns=(reg_mt, reg_mt + 7 * 10 ** 9))
+        with unittest.mock.patch.object(t, "_leggi_elenco", return_value=vecchio):
+            self.assertTrue(t.giro())
+        with open(t.qui(reg), "rb") as g:
+            self.assertEqual(g.read(), b"riga 1\nriga 2\n")
+        self.assertEqual(os.stat(t.qui(reg)).st_mtime_ns, reg_mt + 7 * 10 ** 9)
+        os.unlink(reg)
+        # un pezzo di una versione vecchia non si attacca a quella nuova: si butta e al giro dopo si copia da capo
+        vecchio = t.trova_mac()
+        mt2 = os.stat(due).st_mtime_ns
+        os.unlink(t.qui(due))
+        with open(due, "rb") as f:
+            prima = f.read()
+        with open("%s.%d.trasloco-parte" % (t.qui(due), mt2), "wb") as f:
+            f.write(prima[:50])
+        with open(due, "ab") as f:
+            f.write(b"\x02" * 300)
+        os.utime(due, ns=(mt2, mt2 + 3 * 10 ** 9))
+        with unittest.mock.patch.object(t, "_leggi_elenco", return_value=vecchio):
+            self.assertFalse(t.giro())
+        self.assertFalse(os.path.exists("%s.%d.trasloco-parte" % (t.qui(due), mt2)))
+        self.assertTrue(t.giro())
+        with open(due, "rb") as f, open(t.qui(due), "rb") as g:
+            self.assertEqual(f.read(), g.read())
+
+    def test_5_senza_spazio(self):
+        t = self.cloud("pieno", margine=10 ** 18, margine_altro=10 ** 18)   # nessun disco ha tanto spazio: la musica non sta
+        self.assertFalse(t.giro())
+        st = t.vedi()
+        self.assertGreater(st["senza_spazio"], 0)
+        self.assertEqual(st["fase"], "copia")
+        self.assertIn("non stanno sul disco", st["testo"])
+
+    def test_6_mac_spento(self):
+        t = self.m.Trasloco(os.path.join(self.base, "spento-stato"), da="http://127.0.0.1:%d/" % porta_libera(),
+                            radice=os.path.join(self.base, "spento"), margine=0, pausa=0)
+        self.assertFalse(t.giro())
+        self.assertEqual(t.vedi()["fase"], "mac")
+        with open(os.path.join(t.cartella, "trasloco.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["fase"], "mac")
+
+    def test_7_cloud_comando(self):
+        d = os.path.join(self.base, "comando")
+        os.makedirs(d)
+        with open(os.path.join(d, "avvio.json"), "w", encoding="utf-8") as f:
+            json.dump({"home": "/Users/samuele", "porta": 8790, "argv": [
+                "/Volumes/Backup/Musica", "--porta", "8790", "--app", "/Users/samuele/Atlante/musica", "--cert=/x.crt",
+                "--chiave", "/x.key", "--pubblico", "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"],
+                "ambiente": {"ATLANTE_PROPRIETARI": "samuele@example.com", "ATLANTE_ASCOLTO": "0.0.0.0", "PATH": "/no"}}, f)
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_ASCOLTO": "0.0.0.0"}):
+            args, env = self.m._cloud_comando(d, "/opt/atlante/musica/server/musica_libreria.py")
+        self.assertEqual(args[1:], ["-I", "/opt/atlante/musica/server/musica_libreria.py", "/Volumes/Backup/Musica", "--porta",
+                                    "8790", "--pubblico", "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"])
+        self.assertEqual((env["HOME"], env["ATLANTE_PROPRIETARI"], env["ATLANTE_CLOUD"]), ("/Users/samuele", "samuele@example.com", d))
+        self.assertNotIn("ATLANTE_ASCOLTO", env)   # sul cloud solo 127.0.0.1: davanti c'è tailscale serve
+        self.assertNotEqual(env.get("PATH"), "/no")
+        self.assertEqual(env["ATLANTE_SPAZIO_MIN_GB"], "10")
+        # il server vero sul cloud dice di essere lì (la Gestione lo mostra)
+        with open(os.path.join(d, "trasloco.fatto"), "w", encoding="utf-8") as f:
+            json.dump({"quando": 1764200000, "nome": "mac-mini-di-samuele"}, f)
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_CLOUD": d}):
+            self.assertEqual(self.m._trasloco_stato_qui(), {"luogo": "cloud", "fatto": {"quando": 1764200000, "nome": "mac-mini-di-samuele"}})
+
+    def test_8_pagina_durante_la_copia(self):
+        porta, ferma = porta_libera(), threading.Event()
+        d = os.path.join(self.base, "pagina")
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_TRASLOCO_DA": "http://127.0.0.1:%d/" % porta_libera()}):
+            fatto = []
+            th = threading.Thread(target=lambda: fatto.append(self.m._modo_trasloco(d, porta, ferma)), daemon=True)
+            th.start()
+            try:
+                aspetta(lambda: os.path.exists(os.path.join(d, "trasloco.json")), 10)
+                st, h, b = richiesta(porta, "GET", "/api/extra/trasloco/stato")
+                self.assertEqual((st, json.loads(b)["fase"]), (200, "mac"))
+                st, h, b = richiesta(porta, "GET", "/")
+                self.assertEqual(st, 200)
+                self.assertIn("Atlante si sta trasferendo nel cloud", b.decode("utf-8"))
+                self.assertIn("Il Mac non risponde", b.decode("utf-8"))
+                self.assertEqual(richiesta(porta, "GET", "/api/musica/catalogo")[0], 503)
+            finally:
+                ferma.set()
+                th.join(10)
+        self.assertEqual(fatto, [1])
+
+
+class TestTraslocoPassaggio(ProvaTrasloco, unittest.TestCase):
+    """Il passaggio: il Mac si ferma, cede il nome, il cloud lo prende con gli stessi indirizzi; poi il Mac resta fermo."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def test_passaggio(self):
+        t = self.cloud()
+        self.assertTrue(t.giro())
+        # qualcuno ascolta dal Mac: si aspetta
+        t.elenco["suonano"] = 1
+        self.assertFalse(t.passaggio())
+        self.assertEqual(t.vedi()["fase"], "ascolto")
+        self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0})   # il Mac accetta ancora le modifiche
+        t.elenco["suonano"] = 0
+        with self.come_cloud():
+            self.assertTrue(t.passaggio())
+        rete = self.rete_leggi()["nodi"]
+        self.assertEqual((rete["mac"]["dns"], rete["cloud"]["dns"]), ("mac-mini-di-samuele-casa", "mac-mini-di-samuele"))
+        # sul cloud gli stessi indirizzi di Atlante sul Mac (non quello di Accessi), Funnel solo sulla 10000
+        web = rete["cloud"]["serve"]
+        h = "mac-mini-di-samuele.tail1b5bf3.ts.net"
+        self.assertEqual(sorted(web["Web"]), [h + ":10000", h + ":8448"])
+        self.assertEqual({k: v["Handlers"]["/"]["Proxy"] for k, v in web["Web"].items()},
+                         {h + ":10000": "http://127.0.0.1:%d" % self.s.porta, h + ":8448": "http://127.0.0.1:%d" % self.s.porta})
+        self.assertEqual(web["AllowFunnel"], {h + ":10000": True})
+        self.assertTrue(os.path.exists(os.path.join(t.cartella, "trasloco.fatto")))
+        self.assertEqual(t.vedi()["fase"], "fatto")
+        # il Mac: fermo per le modifiche (anche dopo un riavvio), le letture vanno
+        st = self.s.json("GET", "/api/extra/trasloco/stato")
+        self.assertEqual((st["bloccato"], st["ceduto"]["vecchio"], st["ceduto"]["nuovo"], st["ceduto"]["fatto"]),
+                         ("fatto", "mac-mini-di-samuele", "mac-mini-di-samuele-casa", True))
+        self.assertEqual(st["copia"]["fase"], "completa")
+        j = self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0}, 503)
+        self.assertIn("nel cloud", j["errore"])
+        self.s.ferma()
+        self.s.avvia()
+        self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0}, 503)
+        self.assertEqual(self.s.get("/api/musica/catalogo")[0], 200)
+
+
+class TestTraslocoAnnullato(ProvaTrasloco, unittest.TestCase):
+    """Un passaggio che non riesce torna indietro: il Mac riprende il suo nome e accetta di nuovo le modifiche."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def setUp(self):
+        st = self.rete_leggi()
+        st["nodi"]["mac"]["dns"], st["nodi"]["cloud"]["dns"] = "mac-mini-di-samuele", "atlante-cloud"
+        st.pop("manuale", None)
+        self.rete_scrivi(st)
+
+    def imposta(self, **k):
+        st = self.rete_leggi()
+        st.update(k)
+        self.rete_scrivi(st)
+
+    def controlla_tornato(self, t):
+        rete = self.rete_leggi()["nodi"]
+        self.assertEqual((rete["mac"]["dns"], rete["cloud"]["dns"]), ("mac-mini-di-samuele", "atlante-cloud"))
+        self.assertFalse(os.path.exists(os.path.join(t.cartella, "trasloco.fatto")))
+        self.assertEqual(t.vedi()["fase"], "errore")
+        st = self.s.json("GET", "/api/extra/trasloco/stato")
+        self.assertEqual((st["bloccato"], st["ceduto"]), ("", None))
+        self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0})   # le modifiche si accettano di nuovo
+
+    def test_1_mac_con_nome_scelto_a_mano(self):
+        self.imposta(manuale={"mac": True})
+        t = self.cloud("a-mano")
+        self.assertTrue(t.giro())
+        with self.come_cloud():
+            self.assertFalse(t.passaggio())
+        self.assertIn("non ha cambiato nome", t.vedi()["testo"])
+        self.controlla_tornato(t)
+
+    def test_2_il_cloud_non_prende_il_nome(self):
+        self.imposta(manuale={"cloud": True})
+        t = self.cloud("senza-nome")
+        self.assertTrue(t.giro())
+        with self.come_cloud():
+            self.assertFalse(t.passaggio())
+        self.assertIn("non è passato al cloud", t.vedi()["testo"])
+        self.controlla_tornato(t)
+
+    def test_3_funnel_non_permesso_sul_cloud(self):
+        self.imposta(funnel_vietato={"cloud": True})
+        t = self.cloud("senza-funnel")
+        self.assertTrue(t.giro())
+        with self.come_cloud():
+            self.assertFalse(t.passaggio())
+        self.assertIn("funnel", t.vedi()["testo"])
+        self.controlla_tornato(t)
+        self.imposta(funnel_vietato={})
+
+
+class TestTraslocoTrovaMac(ProvaTrasloco, unittest.TestCase):
+    """Con «auto» il cloud cerca il Mac tra i dispositivi macOS accesi della rete Tailscale (qui nessuno risponde
+    davvero all'indirizzo https: si guarda solo chi prova)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac({"macbook": {"dns": "macbook", "os": "macOS", "ip": "100.64.0.4", "acceso": False}})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def test_candidati(self):
+        t = self.m.Trasloco(os.path.join(self.base, "auto-stato"), da="auto", pausa=0)
+        with self.come_cloud():
+            self.assertEqual(t._candidati(), ["https://mac-mini-di-samuele.tail1b5bf3.ts.net/",
+                                              "https://mac-mini-di-samuele.tail1b5bf3.ts.net:8448/",
+                                              "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"])
+
+
+# oci finto (Oracle Cloud Shell): risponde come Oracle, una rete e una macchina alla volta; la macchina Arm all'inizio
+# «Out of host capacity» per FINTO_PIENO tentativi. Scrive i comandi in oci.log e le cose create in oci.json.
+FINTO_OCI = r"""
+import json, os, sys
+a = sys.argv[1:]
+d = os.environ["FINTO_DIR"]
+fs = os.path.join(d, "oci.json")
+try:
+    st = json.load(open(fs))
+except (OSError, ValueError):
+    st = {"lanci": 0}
+with open(os.path.join(d, "oci.log"), "a") as f:
+    f.write(json.dumps(a) + "\n")
+
+def val(nome):
+    return a[a.index(nome) + 1] if nome in a else None
+
+def esce(x):
+    json.dump(st, open(fs, "w"))
+    print(x if isinstance(x, str) else json.dumps(x))
+    sys.exit(0)
+
+q = val("--query") or ""
+cmd = " ".join(x for x in a[:3] if not x.startswith("-"))
+if cmd == "iam region-subscription list":
+    esce("eu-milan-1")
+if cmd == "iam availability-domain list":
+    esce(["xyz:EU-MILAN-1-AD-1", "xyz:EU-MILAN-1-AD-2"])
+if cmd == "compute image list":
+    esce("ocid1.image.ubuntu2404" if val("--operating-system-version") == "24.04" else "null")
+for tipo in ("vcn", "internet-gateway", "subnet"):
+    if cmd == "network %s list" % tipo:
+        esce(st.get(tipo) or "null")
+    if cmd == "network %s create" % tipo:
+        st[tipo] = "ocid1.%s.uno" % tipo
+        esce(st[tipo])
+if cmd == "network vcn get":
+    esce("ocid1.routetable.uno" if "route" in q else "ocid1.securitylist.uno")
+if cmd == "network route-table update":
+    st["strada"] = val("--route-rules")
+    esce("{}")
+if cmd == "network security-list get":
+    esce([{"protocol": "6", "source": "0.0.0.0/0", "is-stateless": False,
+           "tcp-options": {"destination-port-range": {"min": 22, "max": 22}, "source-port-range": None}}])
+if cmd == "network security-list update":
+    st["regole"] = json.load(open(val("--ingress-security-rules")[len("file://"):]))
+    esce("{}")
+if cmd == "compute instance list":
+    esce(st.get("macchina") or "null")
+if cmd == "compute instance launch":
+    st["lanci"] += 1
+    st["avvio"] = {k: val(k) for k in ("--shape", "--shape-config", "--boot-volume-size-in-gbs", "--availability-domain")}
+    if st["lanci"] <= int(os.environ.get("FINTO_PIENO", "0")):
+        json.dump(st, open(fs, "w"))
+        sys.stderr.write('ServiceError: {"code": "InternalError", "message": "Out of host capacity.", "status": 500}\n')
+        sys.exit(1)
+    st["macchina"] = "ocid1.instance.uno"
+    esce(st["macchina"])
+if cmd == "compute instance get":
+    esce("RUNNING" if "lifecycle" in q else "{}")
+if cmd == "compute instance list-vnics":
+    esce("203.0.113.10")
+sys.stderr.write("comando sconosciuto al finto oci: %r\n" % a)
+sys.exit(2)
+"""
+
+
+class TestCloudScript(unittest.TestCase):
+    """server/cloud/: gli script si leggono (bash -n) e oracle.sh, con un oci finto, crea rete e macchina gratuite, riprova
+    quando Oracle non ha macchine Arm libere, apre la porta di Tailscale, entra nella macchina e lancia installa.sh; una
+    seconda volta non rifà niente."""
+
+    CLOUD = os.path.join(QUI, "cloud")
+
+    def test_1_sintassi(self):
+        for n in ("oracle.sh", "installa.sh", "aggiorna-cloud.sh"):
+            r = subprocess.run(["bash", "-n", os.path.join(self.CLOUD, n)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(r.returncode, 0, n + ": " + r.stdout.decode("utf-8", "replace"))
+        with open(os.path.join(self.CLOUD, "installa.sh"), encoding="utf-8") as f:
+            testo = f.read()
+        self.assertIn("--cloud $BASE/stato", testo)                  # il servizio parte nel modo trasloco
+        self.assertIn('--https=10000 "http://127.0.0.1:$PORTA"', testo)   # Funnel solo sulla 10000
+        self.assertNotRegex(testo, r"funnel[^\n]*--https=(443|8443)\b")
+
+    def test_2_oracle(self):
+        base = tempfile.mkdtemp(prefix="atlante-oracle-")
+        self.addCleanup(shutil.rmtree, base, True)
+        fbin, fdir = os.path.join(base, "bin"), os.path.join(base, "finto")
+        os.makedirs(fbin)
+        os.makedirs(fdir)
+        for nome, codice in (("oci", FINTO_OCI),
+                             ("ssh", "import json,os,sys\nopen(os.path.join(os.environ['FINTO_DIR'],'ssh.log'),'a').write(json.dumps(sys.argv[1:])+'\\n')"),
+                             ("ssh-keygen", "import sys\nf=sys.argv[sys.argv.index('-f')+1]\nopen(f,'w').write('privata')\nopen(f+'.pub','w').write('ssh-ed25519 AAAA prova')")):
+            p = os.path.join(fbin, nome)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("#!%s\n%s\n" % (sys.executable, codice))
+            os.chmod(p, 0o755)
+        env = dict(os.environ, PATH=fbin + os.pathsep + os.environ.get("PATH", ""), FINTO_DIR=fdir, HOME=base,
+                   OCI_TENANCY="ocid1.tenancy.prova", ATLANTE_PAUSA="0", FINTO_PIENO="3")
+
+        def lancia():
+            r = subprocess.run(["bash", os.path.join(self.CLOUD, "oracle.sh")], env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=120)
+            return r.returncode, r.stdout.decode("utf-8", "replace")
+
+        def comandi():
+            with open(os.path.join(fdir, "oci.log")) as f:
+                return [json.loads(x) for x in f]
+
+        codice, out = lancia()
+        self.assertEqual(codice, 0, out)
+        with open(os.path.join(fdir, "oci.json")) as f:
+            st = json.load(f)
+        self.assertEqual(st["lanci"], 4)   # 3 volte «Out of host capacity» (sui due centri dati), poi la macchina
+        self.assertIn("Oracle non ha macchine Arm libere in questo momento", out)
+        self.assertEqual(st["avvio"]["--shape"], "VM.Standard.A1.Flex")
+        self.assertEqual(json.loads(st["avvio"]["--shape-config"]), {"ocpus": 2, "memoryInGBs": 12})   # il gratuito
+        self.assertEqual(st["avvio"]["--boot-volume-size-in-gbs"], "200")
+        self.assertTrue(all(c[c.index("--region") + 1] == "eu-milan-1" for c in comandi()[1:]))   # la regione di casa
+        self.assertIn('"networkEntityId":"ocid1.internet-gateway.uno"', st["strada"])
+        # la porta di Tailscale si aggiunge alle regole di prima, scritte come le vuole oci (camelCase)
+        self.assertEqual(st["regole"][0]["tcpOptions"]["destinationPortRange"], {"min": 22, "max": 22})
+        self.assertEqual(st["regole"][1]["udpOptions"]["destinationPortRange"], {"min": 41641, "max": 41641})
+        self.assertTrue(os.path.isfile(os.path.join(base, ".ssh", "atlante.pub")))
+        with open(os.path.join(fdir, "ssh.log")) as f:
+            ssh = [json.loads(x) for x in f]
+        self.assertIn("ubuntu@203.0.113.10", ssh[-1])
+        self.assertIn("-t", ssh[-1])
+        self.assertIn("musica/server/cloud/installa.sh", ssh[-1][-1])
+        self.assertIn("sudo bash /tmp/atlante-installa.sh", ssh[-1][-1])
+        # la seconda volta: niente di nuovo da creare
+        os.unlink(os.path.join(fdir, "oci.log"))
+        codice, out = lancia()
+        self.assertEqual(codice, 0, out)
+        fatti = {" ".join(x for x in c[:3] if not x.startswith("-")) for c in comandi()}
+        self.assertFalse({"network vcn create", "network subnet create", "network internet-gateway create",
+                          "compute instance launch"} & fatti, fatti)
 
 
 # ---------- La mia Volkswagen (x/auto.html, auto_vw.py, auto_ponte.py): le prove stanno in test_auto.py e girano qui
