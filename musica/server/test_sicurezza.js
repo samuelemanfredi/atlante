@@ -554,14 +554,19 @@ function prove(app, modulo, fatte, errori) {
       jamendo:true, ultimi:[], libere:[{esito:'ok', brani:X, nome:'L', letta:0}], classifiche:[]};
     carica(cls, ['disegna', 'riga', 'licenza'], ['const pill ='], {$, api:() => j, quando:() => 'oggi', alle:() => 'alle 10:00', document:{querySelectorAll:() => []}}).disegna();
     pulito(els.cl.innerHTML, 'gestione: numeri delle classifiche');
-    // Atlante nel cloud: il testo della copia, il nome nuovo del Mac e la data arrivano dal server
+    // Atlante nel cloud: il testo della copia, il nome nuovo del Mac, la data, le fasi e i link del server nuovo arrivano da fuori
     const tra = ges.slice(ges.indexOf('// ----- Atlante nel cloud'));
-    const T = carica(tra, ['testo'], ['const COMANDO', 'const GUIDA', 'const gb', 'const giorno'], {esc});
+    const T = carica(tra, ['testo'], ['const MACCHINE', 'const gb', 'const giorno', 'const bottone'], {esc});
     pulito(T.testo({luogo:'mac', copia:{testo:X, byte:N, byte_fatti:X}}), 'gestione: testo della copia nel cloud');
     pulito(T.testo({luogo:'mac', ceduto:{fatto:true, nuovo:X}}), 'gestione: nome nuovo del Mac');
     pulito(T.testo({luogo:'cloud', fatto:{quando:X}}), 'gestione: data del passaggio al cloud');
-    vero(T.testo({luogo:'mac'}).indexOf('cloud/oracle.sh | bash') >= 0, 'gestione: la riga per Oracle Cloud Shell non si vede');
+    pulito(T.testo({luogo:'mac', cloud:{fase:'errore', testo:X}}), 'gestione: errore dal server nel cloud');
+    pulito(T.testo({luogo:'mac', cloud:{fase:'installazione', testo:N}}), 'gestione: fase del server nel cloud');
+    vero(T.testo({luogo:'mac', cloud:{fase:'collega', url:'javascript:alert(1)'}}).indexOf('javascript:') < 0, 'gestione: un link non https dal server nel cloud');
     vero(T.testo({luogo:'mac', copia:{testo:'Copia', byte:200, byte_fatti:50}}).indexOf('copia 25%') >= 0, 'gestione: percentuale della copia');
+    // senza un server nel cloud non si mostra niente: nessun passo chiesto a Samuele (regola di lavoro)
+    eq(T.testo({luogo:'mac', bloccato:'', ceduto:null, copia:null, cloud:null}), '', 'gestione: senza trasloco il riquadro deve restare vuoto');
+    vero(!/signup\.cloud\.oracle|Crea l'account/.test(ges), 'gestione: niente passi da fare a mano per creare il server');
     fatte.push('gestione');
   });
 

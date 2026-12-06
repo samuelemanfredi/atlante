@@ -74,6 +74,9 @@ printf 'commit %s\nramo %s\naggiornato %s\n' "$NUOVO" "$RAMO" "$(date '+%Y-%m-%d
 if [ -f "$APP/server/cloud/aggiorna-cloud.sh" ] && bash -n "$APP/server/cloud/aggiorna-cloud.sh"; then
   install -m 755 "$APP/server/cloud/aggiorna-cloud.sh" "$BASE/aggiorna.sh.nuovo" && mv -f "$BASE/aggiorna.sh.nuovo" "$BASE/aggiorna.sh"
 fi
+if [ -f "$APP/server/cloud/collega.sh" ] && bash -n "$APP/server/cloud/collega.sh"; then
+  install -m 755 "$APP/server/cloud/collega.sh" "$BASE/collega.sh.nuovo" && mv -f "$BASE/collega.sh.nuovo" "$BASE/collega.sh"
+fi
 systemctl restart "$SERVIZIO"
 sleep 8
 if ! curl -s -m 10 -o /dev/null "http://127.0.0.1:$(porta)/"; then

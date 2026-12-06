@@ -13728,7 +13728,7 @@ class ProvaTrasloco:
     """Il Mac di prova: musica, cache con file da copiare e da lasciare, un collegamento come le playlist del Mac."""
 
     @classmethod
-    def prepara_mac(cls, nodi_extra=None):
+    def prepara_mac(cls, nodi_extra=None, extra=()):
         cls.base = tempfile.mkdtemp(prefix="atlante-trasloco-")
         cls.c = prepara_cartelle(cls.base)
         cls.rete = os.path.join(cls.base, "rete")
@@ -13752,7 +13752,7 @@ class ProvaTrasloco:
         cls.scrivi(os.path.join(cache, "auto", "python", "bin", "python3"), b"#!/bin/sh")  # programma del Mac: no
         cls.scrivi(os.path.join(cache, "auto", "token.json"), b'{"sessione": 1}')          # la sessione sì
         cls.scrivi(os.path.join(cache, "trasloco.json"), b'{"fatto": true}')             # del Mac: no
-        cls.s = Server(cls.base, cls.c, ambiente={"FINTO_RETE": cls.rete, "FINTO_NODO": "mac",
+        cls.s = Server(cls.base, cls.c, extra, ambiente={"FINTO_RETE": cls.rete, "FINTO_NODO": "mac",
                                                   "ATLANTE_TRASLOCO_ATTESA_NOME": "1", "ATLANTE_PROPRIETARI": None})
         porta = cls.s.porta
         mac = "mac-mini-di-samuele.tail1b5bf3.ts.net"
@@ -14243,7 +14243,7 @@ class TestCloudScript(unittest.TestCase):
     CLOUD = os.path.join(QUI, "cloud")
 
     def test_1_sintassi(self):
-        for n in ("oracle.sh", "installa.sh", "aggiorna-cloud.sh"):
+        for n in ("oracle.sh", "installa.sh", "aggiorna-cloud.sh", "collega.sh"):
             r = subprocess.run(["bash", "-n", os.path.join(self.CLOUD, n)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             self.assertEqual(r.returncode, 0, n + ": " + r.stdout.decode("utf-8", "replace"))
         with open(os.path.join(self.CLOUD, "installa.sh"), encoding="utf-8") as f:
@@ -14305,6 +14305,246 @@ class TestCloudScript(unittest.TestCase):
         fatti = {" ".join(x for x in c[:3] if not x.startswith("-")) for c in comandi()}
         self.assertFalse({"network vcn create", "network subnet create", "network internet-gateway create",
                           "compute instance launch"} & fatti, fatti)
+
+
+class TestTraslocoAbbinamento(ProvaTrasloco, unittest.TestCase):
+    """Dal telefono, senza comandi: il link «Crea il server su Oracle» (lo stack di Oracle con il segreto dell'abbinamento
+    e l'indirizzo pubblico del Mac già scritti) e gli avvisi del server nuovo, da Internet, con il segreto."""
+
+    PUB = "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"
+    FUORI = dict(FUNNEL, Host="mac-mini-di-samuele.tail1b5bf3.ts.net:10000",
+                 **{"X-Forwarded-Host": "mac-mini-di-samuele.tail1b5bf3.ts.net:10000"})
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac(extra=["--pubblico", cls.PUB])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def segreto(self):
+        j = self.s.json("GET", "/api/extra/trasloco/oracle")
+        return json.loads(parse_qs(urlsplit(j["link"]).query)["zipUrlVariables"][0])["segreto"]
+
+    def avviso(self, corpo, codice=200):
+        st, _, b = richiesta(self.s.porta, "POST", "/api/extra/trasloco/collega", corpo, intest=self.FUORI)
+        self.assertEqual(st, codice, b)
+        return json.loads(b)
+
+    def test_1_link_per_oracle(self):
+        j = self.s.json("GET", "/api/extra/trasloco/oracle")
+        u = urlsplit(j["link"])
+        self.assertEqual("%s://%s%s" % (u.scheme, u.netloc, u.path), "https://cloud.oracle.com/resourcemanager/stacks/create")
+        q = parse_qs(u.query)
+        self.assertEqual(q["zipUrl"], ["https://github.com/samuelemanfredi/atlante/raw/main/musica/server/cloud/oracle-stack.zip"])
+        v = json.loads(q["zipUrlVariables"][0])
+        self.assertEqual(v["mac"], self.PUB)
+        self.assertRegex(v["segreto"], r"^[A-Za-z0-9_-]{20,100}$")   # la stessa regola di variables.tf
+        self.assertEqual(j["iscrizione"], "https://signup.cloud.oracle.com/")
+        self.assertEqual(self.segreto(), v["segreto"])   # rifatto: lo stesso abbinamento
+        p = os.path.join(self.c["cache"], "trasloco-abbinamento.json")
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        self.assertTrue(self.s.json("GET", "/api/extra/trasloco/stato")["abbinato"])
+        # da Internet il link no (è di Samuele), e nemmeno l'elenco
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/trasloco/oracle", intest=self.FUORI)[0], 401)
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/trasloco/elenco", intest=self.FUORI)[0], 401)
+
+    def test_2_avvisi_dal_cloud(self):
+        s = self.segreto()
+        self.avviso({"segreto": "x" * 43, "fase": "collega", "url": "https://login.tailscale.com/a/abc"}, 403)
+        self.avviso({"fase": "collega"}, 403)
+        self.avviso({"segreto": s, "fase": "installazione", "testo": "Il server nel cloud si sta installando"})
+        self.assertEqual(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["fase"], "installazione")
+        self.avviso({"segreto": s, "fase": "collega", "url": "https://login.tailscale.com/a/abc123XYZ"})
+        cl = self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]
+        self.assertEqual((cl["fase"], cl["url"]), ("collega", "https://login.tailscale.com/a/abc123XYZ"))
+        # solo il link che quella fase può portare
+        for fase, url in (("collega", "https://login.tailscale.evil.com/a/abc"), ("collega", "https://login.tailscale.com/a/x\"><b>"),
+                          ("installazione", "https://login.tailscale.com/a/abc"), ("collegato", "javascript:alert(1)")):
+            self.avviso({"segreto": s, "fase": fase, "url": url}, 400)
+        self.avviso({"segreto": s, "fase": "boh"}, 400)
+        self.avviso({"segreto": s, "fase": "funnel", "url": "https://login.tailscale.com/f/funnel?node=nAbc1"})
+        self.avviso({"segreto": s, "fase": "errore", "testo": "riga\n" * 1000})
+        self.assertEqual(len(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["testo"]), 1499)
+        # le righe del registro senza i colori del terminale
+        self.avviso({"segreto": s, "fase": "errore", "testo": "\n\x1b[1m==> Programmi\x1b[0m\nE: pacchetto\x07 mancante"})
+        self.assertEqual(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["testo"], "==> Programmi\nE: pacchetto mancante")
+        self.avviso({"segreto": s, "fase": "collegato", "url": "https://atlante-cloud.tail1b5bf3.ts.net/"})
+        self.assertEqual(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["fase"], "collegato")
+
+    def test_3_senza_funnel(self):
+        with unittest.mock.patch.object(self.m, "PUBBLICO", ""), unittest.mock.patch.object(self.m, "_tailscale_programma", lambda: None):
+            self.assertEqual(self.m._trasloco_pubblico(), "")
+            with self.assertRaises(self.m.ErroreExtra) as e:
+                self.m._trasloco_oracle()
+            self.assertEqual(e.exception.codice, 409)
+            self.assertIn("Funnel", e.exception.testo)
+        with unittest.mock.patch.object(self.m, "PUBBLICO", "https://Mac.Tail1b5bf3.ts.net:10000/musica/"):
+            self.assertEqual(self.m._trasloco_pubblico(), "https://mac.tail1b5bf3.ts.net:10000/")
+
+    def test_9_troppi_avvisi(self):
+        codici = [richiesta(self.s.porta, "POST", "/api/extra/trasloco/collega", {"segreto": "y" * 43, "fase": "collega"},
+                            intest=self.FUORI)[0] for _ in range(130)]
+        self.assertEqual(set(codici), {403, 429})
+        self.assertEqual(codici[-1], 429)
+
+
+class TestCloudStack(unittest.TestCase):
+    """server/cloud/oracle-stack.zip, lo stack che «Crea il server su Oracle» apre: uguale ai file di oracle-stack/
+    (fai_stack.py), solo risorse gratuite, regole che proteggono lo script del primo avvio, installazione automatica."""
+
+    CLOUD = os.path.join(QUI, "cloud")
+
+    def leggi(self, n):
+        with open(os.path.join(self.CLOUD, "oracle-stack", n), encoding="utf-8") as f:
+            return f.read()
+
+    def test_zip_uguale_ai_file(self):
+        import zipfile
+        spec = importlib.util.spec_from_file_location("fai_stack", os.path.join(self.CLOUD, "fai_stack.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        with zipfile.ZipFile(os.path.join(self.CLOUD, "oracle-stack.zip")) as z:
+            dentro = {n: z.read(n) for n in z.namelist()}
+        self.assertEqual(dentro, dict(m.contenuto()), "oracle-stack.zip è vecchio: va rifatto con python3 cloud/fai_stack.py")
+
+    def test_solo_risorse_gratuite(self):
+        main = self.leggi("main.tf")
+        for x in ('shape               = "VM.Standard.A1.Flex"', "ocpus         = 2", "memory_in_gbs = 12",
+                  "boot_volume_size_in_gbs = 200", "retry_duration_seconds = 10800", 'operating_system         = "Canonical Ubuntu"'):
+            self.assertIn(x, main)
+        self.assertEqual(json.loads(self.leggi("retries.json"))["max_attempts"], 0)   # riprova finché Oracle non ha posto
+        self.assertNotIn("protocol = \"6\"", main)   # nessuna porta TCP aperta da Internet (niente SSH)
+
+    def test_regole_e_avvio(self):
+        var, avvio = self.leggi("variables.tf"), self.leggi("avvio.sh.tpl")
+        self.assertIn('regex("^[A-Za-z0-9_-]{20,100}$", var.segreto)', var)
+        self.assertIn('regex("^https://[a-z0-9.-]+(:[0-9]{1,5})?/$", var.mac)', var)
+        self.assertIn("bash /root/atlante-installa.sh --automatico", avvio)
+        self.assertIn("ATLANTE_SEGRETO=${segreto}", avvio)
+        self.assertIn("visible: false", self.leggi("schema.yaml"))
+        m = modulo_server("musica_libreria_stack")
+        self.assertTrue(m.TRASLOCO_STACK.endswith("/raw/main/musica/server/cloud/oracle-stack.zip"), m.TRASLOCO_STACK)
+
+
+FINTO_TAILSCALE_COLLEGA = r'''
+import json, os, sys
+a = sys.argv[1:]
+d = os.environ["FINTO_DIR"]
+fs = os.path.join(d, "ts.json")
+st = json.load(open(fs))
+open(os.path.join(d, "ts.log"), "a").write(json.dumps(a) + "\n")
+
+def salva():
+    json.dump(st, open(fs + ".tmp", "w"))
+    os.replace(fs + ".tmp", fs)
+
+if a == ["status", "--json"]:
+    o = {"BackendState": st["stato"], "Self": {"DNSName": "atlante-cloud.tail1b5bf3.ts.net."}}
+    if st["stato"] == "NeedsLogin" and st.get("su"):
+        o["AuthURL"] = "https://login.tailscale.com/a/finto123"
+    print(json.dumps(o))
+elif a[:1] == ["up"]:
+    st["su"] = True
+    salva()
+elif a[:2] in (["serve", "status"], ["funnel", "status"]):
+    print(json.dumps(st.get("serve", {})))
+elif a[:1] in (["serve"], ["funnel"]):
+    st.setdefault("comandi", []).append(a)
+    salva()
+    if a[0] == "funnel" and st.get("funnel_vietato"):
+        print("Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/funnel?node=nF1\n")
+        sys.exit(1)
+elif a[:1] == ["set"]:
+    pass
+else:
+    sys.exit(2)
+'''
+
+
+class TestCollegaScript(unittest.TestCase):
+    """server/cloud/collega.sh, sulla macchina nuova: avvia tailscale up, manda al Mac (da Internet, con il segreto
+    dell'abbinamento) il link per entrare nella rete Tailscale e, appena la macchina è dentro, gli indirizzi di Atlante e
+    «collegato». Con un tailscale finto e un Mac finto qui: la macchina «entra» quando il Mac riceve il link."""
+
+    def giro(self, stato_ts, fatto=False):
+        base = tempfile.mkdtemp(prefix="atlante-collega-")
+        self.addCleanup(shutil.rmtree, base, True)
+        fbin, fdir = os.path.join(base, "bin"), os.path.join(base, "finto")
+        os.makedirs(fbin)
+        os.makedirs(fdir)
+        os.makedirs(os.path.join(base, "opt", "stato"))
+        if fatto:
+            open(os.path.join(base, "opt", "stato", "trasloco.fatto"), "w").close()
+        with open(os.path.join(fdir, "ts.json"), "w") as f:
+            json.dump(stato_ts, f)
+        for nome, codice in (("tailscale", "#!%s\n%s" % (sys.executable, FINTO_TAILSCALE_COLLEGA)),
+                             ("timeout", "#!/bin/sh\nshift\nexec \"$@\"\n")):
+            p = os.path.join(fbin, nome)
+            with open(p, "w") as f:
+                f.write(codice)
+            os.chmod(p, 0o755)
+        arrivati, cartella = [], fdir
+
+        class Mac(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                corpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                arrivati.append((self.path, corpo))
+                if corpo.get("fase") == "collega":   # Samuele tocca il link: la macchina entra nella rete
+                    with open(os.path.join(cartella, "ts.json")) as f:
+                        st = json.load(f)
+                    st["stato"] = "Running"
+                    with open(os.path.join(cartella, "ts.json.tmp"), "w") as f:
+                        json.dump(st, f)
+                    os.replace(os.path.join(cartella, "ts.json.tmp"), os.path.join(cartella, "ts.json"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *x):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mac)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        env_file = os.path.join(base, "collega.env")
+        with open(env_file, "w") as f:
+            f.write("ATLANTE_SEGRETO=segreto_di_prova_1234567890\nATLANTE_MAC_PUBBLICO=http://127.0.0.1:%d/\n" % srv.server_address[1])
+        env = dict(os.environ, PATH=fbin + os.pathsep + os.environ.get("PATH", ""), FINTO_DIR=fdir, ATLANTE_COLLEGA_ENV=env_file,
+                   ATLANTE_BASE=os.path.join(base, "opt"), ATLANTE_PAUSA="0.2", ATLANTE_PAUSA_AVVIO="0.1",
+                   ATLANTE_REGISTRO_TS=os.path.join(base, "ts-up.log"))
+        r = subprocess.run(["bash", os.path.join(QUI, "cloud", "collega.sh")], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=120)
+        with open(os.path.join(fdir, "ts.json")) as f:
+            st = json.load(f)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), arrivati, st
+
+    def test_1_dal_link_alla_rete(self):
+        codice, out, arrivati, st = self.giro({"stato": "NeedsLogin"})
+        self.assertEqual(codice, 0, out)
+        fasi = [c["fase"] for _, c in arrivati]
+        self.assertEqual((fasi[0], fasi[-1]), ("collega", "collegato"), fasi)
+        self.assertTrue(all(p == "/api/extra/trasloco/collega" and c["segreto"] == "segreto_di_prova_1234567890" for p, c in arrivati))
+        self.assertEqual(arrivati[0][1]["url"], "https://login.tailscale.com/a/finto123")
+        self.assertEqual(arrivati[-1][1]["url"], "https://atlante-cloud.tail1b5bf3.ts.net/")
+        self.assertIn(["serve", "--bg", "--https=443", "http://127.0.0.1:8790"], st["comandi"])
+        self.assertIn(["funnel", "--bg", "--https=10000", "http://127.0.0.1:8790"], st["comandi"])   # Funnel solo sulla 10000
+
+    def test_2_funnel_da_permettere(self):
+        codice, out, arrivati, _ = self.giro({"stato": "NeedsLogin", "funnel_vietato": True})
+        self.assertEqual(codice, 0, out)
+        per_fase = {c["fase"]: c for _, c in arrivati}
+        self.assertEqual(per_fase["funnel"]["url"], "https://login.tailscale.com/f/funnel?node=nF1")
+        self.assertEqual(arrivati[-1][1]["fase"], "collegato")
+
+    def test_3_gia_nella_rete_o_trasloco_finito(self):
+        codice, out, arrivati, st = self.giro({"stato": "Running"})
+        self.assertEqual((codice, [c["fase"] for _, c in arrivati]), (0, ["collegato"]), out)
+        codice, out, arrivati, st = self.giro({"stato": "NeedsLogin"}, fatto=True)
+        self.assertEqual((codice, arrivati, st.get("comandi")), (0, [], None), out)
 
 
 # ---------- La mia Volkswagen (x/auto.html, auto_vw.py, auto_ponte.py): le prove stanno in test_auto.py e girano qui

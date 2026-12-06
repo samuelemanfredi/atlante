@@ -5,27 +5,31 @@ invece che sul Mac mini. È gratuita per sempre: nessun abbonamento (il piano «
 12 GB di memoria, 200 GB di disco, 10 TB di traffico al mese). Oracle chiede una carta solo per verificare chi sei:
 non addebita niente finché l'account resta gratuito.
 
-## I passi di Samuele (una volta sola)
+## Come si avvia
 
-1. **Account Oracle Cloud**: <https://signup.cloud.oracle.com>. Come «Home Region» scegli **Italy Northwest (Milan)**
-   (oppure un'altra europea). Non si può cambiare dopo: le risorse gratuite stanno solo lì.
-2. **Una riga in Cloud Shell**: nella console di Oracle tocca l'icona `>_` in alto a destra («Cloud Shell»), incolla
-   questa riga e premi Invio:
+La macchina di Oracle ha bisogno di un account Oracle a nome di Samuele (identità, telefono, carta per la verifica).
+Per la regola di lavoro (CLAUDE.md) non gli si chiede di crearlo: questa strada resta pronta e provata, ma non parte da
+sola e la Gestione non mostra passi da fare. Se un account ci sarà, il server si crea così:
 
-   ```
-   curl -fsSL https://raw.githubusercontent.com/samuelemanfredi/atlante/main/musica/server/cloud/oracle.sh | bash
-   ```
+- dal telefono: il link di `api/extra/trasloco/oracle` (Oracle Resource Manager con lo stack di `oracle-stack.zip` e
+  l'abbinamento già scritti), poi il link di Tailscale che il server nuovo manda al Mac;
+- da un computer, in Oracle Cloud Shell:
 
-3. **Il link di Tailscale** che compare alla fine: aprilo ed entra con lo stesso account Tailscale del Mac mini.
-   Poi, nel pannello di Tailscale (Machines), sulla riga di `atlante-cloud`: «…» → **Disable key expiry**.
-
-Il resto lo fa da solo.
+```
+curl -fsSL https://raw.githubusercontent.com/samuelemanfredi/atlante/main/musica/server/cloud/oracle.sh | bash
+```
 
 ## Cosa succede dopo
 
-- `oracle.sh` (in Cloud Shell) crea la rete e la macchina nella regione di casa. Se Oracle in quel momento non ha
-  macchine Arm libere («Out of host capacity», capita) riprova ogni minuto, fino a 4 ore. Si può rilanciare quando si
-  vuole: quello che c'è già resta.
+- «Crea il server su Oracle» apre Oracle Resource Manager con lo stack `oracle-stack.zip` (i file di `oracle-stack/`,
+  rifatto con `python3 fai_stack.py`) e, già scritti, il segreto dell'abbinamento e l'indirizzo pubblico del Mac
+  (`zipUrlVariables`). Lo stack crea la rete (nessuna porta aperta da Internet, solo quella UDP di Tailscale) e la
+  macchina; se Oracle in quel momento non ha macchine Arm libere («Out of host capacity», capita) riprova da solo per
+  3 ore. Al primo avvio la macchina lancia `installa.sh --automatico`, che manda al Mac le fasi dell'installazione
+  (POST `api/extra/trasloco/collega`, da Internet, valido solo con il segreto) e lascia al servizio `atlante-collega`
+  (`collega.sh`) il collegamento a Tailscale: il link per entrare va al Mac e la Gestione lo mostra.
+- `oracle.sh` (l'altro modo, in Cloud Shell) crea le stesse cose con il comando `oci`, riprova ogni minuto fino a 4 ore
+  ed entra nella macchina per l'installazione. Si può rilanciare quando si vuole: quello che c'è già resta.
 - `installa.sh` (sulla macchina) mette Python, ffmpeg, yt-dlp, deno, Tailscale, il servizio `atlante` e
   l'aggiornamento automatico ogni 10 minuti (`aggiorna-cloud.sh`, come `aggiorna.sh` sul Mac: installa una versione
   nuova solo se le prove passano).
