@@ -1,5 +1,18 @@
 # Atlante nel cloud gratuito
 
+## La musica con il Mac spento, su Cloudflare (attivo, senza passi a mano)
+
+Dal 6 dicembre 2026 il Mac si abbina da solo al Worker di Atlante su Cloudflare (repo atlante-server,
+`src/musica_cloud.js`, pubblicato da GitHub) e gli manda il catalogo, le copertine e i brani più importanti, in AAC a
+96 kbit/s: prima quelli delle playlist e dei preferiti di ogni account, poi i più ascoltati, poi i più recenti, finché
+lo spazio gratuito basta (5 GB, circa 1.700 brani). L'app, quando il Mac non risponde, suona da lì quei brani, con il
+gettone che il Mac le ha dato (vedi `fileUrl` in index.html e «Atlante Musica nel cloud» in musica_libreria.py). Tutto
+parte da solo quando il Mac è acceso; mentre qualcuno ascolta dal Mac il caricamento aspetta.
+
+La strada qui sotto, la macchina di Oracle, porterebbe nel cloud tutta la libreria e tutto il server, ma ha bisogno di
+un account Oracle a nome di Samuele.
+
+
 Atlante (musica, playlist, account, testi, chat, moduli) può girare su una macchina gratuita di **Oracle Cloud**
 invece che sul Mac mini. È gratuita per sempre: nessun abbonamento (il piano «Always Free»: 2 processori Arm,
 12 GB di memoria, 200 GB di disco, 10 TB di traffico al mese). Oracle chiede una carta solo per verificare chi sei:

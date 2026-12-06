@@ -312,3 +312,17 @@ Solo Samuele; `elenco`, `file` e `passa` solo dalla rete Tailscale o dal Mac ste
 | POST | `trasloco/passa` `{fase:'blocca'\|'cedi'\|'annulla'\|'fatto'\|'avanza', stato?, cloud?}` | `{ok, …}`; durante il passaggio (e dopo) le altre richieste che cambiano qualcosa rispondono 503 |
 | GET | `trasloco/oracle` | solo Samuele: `{link, iscrizione, pubblico}` — `link` apre Oracle Resource Manager con lo stack (`server/cloud/oracle-stack.zip`) e, già scritti, il segreto dell'abbinamento e l'indirizzo pubblico del Mac; 409 se Funnel è spento |
 | POST | `trasloco/collega` `{segreto, fase:'installazione'\|'collega'\|'approva'\|'funnel'\|'collegato'\|'errore', testo?, url?}` | dal server nuovo, da Internet e senza biscotto: vale solo il segreto (403 se sbagliato, 429 oltre 120 al minuto); `url` solo quello della fase (link di Tailscale per entrare, per Funnel, il pannello o l'indirizzo del server nuovo). Lo si vede in `trasloco/stato` → `cloud:{fase, testo, url, t}` |
+
+## Atlante Musica nel cloud (Cloudflare, gratis: la musica con il Mac spento)
+Il Mac si abbina da solo al Worker di Atlante su Cloudflare (repo atlante-server, `src/musica_cloud.js`) e gli manda
+catalogo, copertine e i brani più importanti in AAC a 96 kbit/s (playlist e preferiti, i più ascoltati, i più recenti),
+finché i 5 GB gratuiti bastano. L'app, quando il Mac non risponde, suona da lì i brani che ci sono (`fileUrl` in index.html).
+
+| Metodo | Percorso | Risposta |
+|---|---|---|
+| GET | `cloud/conferma?n=<nonce>` | per il Worker, da Internet senza biscotto: `{ok, impronta}` solo per il nonce appena mandato, se no 403 |
+| GET | `cloud/gettone` | Samuele, chi è in casa e gli invitati: `{gettone, url, scade}` — il gettone (firmato con la chiave dell'abbinamento, 400 giorni) per leggere dal cloud; 503 se non ancora abbinato |
+| GET | `cloud/stato` | solo Samuele: `{fase, testo, caricati, byte, liberi, giro, errore, abbinato}` |
+
+Dal cloud l'app legge, con `?g=<gettone>`: `catalogo`, `disponibili` (`{brani:[id del Mac]}`), `file/<id>` (Range) e
+`copertina/<chiave>`.
