@@ -554,6 +554,14 @@ function prove(app, modulo, fatte, errori) {
       jamendo:true, ultimi:[], libere:[{esito:'ok', brani:X, nome:'L', letta:0}], classifiche:[]};
     carica(cls, ['disegna', 'riga', 'licenza'], ['const pill ='], {$, api:() => j, quando:() => 'oggi', alle:() => 'alle 10:00', document:{querySelectorAll:() => []}}).disegna();
     pulito(els.cl.innerHTML, 'gestione: numeri delle classifiche');
+    // Atlante nel cloud: il testo della copia, il nome nuovo del Mac e la data arrivano dal server
+    const tra = ges.slice(ges.indexOf('// ----- Atlante nel cloud'));
+    const T = carica(tra, ['testo'], ['const COMANDO', 'const GUIDA', 'const gb', 'const giorno'], {esc});
+    pulito(T.testo({luogo:'mac', copia:{testo:X, byte:N, byte_fatti:X}}), 'gestione: testo della copia nel cloud');
+    pulito(T.testo({luogo:'mac', ceduto:{fatto:true, nuovo:X}}), 'gestione: nome nuovo del Mac');
+    pulito(T.testo({luogo:'cloud', fatto:{quando:X}}), 'gestione: data del passaggio al cloud');
+    vero(T.testo({luogo:'mac'}).indexOf('cloud/oracle.sh | bash') >= 0, 'gestione: la riga per Oracle Cloud Shell non si vede');
+    vero(T.testo({luogo:'mac', copia:{testo:'Copia', byte:200, byte_fatti:50}}).indexOf('copia 25%') >= 0, 'gestione: percentuale della copia');
     fatte.push('gestione');
   });
 
