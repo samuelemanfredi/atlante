@@ -8,7 +8,14 @@
 # Il server parte nel modo «trasloco» (musica_libreria.py --cloud): copia dal Mac, nella rete Tailscale, stato e musica
 # negli stessi percorsi del Mac (/Users/…, /Volumes/…) e poi prende il nome del Mac, così l'app non cambia indirizzo.
 # Alla fine scrive il link per collegare la macchina a Tailscale: va aperto con l'account Tailscale del Mac.
+#
+#   installa.sh               a mano o da oracle.sh (Cloud Shell): il link di Tailscale qui, nel terminale
+#   installa.sh --automatico  dal primo avvio della macchina (stack di Oracle, avvio.sh.tpl): nessuna domanda. Le fasi e
+#                             il link di Tailscale vanno al Mac (collega.sh, con l'abbinamento di /etc/atlante/collega.env)
+#                             e la Gestione di Atlante li mostra a Samuele sul telefono.
 set -euo pipefail
+AUTOMATICO=0
+[ "${1:-}" = "--automatico" ] && AUTOMATICO=1
 
 REPO_URL=${ATLANTE_REPO_URL:-https://github.com/samuelemanfredi/atlante.git}
 RAMO=${ATLANTE_RAMO:-main}
@@ -21,10 +28,37 @@ export DEBIAN_FRONTEND=noninteractive
 passo() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 [ "$(id -u)" = 0 ] || { echo "Va lanciato come amministratore: sudo bash $0"; exit 1; }
 come() { runuser -u "$UTENTE" -- env HOME="$BASE/casa" "$@"; }
+# un avviso al Mac (solo nel modo automatico, con l'abbinamento): la Gestione di Atlante lo mostra
+avvisa() {
+  [ "$AUTOMATICO" = 1 ] && [ -r /etc/atlante/collega.env ] || return 0
+  ( set +eu
+    # shellcheck disable=SC1091
+    . /etc/atlante/collega.env
+    [ -n "${ATLANTE_SEGRETO:-}" ] && [ -n "${ATLANTE_MAC_PUBBLICO:-}" ] || exit 0
+    python3 - "$ATLANTE_MAC_PUBBLICO" "$ATLANTE_SEGRETO" "$@" <<'PY'
+import json, sys, urllib.request
+mac, segreto, fase = sys.argv[1:4]
+testo = sys.argv[4] if len(sys.argv) > 4 else ""
+corpo = json.dumps({"segreto": segreto, "fase": fase, "testo": testo[-1500:], "url": ""}).encode("utf-8")
+r = urllib.request.Request(mac + "api/extra/trasloco/collega", data=corpo,
+                           headers={"Content-Type": "application/json", "User-Agent": "Atlante cloud"})
+try:
+    urllib.request.urlopen(r, timeout=20).read()
+except Exception as e:
+    print("avviso al Mac non riuscito: %s" % e, file=sys.stderr)
+PY
+  ) || true
+}
+if [ "$AUTOMATICO" = 1 ]; then
+  # un errore ferma l'installazione: il Mac lo sa (le ultime righe del registro), Samuele lo vede nella Gestione
+  trap 'avvisa errore "$(tail -n 15 /var/log/atlante-installa.log 2>/dev/null)"' ERR
+  avvisa installazione "Il server nel cloud si sta installando: ci vogliono circa 10 minuti"
+fi
 
 passo "Programmi (Python, ffmpeg, git)"
-apt-get update -q
-apt-get install -y -q python3 python3-venv ffmpeg git curl ca-certificates rsync unzip
+# al primo avvio Ubuntu spesso sta già aggiornando da solo: si aspetta il suo turno (fino a 15 minuti) e si riprova
+for _ in 1 2 3; do apt-get -o DPkg::Lock::Timeout=900 update -q && break; sleep 20; done
+apt-get -o DPkg::Lock::Timeout=900 install -y -q python3 python3-venv ffmpeg git curl ca-certificates rsync unzip
 ARCH=$(uname -m)
 case "$ARCH" in
   aarch64|arm64) YTDLP=yt-dlp_linux_aarch64 ;;
@@ -64,6 +98,7 @@ if [ ! -f "$BASE/musica/server/musica_libreria.py" ]; then
     | come tee "$BASE/musica/VERSIONE.txt" >/dev/null
 fi
 install -m 755 "$BASE/musica/server/cloud/aggiorna-cloud.sh" "$BASE/aggiorna.sh"
+install -m 755 "$BASE/musica/server/cloud/collega.sh" "$BASE/collega.sh"
 
 passo "Servizi"
 cat > /etc/systemd/system/atlante.service <<EOF
@@ -94,6 +129,21 @@ Description=Aggiornamento di Atlante dal repo (solo se le prove passano)
 [Service]
 Type=oneshot
 ExecStart=/bin/bash $BASE/aggiorna.sh
+EOF
+cat > /etc/systemd/system/atlante-collega.service <<EOF
+[Unit]
+Description=Atlante: collegamento alla rete Tailscale (il link va al Mac, la Gestione lo mostra)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash $BASE/collega.sh
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
 EOF
 cat > /etc/systemd/system/atlante-aggiorna.timer <<EOF
 [Unit]
@@ -137,6 +187,15 @@ passo "Tailscale"
 command -v tailscale >/dev/null 2>&1 || curl -fsSL https://tailscale.com/install.sh | sh
 systemctl enable --now tailscaled >/dev/null 2>&1
 collegato() { tailscale status --json 2>/dev/null | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin).get("BackendState") != "Running")'; }
+if [ "$AUTOMATICO" = 1 ]; then
+  # niente terminale: il link per entrare nella rete Tailscale va al Mac (collega.sh), che lo mostra nella Gestione
+  systemctl enable --now atlante.service atlante-aggiorna.timer >/dev/null
+  systemctl enable atlante-collega.service >/dev/null
+  systemctl start --no-block atlante-collega.service
+  avvisa installazione "Installato: ora il server nel cloud chiede di entrare nella tua rete Tailscale"
+  echo "Installazione automatica finita: il collegamento a Tailscale continua nel servizio atlante-collega."
+  exit 0
+fi
 if ! collegato; then
   echo
   echo "Ora collega questa macchina alla tua rete Tailscale: apri il link qui sotto (sul telefono o sul computer) ed entra"

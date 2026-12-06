@@ -554,14 +554,21 @@ function prove(app, modulo, fatte, errori) {
       jamendo:true, ultimi:[], libere:[{esito:'ok', brani:X, nome:'L', letta:0}], classifiche:[]};
     carica(cls, ['disegna', 'riga', 'licenza'], ['const pill ='], {$, api:() => j, quando:() => 'oggi', alle:() => 'alle 10:00', document:{querySelectorAll:() => []}}).disegna();
     pulito(els.cl.innerHTML, 'gestione: numeri delle classifiche');
-    // Atlante nel cloud: il testo della copia, il nome nuovo del Mac e la data arrivano dal server
+    // Atlante nel cloud: il testo della copia, il nome nuovo del Mac, la data, le fasi e i link del server nuovo arrivano da fuori
     const tra = ges.slice(ges.indexOf('// ----- Atlante nel cloud'));
-    const T = carica(tra, ['testo'], ['const COMANDO', 'const GUIDA', 'const gb', 'const giorno'], {esc});
-    pulito(T.testo({luogo:'mac', copia:{testo:X, byte:N, byte_fatti:X}}), 'gestione: testo della copia nel cloud');
-    pulito(T.testo({luogo:'mac', ceduto:{fatto:true, nuovo:X}}), 'gestione: nome nuovo del Mac');
-    pulito(T.testo({luogo:'cloud', fatto:{quando:X}}), 'gestione: data del passaggio al cloud');
-    vero(T.testo({luogo:'mac'}).indexOf('cloud/oracle.sh | bash') >= 0, 'gestione: la riga per Oracle Cloud Shell non si vede');
-    vero(T.testo({luogo:'mac', copia:{testo:'Copia', byte:200, byte_fatti:50}}).indexOf('copia 25%') >= 0, 'gestione: percentuale della copia');
+    const T = carica(tra, ['testo'], ['const COMANDO', 'const GUIDA', 'const MACCHINE', 'const STACK', 'const gb', 'const giorno', 'const bottone'], {esc});
+    pulito(T.testo({luogo:'mac', copia:{testo:X, byte:N, byte_fatti:X}}, null, '', 0), 'gestione: testo della copia nel cloud');
+    pulito(T.testo({luogo:'mac', ceduto:{fatto:true, nuovo:X}}, null, '', 0), 'gestione: nome nuovo del Mac');
+    pulito(T.testo({luogo:'cloud', fatto:{quando:X}}, null, '', 0), 'gestione: data del passaggio al cloud');
+    pulito(T.testo({luogo:'mac', cloud:{fase:'errore', testo:X}}, null, '', 0), 'gestione: errore dal server nel cloud');
+    pulito(T.testo({luogo:'mac', cloud:{fase:'installazione', testo:N}}, null, '', 0), 'gestione: fase del server nel cloud');
+    pulito(T.testo({luogo:'mac'}, null, X, 0), 'gestione: perché il link per Oracle non c\'è');
+    vero(T.testo({luogo:'mac', cloud:{fase:'collega', url:'javascript:alert(1)'}}, null, '', 0).indexOf('javascript:') < 0, 'gestione: un link non https dal server nel cloud');
+    vero(T.testo({luogo:'mac', cloud:{fase:'collega', url:'https://login.tailscale.com/a/abc'}}, null, '', 0).indexOf('href="https://login.tailscale.com/a/abc"') >= 0,
+      'gestione: il tasto «Collega il server» non c\'è');
+    const ini = T.testo({luogo:'mac'}, {link:'https://cloud.oracle.com/resourcemanager/stacks/create?zipUrl=z', iscrizione:'https://signup.cloud.oracle.com/'}, '', 0);
+    vero(ini.indexOf('Crea il server su Oracle') >= 0 && ini.indexOf('cloud/oracle.sh | bash') >= 0, 'gestione: i passi per Oracle non si vedono');
+    vero(T.testo({luogo:'mac', copia:{testo:'Copia', byte:200, byte_fatti:50}}, null, '', 0).indexOf('copia 25%') >= 0, 'gestione: percentuale della copia');
     fatte.push('gestione');
   });
 

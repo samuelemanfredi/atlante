@@ -17395,6 +17395,9 @@ ACCESSO_FINESTRA = 15 * 60
 # e solo nella cartella principale dell'app: nessun altro indirizzo che finisca allo stesso modo (api/…/icon-1.png)
 LIBERI = re.compile(r"^/(accesso|accesso/invito/[A-Za-z0-9_-]{8,64}|manifest\.webmanifest|icon-(?:maskable-)?\d+\.png"
                     r"|apple-touch-icon(?:-precomposed)?\.png|favicon\.ico)$")
+# il server nuovo nel cloud (non ancora nella rete Tailscale, senza biscotto) manda al Mac le fasi dell'installazione e il
+# link per entrare nella rete: lì vale il segreto dell'abbinamento (vedi «trasloco nel cloud»)
+LIBERI = re.compile(LIBERI.pattern[:-2] + r"|api/extra/trasloco/collega)$")
 RETI_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 # persone invitate da Samuele: ognuna entra con il suo link (vedi Persone)
 PERS = None                       # Persone, preparato da main()
@@ -19098,11 +19101,27 @@ TRASLOCO_BLOCCO_MAX = 900               # il Mac fermo per il passaggio: al più
 TRASLOCO_PORTE = (443, 8448, 10000)     # dove il cloud cerca Atlante sul Mac, dentro la rete Tailscale
 TRASLOCO_NOME_CLOUD = "atlante-cloud"   # il nome del cloud nella rete Tailscale fino al passaggio
 TRASLOCO_SUFFISSO_MAC = "-casa"         # il nome che il Mac prende al passaggio: <il suo nome>-casa
+# Il server nuovo si crea dal telefono, senza comandi: «Crea il server su Oracle» nella Gestione apre Oracle Resource
+# Manager con lo stack di server/cloud/oracle-stack.zip (dal ramo main su GitHub) e, già scritti, il segreto
+# dell'abbinamento e l'indirizzo pubblico del Mac. Al primo avvio la macchina nuova, che non è ancora nella rete
+# Tailscale, manda al Mac da Internet (POST api/extra/trasloco/collega, con il segreto) le fasi dell'installazione e il
+# link per entrare nella rete Tailscale: la Gestione lo mostra e Samuele lo tocca.
+TRASLOCO_STACK = "https://github.com/samuelemanfredi/atlante/raw/main/musica/server/cloud/oracle-stack.zip"
+TRASLOCO_ORACLE = "https://cloud.oracle.com/resourcemanager/stacks/create"
+TRASLOCO_ISCRIZIONE = "https://signup.cloud.oracle.com/"
+TRASLOCO_AVVISI_MINUTO = 120            # avvisi dal cloud al più in un minuto (anche quelli con il segreto sbagliato)
+_TRASLOCO_FASI_CLOUD = ("installazione", "collega", "approva", "funnel", "collegato", "errore")
+_TRASLOCO_LINK = {   # il solo link che ogni fase può portare (la Gestione ne fa un tasto)
+    "collega": re.compile(r"^https://login\.tailscale\.com/a/[A-Za-z0-9]{4,80}$"),
+    "approva": re.compile(r"^https://login\.tailscale\.com/admin/machines$"),
+    "funnel": re.compile(r"^https://login\.tailscale\.com/f/funnel\?node=[A-Za-z0-9]{2,80}$"),
+    "collegato": re.compile(r"^https://[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net/$"),
+}
 # file che non si copiano mai: lavori a metà e file temporanei; e, dalla cache, i file temporanei dei moduli, l'audio
 # ascoltato prima di scaricarlo e gli ambienti Python del modulo dell'auto (programmi per Mac: il cloud li rifà da solo)
 _TRASLOCO_SALTA = re.compile(r"(?:^|/)(?:__pycache__|\.DS_Store)(?:/|$)|\.(?:tmp|part|trasloco-parte)$")
 _TRASLOCO_SALTA_STATO = re.compile(r"^(?:extra/tmp|extra/ascolta|auto/python|auto/pythons|auto/strumenti)(?:/|$)"
-                                   r"|^trasloco\.json$")   # lo stato del trasloco è del Mac, non del cloud
+                                   r"|^trasloco(?:-abbinamento)?\.json$")   # lo stato del trasloco è del Mac, non del cloud
 # opzioni del server del Mac che sul cloud non valgono (l'app, i certificati, il disco di backup) e variabili d'ambiente
 # che restano quelle del cloud (ascolta solo su 127.0.0.1: davanti c'è tailscale serve)
 _TRASLOCO_OPZIONI_NO = {"--app": 1, "--cert": 1, "--chiave": 1, "--backup-dir": 1, "--cloud": 1,
@@ -19110,7 +19129,7 @@ _TRASLOCO_OPZIONI_NO = {"--app": 1, "--cert": 1, "--chiave": 1, "--backup-dir": 
 _TRASLOCO_AMBIENTE_NO = ("ATLANTE_ASCOLTO", "ATLANTE_BACKUP_DIR", "ATLANTE_IP_MAC", "ATLANTE_REPO", "ATLANTE_APP",
                          "ATLANTE_SERVIZIO", "ATLANTE_RAMO", "ATLANTE_PORTA", "ATLANTE_CLOUD", "ATLANTE_TRASLOCO_DA")
 _TRASLOCO = {"bloccato": 0.0, "ceduto": None, "porta": 8790, "argv": [], "avanza": None, "visto": 0.0,
-             "blocco": threading.RLock()}
+             "cloud": None, "ritmo": [0.0, 0], "blocco": threading.RLock()}
 
 
 class ErroreTrasloco(Exception):
@@ -19439,9 +19458,90 @@ def _trasloco_stato_qui():
         except (OSError, ValueError):
             fatto = None
         return {"luogo": "cloud", "fatto": fatto if isinstance(fatto, dict) else None}
-    c = _TRASLOCO["ceduto"]
+    c, cl = _TRASLOCO["ceduto"], _TRASLOCO["cloud"]
     return {"luogo": "mac", "bloccato": _trasloco_bloccato(), "ceduto": dict(c) if c else None,
-            "copia": _TRASLOCO["avanza"], "visto": _TRASLOCO["visto"] or None}
+            "copia": _TRASLOCO["avanza"], "visto": _TRASLOCO["visto"] or None, "cloud": dict(cl) if cl else None,
+            "abbinato": _trasloco_abbinamento() is not None}
+
+
+def _trasloco_abbinamento(crea=False):
+    """Il segreto dell'abbinamento con il server nuovo ({"segreto", "creato"}, in <cache>/trasloco-abbinamento.json, solo
+    per l'utente del Mac). Lo stesso finché c'è: rifare «Crea il server su Oracle» dà lo stesso link. None se non c'è
+    (e `crea` è falso)."""
+    p = os.path.join(_cart("cache"), "trasloco-abbinamento.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and re.fullmatch(r"[A-Za-z0-9_-]{20,100}", str(d.get("segreto") or "")):
+            return d
+    except (OSError, ValueError):
+        pass
+    if not crea:
+        return None
+    d = {"segreto": secrets.token_urlsafe(32), "creato": time.time()}
+    fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(p + ".tmp", p)
+    return d
+
+
+def _trasloco_pubblico():
+    """L'indirizzo di Atlante sul Mac da Internet (Funnel), per il server nuovo che non è ancora nella rete Tailscale:
+    quello di --pubblico, se no quello che Tailscale dice per Funnel verso questo server; "" se Funnel è spento. Sempre
+    la radice («https://nome:porta/»): lì risponde api/extra/trasloco/collega."""
+    if PUBBLICO:
+        u = urlsplit(PUBBLICO)
+        return "https://%s/" % u.netloc.lower() if u.scheme == "https" and u.netloc else ""
+    if not _tailscale_programma():
+        return ""
+    conf, _ = _tailscale_json(["funnel", "status", "--json"])
+    for v in (_rete_serve(conf) if conf else []):
+        if v.get("funnel") and _rete_porta_locale(str(v.get("destino") or "")) == _TRASLOCO["porta"]:
+            return "https://%s/" % urlsplit(v["indirizzo"]).netloc.lower()
+    return ""
+
+
+def _trasloco_oracle():
+    """Il link «Crea il server su Oracle»: Resource Manager con lo stack e, già scritti, segreto e indirizzo del Mac."""
+    pub = _trasloco_pubblico()
+    if not pub:
+        raise ErroreExtra(409, "Il Mac non si apre da Internet (Funnel spento): accendi «Accesso da Internet» in "
+                               "Gestione → Rete, poi riprova")
+    d = _trasloco_abbinamento(crea=True)
+    variabili = json.dumps({"segreto": d["segreto"], "mac": pub}, separators=(",", ":"))
+    return {"link": TRASLOCO_ORACLE + "?" + urlencode({"zipUrl": TRASLOCO_STACK, "zipUrlVariables": variabili}),
+            "iscrizione": TRASLOCO_ISCRIZIONE, "pubblico": pub}
+
+
+def _trasloco_collega(corpo):
+    """POST api/extra/trasloco/collega dal server nuovo nel cloud, da Internet e senza biscotto: vale solo il segreto
+    dell'abbinamento. {segreto, fase, testo?, url?}: la fase (vedi _TRASLOCO_FASI_CLOUD), le ultime righe di un errore e
+    il solo link che quella fase può portare (_TRASLOCO_LINK). Al più TRASLOCO_AVVISI_MINUTO avvisi al minuto."""
+    ora = time.time()
+    with _TRASLOCO["blocco"]:
+        r = _TRASLOCO["ritmo"]
+        if ora - r[0] > 60:
+            r[0], r[1] = ora, 0
+        r[1] += 1
+        if r[1] > TRASLOCO_AVVISI_MINUTO:
+            raise ErroreExtra(429, "Troppi avvisi: riprova tra un minuto")
+    d = _trasloco_abbinamento()
+    segreto = corpo.get("segreto") if isinstance(corpo, dict) else None
+    if not d or not isinstance(segreto, str) or not hmac.compare_digest(segreto.encode("utf-8"), d["segreto"].encode("utf-8")):
+        raise ErroreExtra(403, "Abbinamento non valido")
+    fase = corpo.get("fase")
+    if fase not in _TRASLOCO_FASI_CLOUD:
+        raise ErroreExtra(400, "Fase sconosciuta")
+    link = str(corpo.get("url") or "")
+    if link and not (fase in _TRASLOCO_LINK and _TRASLOCO_LINK[fase].match(link)):
+        raise ErroreExtra(400, "Link non valido per questa fase")
+    # le righe del registro arrivano con i colori del terminale: via quelli e gli altri caratteri di controllo
+    testo = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", str(corpo.get("testo") or ""))[-1500:]
+    with _TRASLOCO["blocco"]:
+        _TRASLOCO["cloud"] = {"fase": fase, "testo": testo.strip("\n"), "url": link, "t": ora}
+    print("Atlante: il server nel cloud dice: %s" % fase, flush=True)
+    return {"ok": True}
 
 
 def _json_compresso(h, dati):
@@ -19463,11 +19563,16 @@ def _json_compresso(h, dati):
 
 
 def _trasloco_rotte(h, metodo, resto, corpo):
-    """api/extra/trasloco/…: solo Samuele; elenco, file e passaggio solo dalla rete Tailscale o dal Mac stesso."""
+    """api/extra/trasloco/…: solo Samuele; elenco, file e passaggio solo dalla rete Tailscale o dal Mac stesso. «collega»
+    è del server nuovo nel cloud (da Internet, con il segreto dell'abbinamento)."""
+    if resto == ["collega"] and metodo == "POST":
+        return _json(h, _trasloco_collega(corpo))
     if _chi_e(h)["ruolo"] != "proprietario":
         raise ErroreExtra(403, "Solo per Samuele")
     if resto == ["stato"] and metodo == "GET":   # a che punto è (Gestione): anche da Internet, non dice niente dei file
         return _json(h, _trasloco_stato_qui())
+    if resto == ["oracle"] and metodo == "GET":   # il link «Crea il server su Oracle» (Gestione)
+        return _json(h, _trasloco_oracle())
     if _via(h) not in ("tailscale", "casa"):
         raise ErroreExtra(403, "Solo per Samuele, dalla rete Tailscale")
     if resto == ["elenco"] and metodo == "GET":
