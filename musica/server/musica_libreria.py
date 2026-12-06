@@ -20124,9 +20124,10 @@ def _cloud(cartella):
 #
 # 06/12/2026: con il Mac mini spento la musica resta raggiungibile, gratis e senza passi a mano. Il Mac si abbina al
 # Worker di Cloudflare di Atlante (repo atlante-server, src/musica_cloud.js) e gli manda il catalogo, le copertine e i
-# brani più importanti, convertiti in AAC a CLOUD_KBPS, finché lo spazio gratuito (5 GB) basta: prima quelli delle
-# playlist e dei preferiti di ogni account, poi i più ascoltati, poi i più recenti. L'app, quando il Mac non risponde, li
-# prende da lì con il gettone che il Mac le dà (api/extra/cloud/gettone).
+# brani più importanti, convertiti in AAC a CLOUD_KBPS, finché lo spazio gratuito basta (circa 6,8 GB: 3,8 nei Durable
+# Objects e 3 in 9 database D1; quanto ne resta lo dice inventario): prima quelli delle playlist e dei preferiti di ogni
+# account, poi i più ascoltati, poi i più recenti. L'app, quando il Mac non risponde, li prende da lì con il gettone che
+# il Mac le dà (api/extra/cloud/gettone).
 # Abbinamento: il Mac manda al Worker {chiave, nonce, mac: il suo indirizzo pubblico}; il Worker apre una connessione TLS
 # verso quell'indirizzo (Funnel, porta 10000) e chiede api/extra/cloud/conferma?n=<nonce>: qui si risponde con l'impronta
 # della chiave, solo per il nonce appena mandato. Poi le richieste al Worker sono firmate (HMAC-SHA256 con la chiave).
