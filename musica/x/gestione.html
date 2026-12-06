@@ -102,7 +102,7 @@ details.rimp summary{color:var(--link);cursor:pointer}
   <h2 class="h2">Ascolti in Atlante</h2>
   <p class="small">Le stesse classifiche che vedono tutti: di una persona si vede solo quello che ha scelto di condividere.</p>
   <div class="list" id="alist"></div>
-  <div id="trasloco">
+  <div id="trasloco" hidden>
     <h2 class="h2">Atlante nel cloud</h2>
     <div class="card" id="tcard"><p class="sub">Un momento…</p></div>
   </div>
@@ -464,26 +464,20 @@ function testiConferma(j, corpo) {
 })();
 </script>
 <script>
-// ----- Atlante nel cloud (api/extra/trasloco/stato): dal Mac mini a un server gratuito, vedi server/cloud/LEGGIMI.md -----
-// Dal telefono, senza comandi: 1) l'account Oracle (a nome di Samuele: lo può fare solo lui); 2) «Crea il server su
-// Oracle» apre Oracle con lo stack già pronto (Next, Next, Create); 3) il server nuovo manda qui il link per entrare
-// nella rete Tailscale: «Collega il server». Poi la copia dal Mac e il passaggio vanno da soli. Sul cloud, dopo il
-// passaggio: da quando Atlante risponde da lì.
+// ----- Atlante nel cloud (api/extra/trasloco/stato): dal Mac mini a un server nel cloud, vedi server/cloud/LEGGIMI.md -----
+// Il riquadro compare solo quando un server nel cloud c'è davvero: le fasi che manda (collegamento, copia, passaggio) e,
+// sul cloud, da quando Atlante risponde da lì. Nessun passo chiesto a Samuele per cominciare (regola di lavoro).
 (() => {
   'use strict';
   const $ = AX.$, esc = AX.esc;
-  const COMANDO = 'curl -fsSL https://raw.githubusercontent.com/samuelemanfredi/atlante/main/musica/server/cloud/oracle.sh | bash';
-  const GUIDA = 'https://github.com/samuelemanfredi/atlante/blob/main/musica/server/cloud/LEGGIMI.md';
   const MACCHINE = 'https://login.tailscale.com/admin/machines';
-  const STACK = 'https://cloud.oracle.com/resourcemanager/stacks';
   const gb = b => ((b || 0) / 1073741824).toLocaleString('it-IT', {maximumFractionDigits:1});
   const giorno = t => new Date(t * 1000).toLocaleDateString('it-IT', {day:'numeric', month:'long', year:'numeric'});
   // un tasto che apre un link: solo https (i link arrivano dal Mac, che li controlla già)
   const bottone = (href, nome, pri) => /^https:\/\//.test(String(href || '')) ? '<a class="btn sm' + (pri ? ' pri' : '') + '" target="_blank" rel="noopener" href="' + esc(href) + '">' + esc(nome) + '</a>' : '';
-  // s: trasloco/stato; o: trasloco/oracle (il link per creare il server) o null; eo: perché il link non c'è;
-  // inviato: quando è stato toccato «Crea il server su Oracle» (ms, 0 se mai)
-  function testo(s, o, eo, inviato) {
-    if (s.luogo === 'cloud') return '<p class="sub"><span class="pill ok">nel cloud</span> Atlante risponde dal server gratuito nel cloud' +
+  // s: trasloco/stato. "" quando non c'è niente da mostrare (il riquadro resta nascosto)
+  function testo(s) {
+    if (s.luogo === 'cloud') return '<p class="sub"><span class="pill ok">nel cloud</span> Atlante risponde dal server nel cloud' +
       (s.fatto && s.fatto.quando ? ' dal ' + esc(giorno(s.fatto.quando)) : '') + '. Il Mac mini si può spegnere.</p>';
     if (s.ceduto && s.ceduto.fatto) return '<p class="sub"><span class="pill ok">fatto</span> Atlante ora risponde dal cloud, allo stesso indirizzo. ' +
       'Il Mac mini (ora «' + esc(s.ceduto.nuovo) + '» nella rete Tailscale) si può spegnere.</p>';
@@ -491,54 +485,29 @@ function testiConferma(j, corpo) {
     if (s.copia) {
       const c = s.copia, pc = c.byte ? Math.min(100, Math.floor(100 * (c.byte_fatti || 0) / c.byte)) : 0;
       return '<p class="sub"><span class="pill">copia ' + pc + '%</span> ' + esc(c.testo || '') + '</p>' +
-        '<p class="small">' + gb(c.byte_fatti) + ' GB di ' + gb(c.byte) + ' GB copiati dal Mac mini. Lascialo acceso finché non ha finito: ' +
-        'poi il cloud prende il suo posto da solo, quando nessuno sta ascoltando.</p>';
+        '<p class="small">' + gb(c.byte_fatti) + ' GB di ' + gb(c.byte) + ' GB copiati dal Mac mini: poi il cloud prende il suo posto da solo, ' +
+        'quando nessuno sta ascoltando.</p>';
     }
     const c = s.cloud || {};
-    if (c.fase === 'collega' && c.url) return '<p class="sub"><span class="pill warn">un tocco</span> Il server nel cloud è pronto: collegalo alla tua rete Tailscale. ' +
-      'Entra con il tuo account Tailscale (lo stesso del Mac) e conferma.</p><div class="btns">' + bottone(c.url, 'Collega il server', true) + '</div>';
-    if (c.fase === 'approva') return '<p class="sub"><span class="pill warn">un tocco</span> Tailscale chiede di approvare la macchina «atlante-cloud»: nel pannello, sulla sua riga, «Approve».</p>' +
-      '<div class="btns">' + bottone(MACCHINE, 'Apri il pannello di Tailscale', true) + '</div>';
-    if (c.fase === 'funnel') return '<p class="sub"><span class="pill warn">un tocco</span> Permetti al server nel cloud di rispondere anche da Internet (Funnel), come fa il Mac mini.</p>' +
-      '<div class="btns">' + bottone(c.url || MACCHINE, 'Permetti Funnel', true) + '</div>';
-    if (c.fase === 'collegato') return '<p class="sub"><span class="pill ok">collegato</span> Il server nel cloud è nella tua rete Tailscale: tra poco comincia a copiare dal Mac.</p>' +
-      '<p class="small">Ultimo tocco, una volta sola: nel pannello di Tailscale, sulla riga «atlante-cloud», «…» → «Disable key expiry». Così resta collegato per sempre.</p>' +
-      '<div class="btns">' + bottone(MACCHINE, 'Apri il pannello di Tailscale') + '</div>';
-    if (c.fase === 'errore') return '<p class="sub"><span class="pill bad">fermo</span> L\'installazione nel cloud si è fermata. Riprova su Oracle: apri lo stack «atlante» e tocca «Apply».</p>' +
-      (c.testo ? '<pre id="tcmd">' + esc(c.testo) + '</pre>' : '') + '<div class="btns">' + bottone(STACK, 'Apri gli stack su Oracle') + '</div>';
+    if (c.fase === 'collega' && c.url) return '<p class="sub"><span class="pill warn">collegamento</span> Il server nel cloud chiede di entrare nella rete Tailscale.</p>' +
+      '<div class="btns">' + bottone(c.url, 'Collega il server') + '</div>';
+    if (c.fase === 'approva') return '<p class="sub"><span class="pill warn">collegamento</span> Tailscale deve approvare la macchina «atlante-cloud».</p>' +
+      '<div class="btns">' + bottone(MACCHINE, 'Pannello di Tailscale') + '</div>';
+    if (c.fase === 'funnel') return '<p class="sub"><span class="pill warn">collegamento</span> Il server nel cloud aspetta il permesso per Funnel.</p>' +
+      '<div class="btns">' + bottone(c.url || MACCHINE, 'Permesso per Funnel') + '</div>';
+    if (c.fase === 'collegato') return '<p class="sub"><span class="pill ok">collegato</span> Il server nel cloud è nella rete Tailscale: tra poco comincia a copiare dal Mac.</p>';
+    if (c.fase === 'errore') return '<p class="sub"><span class="pill bad">fermo</span> L\'installazione nel cloud si è fermata.</p>' +
+      (c.testo ? '<pre id="tcmd">' + esc(c.testo) + '</pre>' : '');
     if (c.fase === 'installazione') return '<p class="sub"><span class="pill">installazione</span> ' + esc(c.testo || 'Il server nel cloud si sta installando') + '</p>';
-    let h = '<p class="sub">Atlante può girare su un server gratuito per sempre (Oracle Cloud), così il Mac mini si può spegnere, senza abbonamenti. Si fa dal telefono:</p>' +
-      '<p class="small"><b>1.</b> Crea l\'account Oracle, a tuo nome: la carta serve solo a verificare chi sei e non viene addebitata. Come regione scegli «Italy Northwest (Milan)».</p>' +
-      '<div class="btns">' + bottone((o && o.iscrizione) || 'https://signup.cloud.oracle.com/', 'Crea l\'account Oracle') + '</div>' +
-      '<p class="small"><b>2.</b> Quando sei dentro, tocca qui: Oracle si apre con il server già pronto. Spunta «I have reviewed and accept the Oracle Terms of Use», poi Next, Next e Create.</p>' +
-      (o && o.link ? '<div class="btns"><span id="toracle">' + bottone(o.link, 'Crea il server su Oracle', true) + '</span></div>' : '<p class="small">' + esc(eo || 'Preparo il link…') + '</p>') +
-      '<p class="small"><b>3.</b> Dopo una decina di minuti qui compare «Collega il server»: toccalo ed entra con il tuo account Tailscale. Il resto va da solo.</p>';
-    if (inviato && Date.now() - inviato > 45 * 60000) h += '<p class="small">Ancora niente dal server? Se su Oracle lo stack «atlante» è finito con un errore (per esempio «Out of host capacity»: ' +
-      'in quel momento Oracle non aveva macchine libere), aprilo e tocca «Apply».</p><div class="btns">' + bottone(STACK, 'Apri gli stack su Oracle') + '</div>';
-    return h + '<details class="rimp"><summary>Altro modo, da un computer</summary><p class="small">In Oracle Cloud Shell (l\'icona &gt;_ in alto a destra) incolla questa riga:</p>' +
-      '<pre id="tcmd">' + esc(COMANDO) + '</pre><div class="btns"><button class="btn sm" id="tcopia">Copia la riga</button>' + bottone(GUIDA, 'Guida') + '</div></details>';
+    return '';
   }
-  let oracle = null, errOracle = '';
-  const inviatoLeggi = () => { try { return +localStorage.getItem('am-trasloco-oracle') || 0; } catch (e) { return 0; } };
   async function leggi() {
     let s;
     try { s = await AX.api('trasloco/stato', {timeout:20000}); }
-    catch (e) { $('tcard').innerHTML = '<p class="sub">Non riesco a leggere il trasloco: ' + esc(e.message) + '</p>'; return; }
-    s = s || {};
-    const inizio = s.luogo !== 'cloud' && !s.ceduto && !s.bloccato && !s.copia && !(s.cloud && s.cloud.fase);
-    if (inizio && !oracle) {
-      try { oracle = await AX.api('trasloco/oracle', {timeout:20000}); errOracle = ''; }
-      catch (e) { errOracle = e.message; }
-    }
-    const aperto = $('tcard').querySelector && $('tcard').querySelector('details[open]');
-    $('tcard').innerHTML = testo(s, oracle, errOracle, inviatoLeggi());
-    if (aperto && $('tcard').querySelector('details')) $('tcard').querySelector('details').open = true;
-    const crea = $('toracle') && $('toracle').querySelector('a');
-    if (crea) crea.addEventListener('click', () => { try { localStorage.setItem('am-trasloco-oracle', String(Date.now())); } catch (e) {} });
-    if ($('tcopia')) $('tcopia').onclick = async () => {
-      try { await navigator.clipboard.writeText(COMANDO); AX.toast('Riga copiata'); }
-      catch (e) { AX.toast('Tienila premuta per copiarla'); }
-    };
+    catch (e) { return; }   // il riquadro resta com'è (di solito nascosto)
+    const h = testo(s || {});
+    $('trasloco').hidden = !h;
+    $('tcard').innerHTML = h;
   }
   leggi();
   setInterval(() => { if (document.visibilityState === 'visible') leggi(); }, 30000);

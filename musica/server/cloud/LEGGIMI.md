@@ -5,18 +5,15 @@ invece che sul Mac mini. È gratuita per sempre: nessun abbonamento (il piano «
 12 GB di memoria, 200 GB di disco, 10 TB di traffico al mese). Oracle chiede una carta solo per verificare chi sei:
 non addebita niente finché l'account resta gratuito.
 
-## I passi di Samuele (una volta sola, dal telefono)
+## Come si avvia
 
-1. **Account Oracle Cloud**: <https://signup.cloud.oracle.com>, a tuo nome. Come «Home Region» scegli
-   **Italy Northwest (Milan)** (oppure un'altra europea): non si può cambiare dopo, le risorse gratuite stanno solo lì.
-2. **Crea il server**: in Atlante, Gestione → «Atlante nel cloud» → **Crea il server su Oracle**. Si apre Oracle con
-   tutto già scritto: spunta «I have reviewed and accept the Oracle Terms of Use», poi **Next**, **Next** e **Create**.
-3. **Collega il server**: dopo una decina di minuti, nello stesso riquadro compare **Collega il server**: toccalo ed
-   entra con il tuo account Tailscale (lo stesso del Mac). Poi, dal tasto del riquadro, nel pannello di Tailscale:
-   sulla riga di `atlante-cloud`, «…» → **Disable key expiry**.
+La macchina di Oracle ha bisogno di un account Oracle a nome di Samuele (identità, telefono, carta per la verifica).
+Per la regola di lavoro (CLAUDE.md) non gli si chiede di crearlo: questa strada resta pronta e provata, ma non parte da
+sola e la Gestione non mostra passi da fare. Se un account ci sarà, il server si crea così:
 
-Il resto lo fa da solo. Da un computer c'è anche un altro modo: in Oracle Cloud Shell (l'icona `>_` in alto a destra)
-una riga sola, che installa e scrive il link di Tailscale lì:
+- dal telefono: il link di `api/extra/trasloco/oracle` (Oracle Resource Manager con lo stack di `oracle-stack.zip` e
+  l'abbinamento già scritti), poi il link di Tailscale che il server nuovo manda al Mac;
+- da un computer, in Oracle Cloud Shell:
 
 ```
 curl -fsSL https://raw.githubusercontent.com/samuelemanfredi/atlante/main/musica/server/cloud/oracle.sh | bash
