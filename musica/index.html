@@ -3914,6 +3914,11 @@ function sfondoControlla() {   // a ogni «timeupdate» e «seeking» del lettor
   if (S.repeat === 'one') return;   // «ripeti questo brano»: il loop è già lui
   diario('fine brano in secondo piano: avanti sullo stesso lettore', {da:Math.round(giro ? prima : t), prima:quasiFine});
   SFONDO.passo = Date.now();
+  // 06/12/2026: questa pausa è del codice, non un'interruzione dell'iPhone. Senza il segno, il listener di «pause»
+  // apriva INTERR («interruzione: riparto appena finisce») e la guardia, ogni 2 s, faceva play() sul brano vecchio
+  // mentre il nuovo si caricava: in secondo piano i due si pestavano e la musica restava ferma. -1 ms: load() segna
+  // suonaVoluta subito dopo, e deve risultare più recente della pausa (la guardia fa ripartire solo in quel caso)
+  pausaVoluta = Date.now() - 1; INTERR.da = 0;
   au.pause();   // prima la pausa (la sessione audio resta aperta), poi il brano dopo sullo stesso lettore
   next(true);
 }
