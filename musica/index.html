@@ -944,6 +944,44 @@ let srvLast = 0;           // ultimo tentativo di collegamento
 // lo aspetta senza contare tentativi né saltare brani
 const SRV_TOLLERA = 30000;
 let SRVKO = 0, srvKoT = 0;
+// ATLANTE MUSICA NEL CLOUD (06/12/2026): con il Mac spento suonano anche i brani che il Mac ha messo nel cloud gratuito di
+// Cloudflare (server/musica_libreria.py, classe Cloud; atlante-server/src/musica_cloud.js). Gettone e indirizzo arrivano
+// dal Mac quando risponde (api/extra/cloud/gettone), l'elenco dei brani dal cloud stesso: tutto resta sul telefono
+// (am-cloud) e vale anche con l'app riaperta a Mac spento. I lettori dei brani del cloud chiedono il permesso CORS
+// (crossOrigin): senza, nel mixer dell'app (Mac, dissolvenze dell'iPhone) l'audio di un altro indirizzo sarebbe muto.
+const CLOUD = Object.assign({url:'', g:'', scade:0, preso:0, disp:[], letto:0}, ls.get('am-cloud', {}));
+let CLOUDSET = new Set(Array.isArray(CLOUD.disp) ? CLOUD.disp : []);
+let cloudOra = false;
+function cloudPronto() { return String(CLOUD.url || '').indexOf('https://') === 0 && !!CLOUD.g && CLOUD.scade * 1000 > Date.now(); }
+// il Mac non c'è (o tace da più di SRV_TOLLERA) e il brano è nel cloud: suona da lì
+function dalCloud(t) { return !SRV && !srvWait && !!t && !!t.remote && !t.ext && !!t.sid && cloudPronto() && CLOUDSET.has(t.sid); }
+// l'indirizzo del file di un brano del Mac: dal Mac, o dal cloud quando il Mac non c'è. `el`: il lettore che lo apre
+function fileUrl(t, el) {
+  const c = dalCloud(t);
+  if (el) { if (c) el.crossOrigin = 'anonymous'; else el.removeAttribute('crossorigin'); }
+  return c ? CLOUD.url + 'file/' + encodeURIComponent(t.sid) + '?g=' + encodeURIComponent(CLOUD.g) : API + 'file/' + encodeURIComponent(t.sid);
+}
+// con il Mac collegato: il gettone (ogni giorno, e sempre se scade entro un mese); i brani nel cloud ogni ora (ogni 10
+// minuti con il Mac spento, dal cloud stesso)
+async function cloudAggiorna() {
+  if (cloudOra) return;
+  cloudOra = true;
+  try {
+    const ora = Date.now();
+    if (SRV && (!cloudPronto() || ora - (CLOUD.preso || 0) > 86400000 || CLOUD.scade * 1000 - ora < 30 * 86400000)) {
+      const r = await fetchT('api/extra/cloud/gettone', {cache:'no-store'}, 10000);
+      const j = r.ok ? await r.json() : null;
+      if (j && typeof j.gettone === 'string' && String(j.url || '').indexOf('https://') === 0 && j.scade > 0) Object.assign(CLOUD, {url:j.url, g:j.gettone, scade:j.scade, preso:ora});
+    }
+    if (cloudPronto() && ora - (CLOUD.letto || 0) > (SRV ? 3600000 : 600000)) {
+      const r = await fetchT(CLOUD.url + 'disponibili?g=' + encodeURIComponent(CLOUD.g), {cache:'no-store'}, 15000);
+      const j = r.ok ? await r.json() : null;
+      if (j && Array.isArray(j.brani)) { CLOUD.disp = j.brani.filter(x => typeof x === 'string'); CLOUD.letto = ora; CLOUDSET = new Set(CLOUD.disp); }
+    }
+    ls.set('am-cloud', CLOUD);
+  } catch (e) {}
+  cloudOra = false;
+}
 let scanTimer = 0, dlTimer = 0;
 const saved = new Set();   // id dei brani già sull'iPhone
 const GONE = new Map();    // brani spariti dal catalogo (disco scollegato?): preferiti, ascolti e playlist restano per quando tornano
@@ -1012,11 +1050,11 @@ async function loadServer() {
     if (r.ok && (r.headers.get('content-type') || '').indexOf('json') >= 0) {
       et = r.headers.get('etag') || '';
       // lo stesso catalogo già messo in libreria da quando l'app è aperta: niente da rifare (grande libreria)
-      if (et && et === CATET) { try { r.body && r.body.cancel().catch(() => {}); } catch (e) {} SRV = true; macRisponde(); clearTimeout(scanTimer); scanTimer = SRVSCAN ? setTimeout(() => reconnect(true), 5000) : 0; scaricaTutto(); syncListe(); return true; }
+      if (et && et === CATET) { try { r.body && r.body.cancel().catch(() => {}); } catch (e) {} SRV = true; macRisponde(); clearTimeout(scanTimer); scanTimer = SRVSCAN ? setTimeout(() => reconnect(true), 5000) : 0; scaricaTutto(); syncListe(); cloudAggiorna(); return true; }
       j = await r.json();
     }
   } catch (e) {}
-  if (!j || !Array.isArray(j.brani)) { macTace(); return false; }
+  if (!j || !Array.isArray(j.brani)) { macTace(); if (!SRV) cloudAggiorna(); return false; }
   SRV = true; macRisponde(); SRVN = j.brani.length; SRVURL = typeof j.indirizzo === 'string' && /^https?:\/\//i.test(j.indirizzo) ? j.indirizzo : '';
   // «aggiornato: 0»: il Mac (appena acceso) non ha ancora finito di leggere il disco. Il catalogo è incompleto:
   // non si toglie niente dalla libreria e si richiede tra poco, invece di dire «disco scollegato»
@@ -1079,6 +1117,7 @@ async function loadServer() {
   mplCarica();   // playlist del Mac (dal disco e dalla vecchia radio)
   syncListe();   // le playlist e i Preferiti dell'account
   mieiCarica();  // gli ascolti di tutti i dispositivi (Replay, «I più ascoltati»)
+  cloudAggiorna();   // il gettone e i brani nel cloud, per quando il Mac sarà spento
   return true;
 }
 function macRisponde() { if (SRVKO) diario('il Mac risponde di nuovo', {s:Math.round((Date.now() - SRVKO) / 1000)}); SRVKO = 0; clearTimeout(srvKoT); srvKoT = 0; }
@@ -1162,7 +1201,7 @@ async function fetchTrackUno(id) {
     // no-store: il salvataggio non passa dalla cache HTTP, così non blocca né rallenta lo streaming dello stesso brano
     // (Chrome fa aspettare il lettore finché una richiesta allo stesso indirizzo non ha finito di scrivere in cache).
     // fetch diretto, non fetchT: il suo flusso fatto in JavaScript passava ogni pezzo dalla memoria della pagina
-    const r = await fetch(API + 'file/' + encodeURIComponent(t.sid), {cache:'no-store', signal:c.signal});
+    const r = await fetch(fileUrl(t), {cache:'no-store', signal:c.signal});
     clearTimeout(tm);
     if (r.status === 404) return 'disk';
     if (!r.ok) return 'net';
@@ -1369,7 +1408,7 @@ async function runDl() {
 }
 const isSaved = t => !t.remote || sulTel(t.id);
 // appena aperta l'app il catalogo può metterci qualche secondo: intanto i brani del Mac si provano lo stesso (srvWait)
-const canPlay = id => { const t = TT(id); return !!t && (!!t.ext || !t.remote || sulTel(id) || SRV || srvWait); };
+const canPlay = id => { const t = TT(id); return !!t && (!!t.ext || !t.remote || sulTel(id) || SRV || srvWait || (typeof dalCloud === 'function' && dalCloud(t))); };
 function hasRemote() { if (SRVN) return true; for (const t of T.values()) if (t.remote) return true; return false; }
 const dlSign = (id, q) => sulTel(id) ? ic('ok') : dlCur === id || grabbing.has(id) || q.has(id) ? '…' : '';
 const dlText = () => { const n = DLQ.length, rest = n + (n === 1 ? ' brano.' : ' brani.');
@@ -2731,7 +2770,7 @@ async function load(i, play, at) {
   if (!t) { S.queue.splice(i, 1); S.orig = S.orig.filter(x => x !== id); if (S.queue.length) return load(Math.min(i, S.queue.length - 1), play); return stop(); }
   const f = t.ext ? null : await getFile(id);
   if (tok !== loadTok) return;   // nel frattempo è stato scelto un altro brano
-  if (!f && !t.ext && !(t.remote && (SRV || srvWait))) {   // brano del Mac non ancora sull'iPhone e Mac non raggiungibile: si passa al primo ascoltabile
+  if (!f && !t.ext && !(t.remote && (SRV || srvWait || dalCloud(t)))) {   // brano del Mac non ancora sull'iPhone e Mac non raggiungibile (né nel cloud): si passa al primo ascoltabile
     if (play) {
       const j = S.queue.findIndex((x, k) => k > i && canPlay(x));
       if (j > 0) return load(j, true);
@@ -2746,9 +2785,9 @@ async function load(i, play, at) {
   if (MIX.gains && MIX.gains.has(au)) setGain(au, 1);   // un brano che parte da solo, non in dissolvenza: volume pieno (16/11)
   if (typeof SFONDO === 'object' && SFONDO) { SFONDO.id = null; sfondoImposta(); }   // il loop dell'app nascosta, anche su un lettore cambiato
   if (curUrl) URL.revokeObjectURL(curUrl); curUrl = null;
-  if (t.ext) au.src = t.url;
+  if (t.ext) { au.removeAttribute('crossorigin'); au.src = t.url; }
   else if (f && !castDalMac(t)) { if (!gemelloSalvato(id)) saved.add(id); curUrl = URL.createObjectURL(f); au.src = curUrl; }
-  else au.src = API + 'file/' + encodeURIComponent(t.sid);   // in streaming dal Mac: si salva sull'iPhone se suona davvero (keep)
+  else au.src = fileUrl(t, au);   // in streaming dal Mac (o dal cloud, a Mac spento): si salva sull'iPhone se suona davvero (keep)
   curId = id; keptFor = null; if (typeof volNormImposta === 'function') volNormImposta(au, t.ext ? null : id);
   seekOnLoad(at);
   countFor = play ? id : null;   // l'ascolto si conta quando il brano suona davvero (evento «playing»), non qui
@@ -3030,7 +3069,7 @@ function verificaDiretto(id, pos, t0, volta) {
 function serveIlMac() {
   if ((SRV && !SRVKO) || srvWait) return false;   // collegato, o non risponde da poco (SRVKO): il brano del Mac si aspetta
   const id = au.ended ? S.queue[S.qi + 1] : curId, t = id && TT(id);
-  return !!t && t.remote && !t.ext && !sulTel(id);
+  return !!t && t.remote && !t.ext && !sulTel(id) && !(typeof dalCloud === 'function' && dalCloud(t));
 }
 function aspettaMac(el, t) {
   const ora = Date.now();
@@ -3617,7 +3656,7 @@ auOn('playing', () => {
 // perché un brano in streaming non arriva: si chiede al Mac solo quel file (HEAD), non tutto il catalogo.
 // 'mac' = il Mac non risponde, 'disk' = il Mac c'è ma il file no (disco scollegato?), 'ok' = il file c'è (formato non riproducibile)
 async function streamWhy(t) {
-  try { const r = await fetchT(API + 'file/' + encodeURIComponent(t.sid), {method:'HEAD', cache:'no-store'}, 6000); return r.ok ? 'ok' : r.status === 404 ? 'disk' : 'mac'; }
+  try { const r = await fetchT(fileUrl(t), {method:'HEAD', cache:'no-store'}, 6000); return r.ok ? 'ok' : r.status === 404 ? 'disk' : 'mac'; }
   catch (e) { return 'mac'; }
 }
 /* ERRORI DEL LETTORE (18/11: «si blocca e si disconnette»). Prima un errore di rete contava come un brano rotto: il Mac
@@ -4233,7 +4272,7 @@ async function xfPrepare(P) {
   el.muted = true;
   P.suona = () => { if (MIX.plan !== P) return; el.pause(); try { el.currentTime = P.startB; } catch (e) {} el.muted = false; P.st = 'ready'; diario('pronto', {ms:Date.now() - MIX.prepT}); };
   el.addEventListener('playing', P.suona, {once:true});
-  el.src = P.url || API + 'file/' + encodeURIComponent(tb.sid);
+  el.src = P.url || fileUrl(tb, el);
   MIX.prepT = Date.now(); diario('preparo', {da:P.url ? 'file' : 'rete'});
   const pr = el.play(); if (pr && pr.catch) pr.catch(e => { diario('prep rifiutata', {err:(e && e.name) || String(e)}); el.muted = false; if (MIX.plan === P) P.st = 'ready'; });
   if (MIX.dissolvi && !document.hidden) dissolviPrepara(P);   // iPhone: la coda del brano che finisce, per sfumarla
@@ -4256,7 +4295,7 @@ async function dissolviPrepara(P) {
   // il mixer si riaccende qui, una quarantina di secondi prima del passaggio (fermo con l'app nascosta, vedi mixerRiposo)
   if (MIX.ctx.state !== 'running') { try { const p = MIX.ctx.resume(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
   // un indirizzo suo: quello del lettore (curUrl) si chiude appena comincia il passaggio, mentre qui serve ancora
-  const url = f ? URL.createObjectURL(f) : ta.sid && !ta.ext ? API + 'file/' + encodeURIComponent(ta.sid) : null;
+  const url = f ? URL.createObjectURL(f) : ta.sid && !ta.ext ? fileUrl(ta, DISSOLVI) : null;
   if (!url) return;
   const el = DISSOLVI;
   DIS.P = P; DIS.url = f ? url : null; DIS.st = 'carico';
@@ -4651,7 +4690,7 @@ function saltoCarica(X) {
     velocita(el, 1); setGain(el, 0); if (typeof volNormImposta === 'function') volNormImposta(el, X.idB); el.muted = true;
     X.suona = () => { if (MIX.salto !== X) return; el.pause(); el.muted = false; X.pronto = true; diario('pronto', {ms:Date.now() - X.prepT, salto:true}); };
     el.addEventListener('playing', X.suona, {once:true});
-    el.src = X.url || API + 'file/' + encodeURIComponent(tb.sid);
+    el.src = X.url || fileUrl(tb, el);
     X.prepT = Date.now(); diario('preparo', {da:X.url ? 'file' : 'rete', salto:true});
     const pr = el.play(); if (pr && pr.catch) pr.catch(e => { diario('prep rifiutata', {err:(e && e.name) || String(e), salto:true}); el.muted = false; if (MIX.salto === X) X.pronto = true; });
   }, () => { if (MIX.salto === X) saltoSubito(X, 'brano non disponibile: cambio subito'); });
@@ -5263,8 +5302,8 @@ function installSheet() {
 function unsave(id) {   // «Togli dall'iPhone»: il file salvato si cancella, il brano resta nella libreria del Mac
   if (id === curId && curUrl) {   // il brano in ascolto suona dal file salvato: si continua in streaming dal Mac, o ci si ferma
     const t = T.get(id), pos = au.currentTime || 0, was = !au.paused;
-    if (SRV && t) {
-      au.src = API + 'file/' + encodeURIComponent(t.sid); URL.revokeObjectURL(curUrl); curUrl = null;
+    if (t && (SRV || dalCloud(t))) {
+      au.src = fileUrl(t, au); URL.revokeObjectURL(curUrl); curUrl = null;
       seekOnLoad(pos);
       if (was) au.play().catch(() => {});
     } else stop();
@@ -5771,7 +5810,7 @@ function devStato() {   // quello che gli altri vedono di questo dispositivo
 function serveMacOra() {
   try {
     if (MACATT.da) return true;
-    const daMac = id => { const x = id && TT(id); return !!x && !!x.remote && !x.ext && !sulTel(id); };
+    const daMac = id => { const x = id && TT(id); return !!x && !!x.remote && !x.ext && !sulTel(id) && !(typeof dalCloud === 'function' && dalCloud(x)); };
     if (daMac(curId)) return true;
     const resta = isFinite(au.duration) ? au.duration - (au.currentTime || 0) : 0;
     return resta < 120 && daMac(S.queue[S.qi + 1]);
@@ -7241,7 +7280,10 @@ $('miniNx').innerHTML = ic('fwd'); $('bPrev').innerHTML = ic('bwd'); $('bNext').
   // brano del Mac toccato durante il collegamento, ma il Mac non ha risposto: lo si dice (e si passa a uno salvato) invece del silenzio
   if (!SRV && curId && !au.paused && au.readyState < 3) {
     const t = T.get(curId);
-    if (t && t.remote && !saved.has(curId)) { au.pause(); toast(NOMAC); const j = S.queue.findIndex((x, k) => k > S.qi && canPlay(x)); if (j > 0) load(j, true); }
+    if (t && t.remote && !saved.has(curId)) {
+      if (dalCloud(t)) load(S.qi, true, posVoluta() || 0);   // il brano è nel cloud: da lì, dallo stesso punto (06/12)
+      else { au.pause(); toast(NOMAC); const j = S.queue.findIndex((x, k) => k > S.qi && canPlay(x)); if (j > 0) load(j, true); }
+    }
   }
   render(true);
   runDl();

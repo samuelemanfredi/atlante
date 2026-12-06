@@ -361,6 +361,7 @@ function mondo(src, opz) {
   const env = {
     au:DECKS[0], DECKS, AUX, DIRETTO:new Lettore('auD'), DISSOLVI, SILENZIO:'data:silenzio', curId:null, curUrl:null, keptFor:null, countFor:null, userVol:1, pausaVoluta:0,
     INTERR:{da:0, uscita:0, prova:0, MAX:30 * 60000, OGNI:3000, POI:15000},   // le interruzioni dell'iPhone (come nell'app)
+    srvWait:false, CLOUD:{url:'', g:'', scade:0}, CLOUDSET:new Set(),   // musica nel cloud: qui il Mac c'è, tutto dal Mac
     S:{queue:brani.map(b => b.id), orig:[], qi:0, shuffle:false, repeat:'off', from:''}, T,
     MIX:{on:true, X:10, RAMPA:8, plan:null, act:null, ctx:null, gains:new Map(), loop:0, prepT:0, XS:6, salto:null},
     BPMC:new Map(), RC:{id:null}, NEEDS_MIXER:false, API:'api/musica/', SRV:true,
@@ -391,6 +392,7 @@ function mondo(src, opz) {
     'mixFattore', 'rampaVel', 'pezzoQui', 'partenzaBattito', 'accorciaW', 'saltoResto', 'velocita', 'conPitch', 'gradini', 'rampaGradini', 'correzioneFase',
     'avanti', 'saltaA', 'saltoIdx', 'gridQui', 'saltoMisurato', 'saltoTick', 'saltoParti', 'saltoCarica', 'saltoVia', 'saltoSubito', 'saltoAnnulla', 'saltoPausa', 'saltoSpostato',
     'allineaMuto', 'ritImpara', 'ritAvvio', 'dissolviAvvia', 'dissolviFerma', 'mixerRiposo', 'dissolviPreroll', 'dissolviScarto', 'dissolviLat',
+    'fileUrl', 'dalCloud', 'cloudPronto',   // l'indirizzo dei brani (dal Mac, o dal cloud a Mac spento: 06/12)
     'dissolviDurata', 'senzaVelocita', 'ritImparaIphone'],
   ['const wrap = ', 'const otherDeck = ', 'const SALTO = ', 'const ALLINEA = ', 'MIX.rit = ', 'const DIS = '], env, null,
   {xfPrepare:opz.finebrano ? sincrona(src, 'xfPrepare') : 'function xfPrepare(P) { return xfPreparaFinto(P); }',

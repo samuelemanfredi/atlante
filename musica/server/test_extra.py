@@ -10,6 +10,8 @@ anche su un Mac dove Ollama c'è). Il proxy verso un sito pubblico si prova solo
 import array
 import collections
 import gzip
+import hmac
+import hashlib
 import base64
 import http.client
 import http.server
@@ -424,6 +426,8 @@ class Server:
         env.setdefault("ATLANTE_TEMATICHE", "0")
         # i server di prova non toccano ~/Atlante/aggiorna.sh del Mac (le prove girano prima di installare la versione)
         env.setdefault("ATLANTE_AGGIORNA_INSTALLA", "0")
+        # mai il Worker vero di Cloudflare dalle prove: la musica nel cloud si accende solo dove una prova lo chiede
+        env.setdefault("ATLANTE_CLOUD_MUSICA", "0")
         if self.c.get("youtubei"):
             env["ATLANTE_YOUTUBEI"] = self.c["youtubei"]
         for k, v in self.ambiente.items():
@@ -14545,6 +14549,195 @@ class TestCollegaScript(unittest.TestCase):
         self.assertEqual((codice, [c["fase"] for _, c in arrivati]), (0, ["collegato"]), out)
         codice, out, arrivati, st = self.giro({"stato": "NeedsLogin"}, fatto=True)
         self.assertEqual((codice, arrivati, st.get("comandi")), (0, [], None), out)
+
+
+# ---------- Atlante Musica nel cloud (classe Cloud, api/extra/cloud) ----------
+# Un Worker finto qui (le stesse regole di atlante-server/src/musica_cloud.js: richiama il Mac per l'abbinamento, firme
+# HMAC su metodo, percorso, ora e lunghezza, pezzi da 1,9 MB) e il Mac di prova con la musica nel cloud accesa verso di lui.
+
+class FintoWorker(http.server.BaseHTTPRequestHandler):
+    """Lo stato in self.server.w: chiave, rapporti, catalogo, brani {id: {byte, tipo, firma, pezzi}}, copertine, liberi."""
+
+    def log_message(self, *x):
+        pass
+
+    def _manda(self, codice, dati):
+        b = json.dumps(dati).encode("utf-8")
+        self.send_response(codice)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _corpo(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _firmata(self, corpo):
+        w = self.server.w
+        m = re.match(r"^(\d{9,12})\.([0-9a-f]{64})$", self.headers.get("X-Atlante-Firma") or "")
+        if not w.get("chiave") or not m or abs(time.time() - int(m.group(1))) > 900:
+            return False
+        testo = "%s\n%s\n%s\n%d" % (self.command, self.path, m.group(1), len(corpo))
+        atteso = hmac.new(base64.urlsafe_b64decode(w["chiave"] + "="), testo.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(atteso, m.group(2))
+
+    def do_POST(self):
+        w, corpo = self.server.w, self._corpo()
+        if self.path == "/atlante-cloud/abbina":
+            o = json.loads(corpo)
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        o["mac"] + "api/extra/cloud/conferma?n=" + o["nonce"], timeout=10) as r:
+                    j = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return self._manda(403, {"errore": "il Mac non conferma (%d)" % e.code})
+            if j.get("impronta") != hashlib.sha256(o["chiave"].encode()).hexdigest():
+                return self._manda(403, {"errore": "impronta sbagliata"})
+            w["chiave"] = o["chiave"]
+            return self._manda(200, {"ok": True})
+        if self.path == "/atlante-cloud/rapporto" and self._firmata(corpo):
+            w.setdefault("rapporti", []).append(json.loads(corpo))
+            return self._manda(200, {"ok": True})
+        self._manda(403, {"errore": "Firma del Mac non valida"})
+
+    def do_GET(self):
+        w = self.server.w
+        if self.path == "/atlante-cloud/inventario" and self._firmata(b""):
+            return self._manda(200, {"brani": {k: {"byte": v["byte"], "firma": v["firma"], "completo": len(v["pezzi"]) == v["di"]}
+                                               for k, v in w.get("brani", {}).items()}, "liberi": w["liberi"]})
+        self._manda(403, {"errore": "Firma del Mac non valida"})
+
+    def do_PUT(self):
+        w, corpo = self.server.w, self._corpo()
+        if not self._firmata(corpo):
+            return self._manda(403, {"errore": "Firma del Mac non valida"})
+        u = urlsplit(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/atlante-cloud/catalogo":
+            w.setdefault("catalogo", {})[int(q["n"])] = corpo
+            w["catalogo_firma"] = q["firma"]
+            return self._manda(200, {"ok": True})
+        if u.path.startswith("/atlante-cloud/brano/"):
+            sid, n, di, byte = u.path.rsplit("/", 1)[1], int(q["n"]), int(q["di"]), int(q["byte"])
+            if di != -(-byte // 1900000) or len(corpo) != (1900000 if n < di - 1 else byte - 1900000 * (di - 1)):
+                return self._manda(400, {"errore": "Pezzo della lunghezza sbagliata"})
+            if byte > w["liberi"]:
+                return self._manda(507, {"errore": "Spazio gratuito finito"})
+            b = w.setdefault("brani", {}).setdefault(sid, {"byte": byte, "firma": q["firma"], "tipo": q["tipo"], "di": di, "pezzi": {}})
+            b["pezzi"][n] = corpo
+            if len(b["pezzi"]) == di:
+                w["liberi"] -= byte
+                w.setdefault("ordine", []).append(sid)
+            return self._manda(200, {"ok": True, "completo": len(b["pezzi"]) == di})
+        if u.path.startswith("/atlante-cloud/copertina/"):
+            w.setdefault("copertine", {})[u.path.rsplit("/", 1)[1]] = (q.get("tipo"), corpo)
+            return self._manda(200, {"ok": True})
+        self._manda(404, {"errore": "?"})
+
+
+class TestCloudMusica(unittest.TestCase):
+    """Il Mac si abbina al cloud da solo (il Worker lo richiama), manda rapporto, catalogo, copertine e brani convertiti,
+    prima quelli delle playlist e dei preferiti; dà all'app il gettone firmato. La conferma vale solo per il nonce giusto."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = tempfile.mkdtemp(prefix="atlante-cloud-musica-")
+        cls.c = prepara_cartelle(cls.base)
+        mus = cls.c["musica"]
+        os.makedirs(os.path.join(mus, "A"))
+        cls.percorsi = []
+        for i, t in enumerate(("Primo", "Secondo", "Terzo")):
+            p = os.path.join(mus, "A", "%d %s.mp3" % (i + 1, t))
+            with open(p, "wb") as f:
+                f.write(mp3_finto(t, "Artista", "Album"))
+            os.utime(p, (1700000000 + i * 1000, 1700000000 + i * 1000))   # il più recente è «Terzo»
+            cls.percorsi.append(p)
+        cls.sid = [hashlib.sha1(os.path.abspath(p).encode("utf-8")).hexdigest()[:16] for p in cls.percorsi]
+        # «Primo» è nei preferiti di Samuele: va per primo, anche se è il più vecchio
+        os.makedirs(os.path.join(cls.c["cache"], "liste"))
+        with open(os.path.join(cls.c["cache"], "liste", "p.json"), "w") as f:
+            json.dump({"seq": 1, "liste": {"_preferiti": {"id": "_preferiti", "ids": ["r" + cls.sid[0]]}}}, f)
+        cls.w = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoWorker)
+        cls.w.w = {"liberi": 10 ** 9}
+        threading.Thread(target=cls.w.serve_forever, daemon=True).start()
+        cls.s = Server(cls.base, cls.c)
+        cls.s.ambiente.update({"ATLANTE_CLOUD_MUSICA": "1", "ATLANTE_CLOUD_URL": "http://127.0.0.1:%d/atlante-cloud/" % cls.w.server_address[1],
+                               "ATLANTE_CLOUD_MAC": "http://127.0.0.1:%d/" % cls.s.porta})
+        cls.s.avvia()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.ferma()
+        cls.w.shutdown()
+        cls.w.server_close()
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    def test_1_abbinamento_e_caricamento(self):
+        w = self.w.w
+        self.assertTrue(aspetta(lambda: len(w.get("ordine", [])) == 3, 60), (w.get("ordine"), self.s.leggi_log()[-2000:]))
+        self.assertTrue(w.get("chiave"))
+        self.assertEqual(w["ordine"][0], self.sid[0])   # i preferiti per primi
+        self.assertEqual(w["ordine"][1:], [self.sid[2], self.sid[1]])   # poi i più recenti
+        b = w["brani"][self.sid[0]]
+        self.assertEqual(b["tipo"], "audio/mp4")
+        self.assertTrue(b["firma"].endswith("-96"))
+        self.assertEqual(w["rapporti"][0]["brani"], 3)
+        cat = json.loads(gzip.decompress(b"".join(w["catalogo"][k] for k in sorted(w["catalogo"]))))
+        self.assertEqual(sorted(x["id"] for x in cat["brani"]), sorted(self.sid))
+        # la chiave sta sul Mac, solo per il suo utente
+        st = os.stat(os.path.join(self.c["cache"], "cloud", "stato.json"))
+        self.assertEqual(st.st_mode & 0o777, 0o600)
+        stato = self.s.json("GET", "/api/extra/cloud/stato")
+        self.assertTrue(stato["abbinato"])
+
+    def test_2_gettone_per_l_app(self):
+        self.assertTrue(aspetta(lambda: self.w.w.get("chiave"), 60))
+        j = self.s.json("GET", "/api/extra/cloud/gettone")
+        pay, firma = j["gettone"].split(".")
+        atteso = base64.urlsafe_b64encode(hmac.new(base64.urlsafe_b64decode(self.w.w["chiave"] + "="), pay.encode(),
+                                                   hashlib.sha256).digest()).rstrip(b"=").decode()
+        self.assertEqual(firma, atteso)   # il Worker lo riconosce con la chiave dell'abbinamento
+        o = json.loads(base64.urlsafe_b64decode(pay + "=" * (-len(pay) % 4)))
+        self.assertEqual(o["p"], "p")
+        self.assertGreater(o["e"], time.time() + 300 * 86400)
+        self.assertEqual(j["url"], self.s.ambiente["ATLANTE_CLOUD_URL"])
+        # da Internet senza biscotto: niente gettone
+        st, _, _ = richiesta(self.s.porta, "GET", "/api/extra/cloud/gettone", intest=dict(FUNNEL))
+        self.assertIn(st, (401, 421))
+
+    def test_3_conferma_solo_del_nonce_giusto(self):
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/cloud/conferma?n=" + "a" * 24)[0], 403)
+        # da Internet, senza biscotto, la rotta risponde (è del Worker) ma senza il nonce giusto dice di no
+        st, _, b = richiesta(self.s.porta, "GET", "/api/extra/cloud/conferma?n=x", intest=dict(FUNNEL, Host="127.0.0.1"))
+        self.assertEqual(st, 403, b)
+
+    def test_4_scelta_e_spazio(self):
+        m = modulo_server("musica_libreria_cloud")
+        c = m.Cloud(os.path.join(self.base, "c2"), url="http://127.0.0.1:9/", mac="http://127.0.0.1:9/")
+        brani = {"a1": {"added": 1}, "a2": {"added": 3}, "a3": {"added": 2}}
+        m.LISTE, m.ASCOLTATI = None, type("A", (), {"conti": {"p": {"2026-12-01": {"ra3": 5, "a1": 1}}}})()
+        self.assertEqual(c.scelta(brani), ["a3", "a1", "a2"])   # i più ascoltati, poi i più recenti
+        self.assertEqual(c.vedi()["abbinato"], False)
+        with self.assertRaises(m.ErroreExtra):
+            c.gettone("p")   # non ancora abbinato
+
+
+class TestCloudApp(unittest.TestCase):
+    """Atlante Musica nel cloud nell'app: con il Mac spento i brani del cloud suonano da lì (indirizzo con il gettone,
+    lettore con crossOrigin, la guardia non aspetta il Mac), con il Mac tutto come prima; gettone ed elenco ricordati.
+    Gira in JavaScriptCore: test_cloud.js. Senza osascript (non è un Mac) si salta."""
+
+    def test_app(self):
+        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+        if not osa:
+            self.skipTest("osascript non c'è: non è un Mac")
+        js, app = os.path.join(QUI, "test_cloud.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
+        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+        self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
 
 # ---------- La mia Volkswagen (x/auto.html, auto_vw.py, auto_ponte.py): le prove stanno in test_auto.py e girano qui
