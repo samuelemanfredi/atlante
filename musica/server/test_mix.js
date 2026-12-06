@@ -360,6 +360,7 @@ function mondo(src, opz) {
   const memoria = opz.memoria || {};   // localStorage: si può passare da un mondo al successivo
   const env = {
     au:DECKS[0], DECKS, AUX, DIRETTO:new Lettore('auD'), DISSOLVI, SILENZIO:'data:silenzio', curId:null, curUrl:null, keptFor:null, countFor:null, userVol:1, pausaVoluta:0,
+    INTERR:{da:0, uscita:0, prova:0, MAX:30 * 60000, OGNI:3000, POI:15000},   // le interruzioni dell'iPhone (come nell'app)
     S:{queue:brani.map(b => b.id), orig:[], qi:0, shuffle:false, repeat:'off', from:''}, T,
     MIX:{on:true, X:10, RAMPA:8, plan:null, act:null, ctx:null, gains:new Map(), loop:0, prepT:0, XS:6, salto:null},
     BPMC:new Map(), RC:{id:null}, NEEDS_MIXER:false, API:'api/musica/', SRV:true,
@@ -808,7 +809,9 @@ function secondoPiano(src) {
   let {M, env, nascondi, A, B} = iphone();
   nascondi(true);
   vero(A.loop === true && B.loop === false, 'app nascosta: il loop solo sul lettore in uso');
+  env.INTERR.da = 5;   // un'interruzione aperta prima: la pausa di fine brano la chiude (06/12)
   M.passa(45);
+  vero(env.pausaVoluta > 1e12 && env.INTERR.da === 0, 'app nascosta: la pausa di fine brano è voluta, non un\'interruzione dell\'iPhone (' + env.pausaVoluta + ', ' + env.INTERR.da + ')');
   vero(env.curId === 'rB' && env.au === A && !A.paused && A.getAttribute('src') === 'blob:rB', 'app nascosta: il brano dopo sullo stesso lettore (' + env.curId + ', ' + (env.au === A ? 'A' : 'B') + ', ' + A.getAttribute('src') + ')');
   vero(!B.getAttribute('src') && B.paused, 'app nascosta: l\'altro lettore non si tocca');
   vero(M.log.fine.length === 0 && A.giri === 0, 'app nascosta: il brano non arriva alla fine, e il loop non lo fa ripartire (giri ' + A.giri + ')');
