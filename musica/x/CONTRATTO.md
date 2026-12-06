@@ -316,7 +316,8 @@ Solo Samuele; `elenco`, `file` e `passa` solo dalla rete Tailscale o dal Mac ste
 ## Atlante Musica nel cloud (Cloudflare, gratis: la musica con il Mac spento)
 Il Mac si abbina da solo al Worker di Atlante su Cloudflare (repo atlante-server, `src/musica_cloud.js`) e gli manda
 catalogo, copertine e i brani più importanti in AAC a 96 kbit/s (playlist e preferiti, i più ascoltati, i più recenti),
-finché i 5 GB gratuiti bastano. L'app, quando il Mac non risponde, suona da lì i brani che ci sono (`fileUrl` in index.html).
+finché lo spazio gratuito basta (circa 6,8 GB: 3,8 nei Durable Objects e 3 in 9 database D1). L'app, quando il Mac non
+risponde, suona da lì i brani che ci sono (`fileUrl` in index.html).
 
 | Metodo | Percorso | Risposta |
 |---|---|---|

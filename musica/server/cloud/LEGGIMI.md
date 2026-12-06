@@ -5,9 +5,27 @@
 Dal 6 dicembre 2026 il Mac si abbina da solo al Worker di Atlante su Cloudflare (repo atlante-server,
 `src/musica_cloud.js`, pubblicato da GitHub) e gli manda il catalogo, le copertine e i brani più importanti, in AAC a
 96 kbit/s: prima quelli delle playlist e dei preferiti di ogni account, poi i più ascoltati, poi i più recenti, finché
-lo spazio gratuito basta (5 GB, circa 1.700 brani). L'app, quando il Mac non risponde, suona da lì quei brani, con il
-gettone che il Mac le ha dato (vedi `fileUrl` in index.html e «Atlante Musica nel cloud» in musica_libreria.py). Tutto
-parte da solo quando il Mac è acceso; mentre qualcuno ascolta dal Mac il caricamento aspetta.
+lo spazio gratuito basta (circa 6,8 GB, cioè circa 2.300 brani). L'app, quando il Mac non risponde, suona da lì quei
+brani, con il gettone che il Mac le ha dato (vedi `fileUrl` in index.html e «Atlante Musica nel cloud» in
+musica_libreria.py). Tutto parte da solo quando il Mac è acceso; mentre qualcuno ascolta dal Mac il caricamento aspetta.
+
+Lo spazio viene da due prodotti gratuiti di Cloudflare, ognuno con il suo limite, e il Worker li riempie in quest'ordine
+(Cloudflare conta in GB decimali: 1 GB = 1.000.000.000 byte):
+
+- **Durable Objects** (3,8 GB di musica): 4 oggetti con SQLite da 950 MB di musica ciascuno, perché il limite è 1 GB
+  per oggetto e SQLite aggiunge lo 0,25%; più l'oggetto «indice» con catalogo e copertine. In tutto restano sotto i 5 GB
+  dell'account.
+- **D1** (3 GB in più, dal 6 dicembre 2026): 9 database `atlante-musica-1` … `atlante-musica-9`, creati dalla
+  build di Cloudflare da sola (in `wrangler.jsonc` di atlante-server non hanno ID). Il piano gratuito dà 10 database da
+  500 MB e 5 GB in tutto, condivisi con `atlante-progressi`. Ogni pezzo di brano (1,9 MB) sta in 2 righe di testo
+  base64, perché leggere un BLOB da D1 costerebbe troppo tempo di calcolo; per questo un database tiene 335 MB di musica
+  (circa 450 MB di database).
+
+Se uno scaffale (oggetto o database) si riempie davvero, il Worker lo segna pieno, risponde 507 e il brano va nel
+successivo al giro dopo. `stato` (con la chiave di lettura, in `src/musica_cloud.js`) mostra lo spazio libero e gli
+scaffali pieni.
+
+Il Mac chiede `inventario` e manda brani finché ci sono byte liberi, senza sapere dove finiscono.
 
 La strada qui sotto, la macchina di Oracle, porterebbe nel cloud tutta la libreria e tutto il server, ma ha bisogno di
 un account Oracle a nome di Samuele.
