@@ -361,7 +361,7 @@ function mondo(src, opz) {
   const env = {
     au:DECKS[0], DECKS, AUX, DIRETTO:new Lettore('auD'), DISSOLVI, SILENZIO:'data:silenzio', curId:null, curUrl:null, keptFor:null, countFor:null, userVol:1, pausaVoluta:0,
     INTERR:{da:0, uscita:0, prova:0, MAX:30 * 60000, OGNI:3000, POI:15000},   // le interruzioni dell'iPhone (come nell'app)
-    srvWait:false, CLOUD:{url:'', g:'', scade:0}, CLOUDSET:new Set(),   // musica nel cloud: qui il Mac c'è, tutto dal Mac
+    srvWait:false, SRVKO:0, CLOUD:{url:'', g:'', scade:0}, CLOUDSET:new Set(),   // musica nel cloud: qui il Mac c'è, tutto dal Mac
     S:{queue:brani.map(b => b.id), orig:[], qi:0, shuffle:false, repeat:'off', from:''}, T,
     MIX:{on:true, X:10, RAMPA:8, plan:null, act:null, ctx:null, gains:new Map(), loop:0, prepT:0, XS:6, salto:null},
     BPMC:new Map(), RC:{id:null}, NEEDS_MIXER:false, API:'api/musica/', SRV:true,
@@ -392,7 +392,7 @@ function mondo(src, opz) {
     'mixFattore', 'rampaVel', 'pezzoQui', 'partenzaBattito', 'accorciaW', 'saltoResto', 'velocita', 'conPitch', 'gradini', 'rampaGradini', 'correzioneFase',
     'avanti', 'saltaA', 'saltoIdx', 'gridQui', 'saltoMisurato', 'saltoTick', 'saltoParti', 'saltoCarica', 'saltoVia', 'saltoSubito', 'saltoAnnulla', 'saltoPausa', 'saltoSpostato',
     'allineaMuto', 'ritImpara', 'ritAvvio', 'dissolviAvvia', 'dissolviFerma', 'mixerRiposo', 'dissolviPreroll', 'dissolviScarto', 'dissolviLat',
-    'fileUrl', 'dalCloud', 'cloudPronto',   // l'indirizzo dei brani (dal Mac, o dal cloud a Mac spento: 06/12)
+    'fileUrl', 'dalCloud', 'cloudPronto', 'cloudGiu',   // l'indirizzo dei brani (dal Mac, o dal cloud a Mac spento: 06/12; il cloud giù: 07/12)
     'dissolviDurata', 'senzaVelocita', 'ritImparaIphone'],
   ['const wrap = ', 'const otherDeck = ', 'const SALTO = ', 'const ALLINEA = ', 'MIX.rit = ', 'const DIS = '], env, null,
   {xfPrepare:opz.finebrano ? sincrona(src, 'xfPrepare') : 'function xfPrepare(P) { return xfPreparaFinto(P); }',
@@ -1077,10 +1077,12 @@ function preparazioneInterrotta(src) {
 
 function diarioPiuRicco(src) {
   // 30 voci sul dispositivo, le ultime 15 al Mac
-  const env = {DIARIO:[], ls:{set() {}}, TT:() => ({title:'X'}), curId:'r1'};
+  let alCloud = 0;   // a Mac spento il diario va anche nel cloud (07/12/2026; diarioCloud si prova in test_cloud.js)
+  const env = {DIARIO:[], ls:{set() {}}, TT:() => ({title:'X'}), curId:'r1', diarioCloud:() => { alCloud++; }};
   const F = carica(src, ['diario'], [], env);
   for (let i = 0; i < 40; i++) F.diario('v' + i, {i});
   vero(env.DIARIO.length === 30 && env.DIARIO[0].e === 'v10' && env.DIARIO[29].i === 39, 'il diario tiene 30 voci');
+  vero(alCloud === 40, 'ogni voce passa da diarioCloud (decide lui se e quando mandare): ' + alCloud);
   vero(/diario:DIARIO\.slice\(-30\)\}/.test(src), 'al Mac vanno tutte le 30 voci (le tiene la scatola nera, api/extra/diari)');
   vero(/ctx\.addEventListener\('statechange', \(\) => diario\('mixer'/.test(src), 'una voce a ogni cambio di stato del mixer');
   vero(/document\.addEventListener\('visibilitychange', diarioPagina\)/.test(src) && /auOn\('pause', diarioPausa\)/.test(src) && /setTimeout\(diarioAvvio, 0\)/.test(src), 'voci pagina, pausa e avvio');

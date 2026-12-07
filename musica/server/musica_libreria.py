@@ -20149,7 +20149,12 @@ CLOUD_NONCE_VALE = 600              # secondi per confermare un abbinamento
 
 
 class ErroreCloud(Exception):
-    pass
+    """Il Worker non risponde o dice di no. pausa_fino: i limiti gratuiti del giorno di Cloudflare sono finiti (503), si
+    riprende a quest'ora (secondi, mezzanotte UTC)."""
+
+    def __init__(self, testo, pausa_fino=None):
+        super().__init__(testo)
+        self.pausa_fino = pausa_fino
 
 
 class Cloud:
@@ -20164,6 +20169,7 @@ class Cloud:
         self.blocco = threading.RLock()
         self.nonce, self.nonce_t, self.nonce_chiave = None, 0.0, None
         self.stato = {"fase": "avvio", "testo": "", "caricati": 0, "byte": 0, "liberi": None, "giro": 0, "errore": ""}
+        self._inv = None   # (versione, brani) dell'ultimo inventario intero (vedi inventario)
         self._apri = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                  urllib.request.HTTPSHandler(context=ssl.create_default_context())).open
         os.makedirs(cartella, exist_ok=True)
@@ -20245,10 +20251,16 @@ class Cloud:
                 return json.loads(x.read().decode("utf-8") or "{}")
         except urllib.error.HTTPError as e:
             try:
-                testo = json.loads(e.read().decode("utf-8")).get("errore") or ""
+                j = json.loads(e.read().decode("utf-8"))
+                testo, fino = j.get("errore") or "", j.get("pausa_fino")
             except (ValueError, AttributeError, OSError):
-                testo = ""
-            raise ErroreCloud("%d %s" % (e.code, testo))
+                testo, fino = "", None
+            if e.code == 503 and not isinstance(fino, (int, float)):
+                try:
+                    fino = time.time() + int(e.headers.get("Retry-After"))
+                except (TypeError, ValueError, AttributeError):
+                    fino = None
+            raise ErroreCloud("%d %s" % (e.code, testo), pausa_fino=fino if e.code == 503 and isinstance(fino, (int, float)) else None)
         except (OSError, ValueError, http.client.HTTPException) as e:
             raise ErroreCloud(str(e))
 
@@ -20361,6 +20373,19 @@ class Cloud:
         self._richiesta("PUT", "copertina/%s?%s" % (chiave_cop, urlencode([("tipo", tipo)])), dati)
         return True
 
+    def inventario(self):
+        """I brani nel cloud e lo spazio. L'elenco intero costa al Worker una riga letta per brano (5 milioni al giorno sul
+        piano gratuito: il 7/12/2026 erano finite): il Mac manda la versione che ha già e, se non è cambiata, il Worker
+        risponde solo «uguale» e il Mac tiene il suo elenco."""
+        v = self._inv[0] if self._inv else None
+        inv = self._richiesta("GET", "inventario" + ("?v=%d" % v if v is not None else ""))
+        if inv.get("uguale") and self._inv:
+            inv["brani"] = self._inv[1]
+        else:
+            ver = inv.get("versione")
+            self._inv = (ver, inv.get("brani") or {}) if isinstance(ver, int) and not isinstance(ver, bool) else None
+        return inv
+
     # ----- un giro -----
     def giro(self, ferma=None):
         """Abbina se serve, manda rapporto e catalogo, poi i brani che mancano (finché c'è spazio). False se il Worker non
@@ -20387,7 +20412,7 @@ class Cloud:
         corpo, gz, etag = _risposta_catalogo(LIB)
         if etag != d.get("catalogo"):
             self.manda_catalogo(etag, gz)
-        inv = self._richiesta("GET", "inventario")
+        inv = self.inventario()
         nel_cloud, liberi = inv.get("brani") or {}, int(inv.get("liberi") or 0)
         self._fase("carica", "Carico i brani nel cloud", liberi=liberi,
                    caricati=sum(1 for v in nel_cloud.values() if v.get("completo")),
@@ -20450,6 +20475,14 @@ class Cloud:
                 if self.giro(ferma):
                     attesa = min(attesa, 5)
             except ErroreCloud as e:
+                if e.pausa_fino and e.pausa_fino > time.time():
+                    # limiti gratuiti del giorno finiti: si riprende dopo la mezzanotte UTC (qualche minuto a caso dopo,
+                    # non tutti insieme), senza riprovare prima
+                    attesa = min(e.pausa_fino - time.time() + 30 + secrets.randbelow(271), 86400)
+                    self._fase("pausa", "Cloud in pausa fino alle %s: finiti i limiti gratuiti di oggi"
+                               % time.strftime("%H:%M", time.localtime(e.pausa_fino)), errore=str(e), pausa_fino=e.pausa_fino)
+                    ferma.wait(attesa)
+                    continue
                 self._fase("errore", "Il cloud non risponde: riprovo più tardi", errore=str(e))
                 if str(e).startswith("403") and "Firma" in str(e):
                     self.scrivi(chiave=None)   # la chiave non vale più (Worker azzerato?): ci si riabbina

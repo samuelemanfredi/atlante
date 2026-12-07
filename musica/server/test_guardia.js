@@ -60,7 +60,9 @@ function ambiente() {
     seekH: null, seekOnLoad: {at:0},   // nessun brano che sta tornando a un punto
     INTERR: {da:0, uscita:0, prova:0, MAX:30 * 60000, OGNI:3000}, interrotta: false,
     MACATT: null, ERRATT: null, SRV: true, SRVKO: 0, srvWait: false, sulMac: new Set(), sulTelefono: new Set(), macTorna: false, richieste: 0,
+    isIOS: true, API: 'api/musica/', taciuti: 0,   // un iPhone: con l'app nascosta vale sfondoAttivo() (07/12/2026)
   };
+  env.macTace = () => { env.taciuti++; };
   env.TT = id => (id ? {id, remote:env.sulMac.has(id)} : null);
   env.sulTel = id => env.sulTelefono.has(id);
   env.loadServer = () => ({then(si) { env.richieste++; if (env.macTorna) env.SRV = true; si(!!env.macTorna); }});
@@ -91,10 +93,11 @@ function prove(src, fatte) {
   let env, F;
   // MACATT com'è nell'app (i tempi dell'attesa del Mac)
   const mm = /\nconst MACATT = (\{[^\n]*\});/.exec(src), me = /\nconst ERRATT = (\{[^\n]*\});/.exec(src), mi = /\nconst INTERR = (\{[^\n]*\});/.exec(src);
-  if (!mm || !me || !mi) throw new Error("nell'app manca MACATT, ERRATT o INTERR");
+  const mg = /\nconst GUARDIA = (\{[^\n]*\});/.exec(src);   // anche i tempi della guardia com'è nell'app (07/12/2026: SFONDO)
+  if (!mm || !me || !mi || !mg) throw new Error("nell'app manca MACATT, ERRATT, INTERR o GUARDIA");
   const nuovo = f => { env = ambiente(); env.MACATT = new Function('return ' + mm[1])(); env.ERRATT = new Function('return ' + me[1])();
-    env.INTERR = new Function('return ' + mi[1])(); if (f) f(env);
-    F = carica(src, ['guardiaGiro', 'serveIlMac', 'aspettaMac', 'macTornato', 'mixerMuto', 'piccoMixer', 'posVoluta', 'riprendiDopoInterruzione'], env); };
+    env.INTERR = new Function('return ' + mi[1])(); env.GUARDIA = new Function('return ' + mg[1])(); if (f) f(env);
+    F = carica(src, ['guardiaGiro', 'serveIlMac', 'aspettaMac', 'macTornato', 'mixerMuto', 'piccoMixer', 'posVoluta', 'riprendiDopoInterruzione', 'sfondoAttivo'], env); };
   const giri = (n, passo) => { for (let k = 0; k < n; k++) { env.ora += passo || 2000; env.perf += passo || 2000; F.guardiaGiro(); } };
 
   /* ---------- il tempo va avanti: niente ---------- */
@@ -141,10 +144,13 @@ function prove(src, fatte) {
 
   /* ---------- in pausa voluta, telecomando, chiamata, radio: niente ---------- */
   for (const [k, f] of [['pausa', e => { e.au.paused = true; e.pausaVoluta = e.ora; }], ['telecomando', e => { e.RC.id = 'x'; }],
-    ['chiamata', e => { e.CH.aperta = true; }], ['radio', e => { e.au = e.AUX; }]]) {
+    ['chiamata', e => { e.CH.aperta = true; }], ['radio', e => { e.au = e.AUX; e.TT = id => (id ? {id, ext:true} : null); }]]) {
     nuovo(f); giri(12);
     eq(env.carichi.length + env.avanti.length + env.suonati, 0, k + ': niente');
   }
+  // 07/12/2026: con l'app nascosta la musica resta sul lettore dov'è, anche quello della radio: lì la guardia la segue
+  nuovo(e => { e.AUX = e.DECKS[1]; e.au = e.AUX; }); giri(5);
+  eq(env.carichi, [['B', 3, true, 42]], 'musica sul lettore della radio: la guardia la segue');
   fatte.push('pausa, telecomando, chiamata, radio');
 
   /* ---------- passaggio del mix: aspetta la dissolvenza, se resta a metà lo chiude e riparte ---------- */
@@ -184,6 +190,22 @@ function prove(src, fatte) {
   giri(4);
   eq(env.carichi, [['A', 4, true, undefined]], 'poi il brano già sul telefono');
   fatte.push('intanto un brano sul telefono');
+
+  /* ---------- 07/12/2026: lo stesso con l'app nascosta: subito, non dopo 30 s (iOS sospende l'app dopo 10 s di silenzio) ---------- */
+  nuovo(e => { macSparito(e); e.sulTelefono = new Set(['d']); e.document.hidden = true; });
+  giri(3);
+  eq(env.carichi, [['A', 4, true, undefined]], 'app nascosta: subito il brano già sul telefono');
+  if (env.diari.indexOf('Mac assente: suono un brano già sul telefono') < 0) throw new Error('nel diario il brano dal telefono');
+  // e un brano dal Mac che con l'app nascosta non arriva (lettore che «suona» senza dati): in 4 s, non 15, e il Mac conta come muto
+  nuovo(e => { e.document.hidden = true; e.au.readyState = 1; e.au.getAttribute = () => 'api/musica/file/b1'; });
+  giri(2);
+  eq(env.carichi.length, 0, 'i primi 4 s si aspetta');
+  giri(2);
+  eq([env.carichi, env.taciuti], [[['A', 3, true, 42]], 1], 'app nascosta: ricaricato dopo 4 s, il Mac segnato muto');
+  nuovo(e => { e.au.readyState = 1; e.au.getAttribute = () => 'api/musica/file/b1'; });
+  giri(6);
+  eq([env.carichi.length, env.taciuti], [0, 0], 'app aperta: i 15 s di sempre per i dati che arrivano');
+  fatte.push('app nascosta: subito');
 
   /* ---------- 18/11: senza Mac per ore non ci si ferma mai: lo si richiama più piano, e quando torna si riparte ---------- */
   nuovo(macSparito);
