@@ -14573,6 +14573,21 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    def _in_pausa(self):
+        """I limiti gratuiti del giorno finiti (come il Worker vero): 503 con l'ora di ripresa per tutto il resto."""
+        fino = self.server.w.get("pausa_fino")
+        if not fino or fino <= time.time():
+            return False
+        b = json.dumps({"errore": "Cloud della musica in pausa: finiti i limiti gratuiti di oggi", "pausa_fino": fino}).encode()
+        self.send_response(503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Retry-After", str(max(60, int(fino - time.time()))))
+        self.end_headers()
+        self.wfile.write(b)
+        self.server.w.setdefault("in_pausa", []).append(self.path)
+        return True
+
     def _firmata(self, corpo):
         w = self.server.w
         m = re.match(r"^(\d{9,12})\.([0-9a-f]{64})$", self.headers.get("X-Atlante-Firma") or "")
@@ -14596,6 +14611,8 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
                 return self._manda(403, {"errore": "impronta sbagliata"})
             w["chiave"] = o["chiave"]
             return self._manda(200, {"ok": True})
+        if self._in_pausa():
+            return
         if self.path == "/atlante-cloud/rapporto" and self._firmata(corpo):
             w.setdefault("rapporti", []).append(json.loads(corpo))
             return self._manda(200, {"ok": True})
@@ -14603,13 +14620,22 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         w = self.server.w
-        if self.path == "/atlante-cloud/inventario" and self._firmata(b""):
+        if self._in_pausa():
+            return
+        u = urlsplit(self.path)
+        if u.path == "/atlante-cloud/inventario" and self._firmata(b""):
+            v = parse_qs(u.query).get("v", [None])[0]
+            w.setdefault("inventari", []).append(v)
+            if v is not None and v == str(w.get("versione", 1)):   # l'elenco non è cambiato: solo lo spazio
+                return self._manda(200, {"uguale": True, "versione": w.get("versione", 1), "liberi": w["liberi"]})
             return self._manda(200, {"brani": {k: {"byte": v["byte"], "firma": v["firma"], "completo": len(v["pezzi"]) == v["di"]}
-                                               for k, v in w.get("brani", {}).items()}, "liberi": w["liberi"]})
+                                               for k, v in w.get("brani", {}).items()}, "liberi": w["liberi"], "versione": w.get("versione", 1)})
         self._manda(403, {"errore": "Firma del Mac non valida"})
 
     def do_PUT(self):
         w, corpo = self.server.w, self._corpo()
+        if self._in_pausa():
+            return
         if not self._firmata(corpo):
             return self._manda(403, {"errore": "Firma del Mac non valida"})
         u = urlsplit(self.path)
@@ -14626,6 +14652,7 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
                 return self._manda(507, {"errore": "Spazio gratuito finito"})
             b = w.setdefault("brani", {}).setdefault(sid, {"byte": byte, "firma": q["firma"], "tipo": q["tipo"], "di": di, "pezzi": {}})
             b["pezzi"][n] = corpo
+            w["versione"] = w.get("versione", 1) + 1
             if len(b["pezzi"]) == di:
                 w["liberi"] -= byte
                 w.setdefault("ordine", []).append(sid)
@@ -14722,6 +14749,71 @@ class TestCloudMusica(unittest.TestCase):
         with self.assertRaises(m.ErroreExtra):
             c.gettone("p")   # non ancora abbinato
 
+    def _worker_a_parte(self, nome):
+        """Un Worker finto tutto per sé (il caricamento del Server di prova usa l'altro) e un Cloud già abbinato."""
+        m = modulo_server("musica_libreria_cloud_" + nome)
+        w = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoWorker)
+        chiave = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
+        w.w = {"liberi": 10 ** 9, "chiave": chiave}
+        threading.Thread(target=w.serve_forever, daemon=True).start()
+        self.addCleanup(w.server_close)
+        self.addCleanup(w.shutdown)
+        c = m.Cloud(os.path.join(self.base, nome), url="http://127.0.0.1:%d/atlante-cloud/" % w.server_address[1], mac="http://127.0.0.1:9/")
+        c.scrivi(chiave=chiave)
+        return m, w.w, c
+
+    def test_5_inventario_solo_se_cambiato(self):
+        """L'elenco intero dei brani nel cloud costa al Worker una riga letta per brano (7/12/2026: i limiti gratuiti del
+        giorno finiti). Il Mac lo chiede intero solo se la versione è cambiata: altrimenti tiene il suo."""
+        m, w, c = self._worker_a_parte("inv")
+        w["brani"] = {"x1": {"byte": 10, "firma": "f", "tipo": "audio/mp4", "di": 1, "pezzi": {0: b"z"}}}
+        w["versione"] = 7
+        primo = c.inventario()
+        self.assertEqual(list(primo["brani"]), ["x1"])
+        secondo = c.inventario()
+        self.assertEqual(secondo["brani"], primo["brani"])   # «uguale»: l'elenco tenuto dal Mac
+        self.assertEqual(w["inventari"], [None, "7"])
+        w["versione"] = 8
+        w["brani"]["x2"] = {"byte": 20, "firma": "g", "tipo": "audio/mp4", "di": 1, "pezzi": {0: b"y"}}
+        self.assertEqual(sorted(c.inventario()["brani"]), ["x1", "x2"])   # cambiato: di nuovo intero
+        self.assertEqual(w["inventari"], [None, "7", "7"])
+        self.assertEqual(c.inventario()["brani"].keys(), {"x1", "x2"})
+        self.assertEqual(w["inventari"][-1], "8")
+
+    def test_6_cloud_in_pausa_fino_a_mezzanotte(self):
+        """Finiti i limiti gratuiti del giorno, il Worker risponde 503 con l'ora di ripresa (mezzanotte UTC): il Mac
+        aspetta fino ad allora (più qualche minuto a caso), senza riprovare ogni 10 minuti né chiedere un nuovo
+        abbinamento, e lo dice nello stato."""
+        m, w, c = self._worker_a_parte("pausa")
+        fino = int(time.time()) + 3 * 3600
+        w["pausa_fino"] = fino
+        with self.assertRaises(m.ErroreCloud) as e:
+            c.inventario()
+        self.assertTrue(str(e.exception).startswith("503"))
+        self.assertEqual(e.exception.pausa_fino, fino)
+        attese = []
+
+        class Ferma:   # registra le attese del giro e si ferma alla prima
+            def is_set(self):
+                return bool(attese)
+
+            def wait(self, t):
+                attese.append(t)
+                return True
+        c.giro = lambda ferma=None: bool(c.inventario())
+        c.lavora(Ferma())
+        self.assertEqual(len(attese), 1)
+        self.assertGreaterEqual(attese[0], fino - time.time() + 25)
+        self.assertLessEqual(attese[0], fino - time.time() + 305)
+        st = c.vedi()
+        self.assertEqual(st["fase"], "pausa")
+        self.assertEqual(st["pausa_fino"], fino)
+        self.assertTrue(c.chiave())   # la chiave resta: nessun nuovo abbinamento
+        self.assertEqual(len(w["in_pausa"]), 2)   # una domanda per errore, poi l'attesa
+        # passata l'ora, si riparte
+        w["pausa_fino"] = 0
+        self.assertIn("brani", c.inventario())
+
 
 class TestCloudApp(unittest.TestCase):
     """Atlante Musica nel cloud nell'app: con il Mac spento i brani del cloud suonano da lì (indirizzo con il gettone,
@@ -14734,6 +14826,24 @@ class TestCloudApp(unittest.TestCase):
             self.skipTest("osascript non c'è: non è un Mac")
         js, app = os.path.join(QUI, "test_cloud.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
         r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+        self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+class TestSfondoApp(unittest.TestCase):
+    """La musica non si ferma con l'app in secondo piano sull'iPhone (07/12/2026: «la musica si stoppa quando cambio app»).
+    Un iPhone finto con le regole di iOS (app sospesa dopo 10 s senza suono, un lettore nuovo non parte con l'app nascosta,
+    la fine di un brano chiude l'audio) e le funzioni vere dell'app: cloud giù, Mac che sparisce, lettore diretto,
+    passaggio rifiutato. Gira in JavaScriptCore: test_sfondo.js. Senza osascript (non è un Mac) si salta."""
+
+    def test_app(self):
+        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+        if not osa:
+            self.skipTest("osascript non c'è: non è un Mac")
+        js, app = os.path.join(QUI, "test_sfondo.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
+        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
         out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
         if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
             self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])

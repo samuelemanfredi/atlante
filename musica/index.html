@@ -587,6 +587,7 @@ input[type=range].rg{-webkit-appearance:none;appearance:none;width:100%;height:2
 <audio id="auX" preload="auto" x-webkit-airplay="allow"></audio>
 <audio id="auD" preload="auto" x-webkit-airplay="allow"></audio>
 <audio id="auF" preload="auto"></audio>
+<audio id="auP" preload="auto" loop x-webkit-airplay="deny"></audio>
 
 <script>
 'use strict';
@@ -715,6 +716,7 @@ let lists = [];
 // in uscita (dissolviAvvia); non è mai il lettore della musica, per questo non sta in ALLAU
 const DECKS = [$('au'), $('au2')], AUX = $('auX'), DIRETTO = $('auD'), DISSOLVI = $('auF'), ALLAU = DECKS.concat(AUX, DIRETTO);
 let au = DECKS[0];
+const PONTE = $('auP');   // il ponte (07/12/2026): un fruscio quasi muto che tiene viva l'app nascosta (vedi PONTE_IN)
 // eventi del lettore: arrivano da tutti e tre, ma contano solo quelli del lettore in uso
 const auOn = (ev, fn) => ALLAU.forEach(el => el.addEventListener(ev, e => { if (el === au) fn(e); }));
 let curUrl = null, curId = null;
@@ -949,12 +951,28 @@ let SRVKO = 0, srvKoT = 0;
 // dal Mac quando risponde (api/extra/cloud/gettone), l'elenco dei brani dal cloud stesso: tutto resta sul telefono
 // (am-cloud) e vale anche con l'app riaperta a Mac spento. I lettori dei brani del cloud chiedono il permesso CORS
 // (crossOrigin): senza, nel mixer dell'app (Mac, dissolvenze dell'iPhone) l'audio di un altro indirizzo sarebbe muto.
-const CLOUD = Object.assign({url:'', g:'', scade:0, preso:0, disp:[], letto:0}, ls.get('am-cloud', {}));
+const CLOUD = Object.assign({url:'', g:'', scade:0, preso:0, disp:[], letto:0, giu:0}, ls.get('am-cloud', {}));
 let CLOUDSET = new Set(Array.isArray(CLOUD.disp) ? CLOUD.disp : []);
 let cloudOra = false;
 function cloudPronto() { return String(CLOUD.url || '').indexOf('https://') === 0 && !!CLOUD.g && CLOUD.scade * 1000 > Date.now(); }
-// il Mac non c'è (o tace da più di SRV_TOLLERA) e il brano è nel cloud: suona da lì
-function dalCloud(t) { return !SRV && !srvWait && !!t && !!t.remote && !t.ext && !!t.sid && cloudPronto() && CLOUDSET.has(t.sid); }
+/* IL CLOUD CHE NON RISPONDE (07/12/2026, «la musica si stoppa quando cambio app»). Quel giorno il cloud aveva finito i
+   limiti gratuiti e rispondeva 503 a ogni brano: l'app lo prendeva per il Mac che non risponde e riprovava lo stesso
+   brano per sempre, in silenzio; con l'app nascosta, dopo 10 s senza suono iOS la sospende e la musica non riparte più.
+   Ora una risposta sbagliata del cloud lo segna «giù» fino all'ora che dice lui (pausa_fino o Retry-After: la mezzanotte
+   UTC dei limiti gratuiti), se no per 5 minuti (1 minuto senza rete): intanto i suoi brani non si provano e si passa
+   subito al primo brano ascoltabile (lettoreErrore, load). */
+function cloudGiu() { return (+CLOUD.giu || 0) > Date.now(); }
+function cloudSegnaGiu(r, j, dove) {
+  const ora = Date.now(), ra = r && r.headers ? +r.headers.get('Retry-After') : 0;
+  let fino = j && +j.pausa_fino > 0 ? +j.pausa_fino * 1000 : ra > 0 ? ora + ra * 1000 : ora + (r ? 300000 : 60000);
+  fino = Math.min(Math.max(fino, ora + 30000), ora + 86400000);
+  if (!cloudGiu()) diario('cloud giù', {dove, stato:r ? r.status : 'rete', fino:new Date(fino).toISOString().slice(5, 16)});
+  CLOUD.giu = fino; ls.set('am-cloud', CLOUD);
+  return fino;
+}
+// il Mac non c'è (o tace da più di SRV_TOLLERA), o non ha risposto all'ultima richiesta (SRVKO, 07/12/2026: il brano non
+// aspetta il Mac, che forse si è spento), e il brano è nel cloud, che non è giù: suona da lì
+function dalCloud(t) { return (!SRV || !!SRVKO) && !srvWait && !!t && !!t.remote && !t.ext && !!t.sid && cloudPronto() && !cloudGiu() && CLOUDSET.has(t.sid); }
 // l'indirizzo del file di un brano del Mac: dal Mac, o dal cloud quando il Mac non c'è. `el`: il lettore che lo apre
 function fileUrl(t, el) {
   const c = dalCloud(t);
@@ -973,10 +991,13 @@ async function cloudAggiorna() {
       const j = r.ok ? await r.json() : null;
       if (j && typeof j.gettone === 'string' && String(j.url || '').indexOf('https://') === 0 && j.scade > 0) Object.assign(CLOUD, {url:j.url, g:j.gettone, scade:j.scade, preso:ora});
     }
-    if (cloudPronto() && ora - (CLOUD.letto || 0) > (SRV ? 3600000 : 600000)) {
-      const r = await fetchT(CLOUD.url + 'disponibili?g=' + encodeURIComponent(CLOUD.g), {cache:'no-store'}, 15000);
-      const j = r.ok ? await r.json() : null;
-      if (j && Array.isArray(j.brani)) { CLOUD.disp = j.brani.filter(x => typeof x === 'string'); CLOUD.letto = ora; CLOUDSET = new Set(CLOUD.disp); }
+    if (cloudPronto() && !cloudGiu() && ora - (CLOUD.letto || 0) > (SRV ? 3600000 : 600000)) {
+      // no-cache: il browser chiede al cloud se l'elenco è cambiato (ETag) e, se no, non lo riscarica (07/12/2026)
+      let r = null, j = null;
+      try { r = await fetchT(CLOUD.url + 'disponibili?g=' + encodeURIComponent(CLOUD.g), {cache:'no-cache'}, 15000); } catch (e) { cloudSegnaGiu(null, null, 'elenco'); }
+      if (r) { try { j = await r.json(); } catch (e) {} }
+      if (r && r.ok && j && Array.isArray(j.brani)) { CLOUD.disp = j.brani.filter(x => typeof x === 'string'); CLOUD.letto = ora; CLOUDSET = new Set(CLOUD.disp); CLOUD.giu = 0; }
+      else if (r && (r.status >= 500 || r.status === 429)) cloudSegnaGiu(r, j, 'elenco');
     }
     ls.set('am-cloud', CLOUD);
   } catch (e) {}
@@ -2780,7 +2801,9 @@ async function load(i, play, at) {
   }
   S.qi = i;
   xfAbort();
-  const el = castUnLettore() ? au : t.ext ? AUX : MIX.fuori ? DIRETTO : au === AUX || au === DIRETTO ? DECKS[0] : au;   // AirPlay del Mac o Chromecast: si resta sul lettore collegato
+  // AirPlay del Mac o Chromecast: si resta sul lettore collegato. Con l'app nascosta sull'iPhone mai un lettore diverso
+  // (07/12/2026): in secondo piano iOS non lo lascia partire e la musica si ferma; si cambia quando si torna nell'app
+  const el = castUnLettore() || sfondoAttivo() ? au : t.ext ? AUX : MIX.fuori ? DIRETTO : au === AUX || au === DIRETTO ? DECKS[0] : au;
   if (el !== au) { au.pause(); au.removeAttribute('src'); try { au.load(); } catch (e) {} au = el; }
   if (MIX.gains && MIX.gains.has(au)) setGain(au, 1);   // un brano che parte da solo, non in dissolvenza: volume pieno (16/11)
   if (typeof SFONDO === 'object' && SFONDO) { SFONDO.id = null; sfondoImposta(); }   // il loop dell'app nascosta, anche su un lettore cambiato
@@ -2898,10 +2921,12 @@ function controllaPartenza(passo, attese) {
    dispositivi dello stesso account la mettono in pausa). Ogni passo nel diario
    (scatola nera del Mac). Fuori: la musica in pausa voluta, la fine della coda, il telecomando, le chiamate, radio e
    podcast (12/11: prima il controllo saltava proprio i lettori fermi, cioè i passaggi non riusciti). */
-const GUARDIA = {t:-1, da:0, id:null, volte:0, FERMO:8000, ARRIVA:15000, PARTE:5000, MIXMAX:15000, SALTOMAX:25000};
+const GUARDIA = {t:-1, da:0, id:null, volte:0, FERMO:8000, ARRIVA:15000, PARTE:5000, MIXMAX:15000, SALTOMAX:25000, SFONDO:4000};
 function guardiaGiro() {
-  const el = au, ora = Date.now();
-  if (!curId || RC.id || el === AUX || CH.aperta || !(suonaVoluta > pausaVoluta)) { GUARDIA.da = 0; return; }   // nessuno la vuole adesso
+  const el = au, ora = Date.now(), tc = TT(curId);
+  // radio e podcast (sul lettore auX) no; la musica sì, anche quando con l'app nascosta resta su auX (07/12/2026, load)
+  const radio = el === AUX && (!tc || !!tc.ext);
+  if (!curId || RC.id || radio || CH.aperta || !(suonaVoluta > pausaVoluta)) { GUARDIA.da = 0; return; }   // nessuno la vuole adesso
   if (MIX.act) {   // un passaggio del mix: ha la sua durata; oltre, è rimasto a metà
     if (performance.now() - MIX.act.t0 < MIX.act.W * 1000 + GUARDIA.MIXMAX) { GUARDIA.da = 0; return; }
     diario('mix rimasto a metà: chiuso', {s:Math.round((performance.now() - MIX.act.t0) / 1000)}); xfEnd();
@@ -2930,8 +2955,12 @@ function guardiaGiro() {
   // non lo fa suonare. In 4 s la musica passa al lettore diretto, invece dei tentativi sullo stesso mixer (16/11)
   const mixerRotto = !fermo && !!MIX.ctx && !!MIX.gains && MIX.gains.has(el) &&
     (MIX.ctx.state !== 'running' || (el.readyState >= 3 && MIX.metroOk && mixerZitto()));   // 15/11: e il misuratore (fidato) muto
-  const limite = mixerRotto ? 4000 : fermo ? GUARDIA.PARTE : el.readyState < 3 && navigator.onLine !== false ? GUARDIA.ARRIVA : GUARDIA.FERMO;
+  let limite = mixerRotto ? 4000 : fermo ? GUARDIA.PARTE : el.readyState < 3 && navigator.onLine !== false ? GUARDIA.ARRIVA : GUARDIA.FERMO;
+  if (sfondoAttivo()) limite = Math.min(limite, GUARDIA.SFONDO);   // 07/12/2026: in secondo piano iOS sospende l'app dopo 10 s di silenzio
   if (ora - GUARDIA.da < limite) return;
+  // con l'app nascosta un brano dal Mac che non arriva conta come il Mac che non risponde: ricaricato, arriva dal cloud
+  // se c'è (dalCloud), invece di un altro tentativo al Mac che forse si è spento
+  if (sfondoAttivo() && !fermo && el.readyState < 3 && SRV && String(el.getAttribute('src') || '').indexOf(API) === 0) macTace();
   if (mixerRotto) { MIX.ctx.resume().catch(() => {}); if (passaAlDiretto('brano fermo con il mixer ' + MIX.ctx.state)) { GUARDIA.da = ora; return; } }
   GUARDIA.da = ora; GUARDIA.volte++;
   diario(el.ended ? 'finito e mai ripartito' : el.paused ? 'fermo senza pausa' : 'fermo a metà', {t:Math.round(t), rs:el.readyState,
@@ -3079,9 +3108,11 @@ function aspettaMac(el, t) {
     MACATT.lungo = true; diario('Mac assente da 10 minuti: continuo ad aspettarlo');
     if (!document.hidden) toast('Il Mac non risponde da 10 minuti: la musica riprende da sola appena torna', true);
   }
-  if (!MACATT.saltato && ora - MACATT.da > MACATT.SALTA) {   // intanto un brano già sul telefono, se in coda ce n'è uno
-    const j = S.queue.findIndex((x, k) => k > S.qi && sulTel(x));
-    if (j > 0) { MACATT.saltato = true; diario('Mac assente: suono un brano già sul telefono'); toast('Il Mac non risponde ancora: intanto suono un brano già sul telefono'); load(j, true); return; }
+  // intanto un brano che si può ascoltare adesso (sul telefono, o nel cloud), se in coda ce n'è uno: dopo 30 s, e subito
+  // con l'app nascosta sull'iPhone (07/12/2026: in secondo piano iOS sospende l'app dopo 10 s di silenzio)
+  if (!MACATT.saltato && ora - MACATT.da >= (sfondoAttivo() ? 0 : MACATT.SALTA)) {
+    const j = S.queue.findIndex((x, k) => k > S.qi && (sulTel(x) || (typeof dalCloud === 'function' && dalCloud(TT(x)))));
+    if (j > 0) { MACATT.saltato = true; diario('Mac assente: suono un brano già sul telefono', {nascosta:!!document.hidden}); toast('Il Mac non risponde ancora: intanto suono un brano già sul telefono'); load(j, true); return; }
   }
   if (MACATT.inCorso || ora - MACATT.prova < (MACATT.lungo ? MACATT.POI : MACATT.OGNI)) return;
   MACATT.prova = ora; MACATT.inCorso = true;
@@ -3653,11 +3684,24 @@ auOn('playing', () => {
   const id = curId, t = T.get(id); if (!t) return;
   if (countFor === id) { countFor = null; t.plays = (t.plays || 0) + 1; t.last = Date.now(); dbPut('meta', t).catch(() => {}); }
 });
-// perché un brano in streaming non arriva: si chiede al Mac solo quel file (HEAD), non tutto il catalogo.
-// 'mac' = il Mac non risponde, 'disk' = il Mac c'è ma il file no (disco scollegato?), 'ok' = il file c'è (formato non riproducibile)
-async function streamWhy(t) {
-  try { const r = await fetchT(fileUrl(t), {method:'HEAD', cache:'no-store'}, 6000); return r.ok ? 'ok' : r.status === 404 ? 'disk' : 'mac'; }
-  catch (e) { return 'mac'; }
+// perché un brano in streaming non arriva: si chiede solo quel file (HEAD, all'indirizzo da cui il lettore lo prendeva),
+// non tutto il catalogo. Dal Mac: 'mac' = il Mac non risponde, 'disk' = il Mac c'è ma il file no (disco scollegato?).
+// Dal cloud (07/12/2026): 'cloud' = il cloud non lo dà (giù: cloudSegnaGiu; o il brano non c'è più): si passa subito a un
+// altro. 'ok' = il file c'è (formato non riproducibile). Con l'app nascosta si aspetta meno (iOS la sospende dopo 10 s)
+async function streamWhy(t, url) {
+  url = url || fileUrl(t);
+  const cloud = !!CLOUD.url && url.indexOf(CLOUD.url) === 0;
+  try {
+    const r = await fetchT(url, {method:'HEAD', cache:'no-store'}, sfondoAttivo() ? 3000 : 6000);
+    if (r.ok) return 'ok';
+    if (!cloud) return r.status === 404 ? 'disk' : 'mac';
+    if (r.status === 404) { CLOUDSET.delete(t.sid); diario('brano non più nel cloud', {sid:t.sid}); }   // solo questo brano
+    else { if (r.status === 401 || r.status === 403) CLOUD.preso = 0; cloudSegnaGiu(r, null, 'brano'); }   // gettone rifiutato: uno nuovo dal Mac
+    return 'cloud';
+  } catch (e) {
+    if (cloud) { cloudSegnaGiu(null, null, 'brano'); return 'cloud'; }
+    return 'mac';
+  }
 }
 /* ERRORI DEL LETTORE (18/11: «si blocca e si disconnette»). Prima un errore di rete contava come un brano rotto: il Mac
    lento a rispondere una volta → brano saltato; tre di fila → musica ferma. Ora:
@@ -3668,15 +3712,29 @@ async function streamWhy(t) {
      ce n'è uno; se no si riprova da soli ogni 30 s (ERRATT), finché tornano. */
 const ERRATT = {fino:0, OGNI:30000};
 const errRiprovati = new Set();
-auOn('error', async () => {
-  if (!au.getAttribute('src')) return;
+auOn('error', lettoreErrore);
+async function lettoreErrore() {
+  const el = au, u = el.getAttribute('src');
+  if (!u) return;
   const id = curId, t = TT(id), stream = !!t && t.remote && !saved.has(t.id), pos = posVoluta();
   countFor = null;
-  const why = stream ? await streamWhy(t) : 'ok';
-  if (id !== curId) return;   // nel frattempo è stato scelto un altro brano
+  const why = stream ? await streamWhy(t, u) : 'ok';
+  if (id !== curId || el !== au) return;   // nel frattempo è stato scelto un altro brano
+  // messa in pausa intanto (anche dalla schermata di blocco, con il brano che non arrivava): niente riprove, che la
+  // farebbero ripartire da sola (07/12/2026)
+  if (!(suonaVoluta > pausaVoluta)) return;
+  if (why === 'cloud') {   // il cloud non dà il brano (07/12/2026): subito un altro, mai in silenzio ad aspettare
+    diario('errore: il cloud non dà il brano', {t:Math.round(pos), giu:cloudGiu()});
+    load(S.qi, true, pos);   // con il Mac lo stesso brano dal Mac; senza, load() passa al primo brano ascoltabile
+    return;
+  }
   if (why === 'mac') {   // la rete o il Mac, non il brano
     diario('errore: il Mac non risponde', {t:Math.round(pos)});
     macTace(); GUARDIA.da = Date.now();   // la guardia aspetta il Mac (serveIlMac) e riparte da qui quando risponde
+    // 07/12/2026: se il brano è anche nel cloud, da lì subito, dallo stesso punto. Con l'app nascosta il Mac non si aspetta
+    // (iOS sospende l'app dopo 10 s di silenzio): intanto un brano che si può ascoltare adesso (aspettaMac)
+    if (dalCloud(t)) { diario('lo stesso brano dal cloud', {t:Math.round(pos)}); load(S.qi, true, pos); }
+    else if (sfondoAttivo() && serveIlMac()) aspettaMac(au, pos);
     return;
   }
   if (why === 'ok' && !errRiprovati.has(id)) {   // il Mac c'è e il file pure: un intoppo del lettore, si riprova una volta
@@ -3696,7 +3754,7 @@ auOn('error', async () => {
   toast(lost ? NOMAC : why === 'disk' ? '«' + t.title + '» non è sul disco del Mac: il disco di backup è collegato?' : 'Impossibile riprodurre ' + (t ? '«' + t.title + '»' : 'il brano'));
   if (S.qi < S.queue.length - 1) setTimeout(() => { if (id === curId) next(false); }, 600);
   else if (S.repeat !== 'off') setTimeout(() => { if (id === curId) load(0, true); }, 600);
-});
+}
 
 /* ---------- mix a tempo: passaggio tra i brani adattato ai BPM ----------
    Negli ultimi secondi il brano che finisce accelera o rallenta (senza cambiare tonalità) fino ai BPM del successivo;
@@ -3863,7 +3921,8 @@ function eqSheet() {
 const SILENZIO = 'data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YZABAACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICA';   // 0,05 s di silenzio
 function sbloccaLettori() {
   if (!au.paused) return;   // solo a musica ferma (es. il tocco su ▶︎): un iPhone che non fa suonare due lettori insieme fermerebbe il brano
-  for (const el of DECKS.concat(DIRETTO, DISSOLVI)) {
+  // il ponte per primo: a pari merito WebKit mostra sulla schermata di blocco il lettore toccato per ultimo (la musica)
+  for (const el of [PONTE].concat(DECKS, DIRETTO, DISSOLVI)) {
     if (el._sbloccato || el.getAttribute('src')) continue;   // un lettore con un brano dentro non si tocca
     el._sbloccato = true; el._rifiuta = false;
     try {
@@ -3885,8 +3944,10 @@ function controllaPassaggio() {
     diario('fermo dopo il passaggio: riparto');
     const pr = au.play();
     if (pr && pr.catch) pr.catch(() => {
-      diario('ripartenza rifiutata', {altro:!!DECKS.find(el => el !== vecchio && el._sbloccato)});
+      diario('ripartenza rifiutata', {altro:!!DECKS.find(el => el !== vecchio && el._sbloccato), nascosta:!!document.hidden});
       if (au !== vecchio || !au.paused || pausaVoluta >= t0) return;
+      // con l'app nascosta mai l'altro lettore (07/12/2026: in secondo piano iOS non lo lascia partire): ricaricato qui
+      if (sfondoAttivo()) { load(i, true, pos); return; }
       const altro = DECKS.find(el => el !== vecchio && el._sbloccato);
       if (!altro) return;
       vecchio.removeAttribute('src'); try { vecchio.load(); } catch (e) {}
@@ -3983,6 +4044,89 @@ document.addEventListener('visibilitychange', () => {
     if (typeof fs === 'function') el.fastSeek = function (v) { this._seekJs = performance.now(); return fs.call(this, v); };
   });
 })();
+/* IL PONTE (07/12/2026, «la musica si stoppa quando cambio app… non voglio che ricapiti MAI PIÙ»). Con l'app nascosta
+   iOS tiene viva la pagina solo finché qualcosa suona: se la musica tace per una decina di secondi (la rete che cade, il
+   Mac e il cloud che non rispondono, un brano che non arriva) iOS sospende l'app e la musica non riparte più finché non
+   la si riapre. E se un lettore arriva alla fine del brano mentre nient'altro suona, iOS chiude la sessione audio
+   dell'app (WebKit, MediaSessionManagerCocoa::sessionWillEndPlayback). Il ponte è un lettore in più, fuori dal mixer e
+   fuori da ALLAU, che con l'app nascosta e la musica voluta suona in loop un fruscio quasi muto (±1 su 32768, circa
+   −90 dB: non il silenzio digitale) di 10 s. Qualcosa suona sempre: la pagina resta viva, la sessione audio aperta, e
+   la guardia riprova finché la musica riparte. Con il loop non arriva mai alla fine (e ricomincia di rado: a ogni giro
+   il lettore per un attimo non «suona»). Se WebKit lo sceglie come lettore della schermata di blocco non cambia niente:
+   titolo, copertina e barra arrivano dalla Media Session dell'app, e i tasti vanno a fuoriTasto. Si ferma: con la pausa voluta (anche dalla schermata di blocco), tornando nell'app, con il telecomando, AirPlay del Mac
+   o Chromecast, durante una chiamata nell'app o un'interruzione dell'iPhone (chiamata, Siri: non si litiga con le altre
+   app), e dopo 15 minuti senza musica vera (la batteria: poi iOS sospende l'app come prima). Se iOS lo rifiuta, si
+   riprova alla prossima uscita dall'app; se mai facesse fermare la musica (un iOS che non lascia suonare due lettori
+   insieme) si spegne per sempre su questo dispositivo. */
+const PONTE_IN = {url:'', da:0, su:false, musica:0, nascosta:0, no:0, MAX:15 * 60000, KO:'am-ponte-ko', DUR:10, PROVA:1500};
+function ponteAudio() {   // il fruscio: WAV 8 kHz, 16 bit, mono, campioni −1, 0, +1 (sotto la soglia dell'udito)
+  if (PONTE_IN.url) return PONTE_IN.url;
+  const n = Math.round(8000 * PONTE_IN.DUR), b = new ArrayBuffer(44 + n * 2), v = new DataView(b);
+  const s = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  s(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); s(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); s(36, 'data'); v.setUint32(40, n * 2, true);
+  let x = 2463534242;
+  for (let i = 0; i < n; i++) { x = (Math.imul(x, 1103515245) + 12345) >>> 0; v.setInt16(44 + i * 2, (x >>> 16) % 3 - 1, true); }
+  PONTE_IN.url = URL.createObjectURL(new Blob([b], {type:'audio/wav'}));
+  return PONTE_IN.url;
+}
+function ponteVuole() {   // il ponte deve suonare adesso?
+  if (!sfondoAttivo() || !curId || !(suonaVoluta > pausaVoluta) || RC.id || CH.aperta || INTERR.da || sessioneInterrotta()) return false;
+  if (castUnLettore() || ls.get(PONTE_IN.KO, 0)) return false;
+  return Date.now() - Math.max(PONTE_IN.musica, PONTE_IN.nascosta) < PONTE_IN.MAX;   // al più 15 minuti senza musica vera
+}
+function ponteGiro() {
+  const el = PONTE, ora = Date.now();
+  if (!el) return;
+  if (!au.paused && au.readyState >= 3) PONTE_IN.musica = ora;
+  if (!ponteVuole()) {
+    if (el.paused) return;
+    el.pause();
+    if (!sfondoAttivo()) return;   // tornati nell'app: lo dice già il diario («pagina»)
+    const lungo = ora - Math.max(PONTE_IN.musica, PONTE_IN.nascosta) >= PONTE_IN.MAX && suonaVoluta > pausaVoluta;
+    diario(lungo ? 'ponte: 15 minuti senza musica, mi fermo' : 'ponte: fermo', {s:Math.round((ora - PONTE_IN.da) / 1000), voluta:suonaVoluta > pausaVoluta, interr:!!INTERR.da});
+    return;
+  }
+  if (!el.paused || PONTE_IN.no) return;   // già suona, o iOS l'ha rifiutato: si riprova alla prossima uscita dall'app
+  if (el.getAttribute('src') !== ponteAudio()) el.src = ponteAudio();
+  el.loop = true;
+  const da = PONTE_IN.da = ora, buco = au.paused || au.readyState < 3;
+  PONTE_IN.su = !au.paused;   // la musica suonava quando è partito (per ponteColpa)
+  let pr;
+  try { pr = el.play(); } catch (e) { pr = Promise.reject(e); }
+  if (pr && pr.then) pr.then(() => { if (buco) diario('ponte: suona', {nascosta:!!document.hidden}); },
+    e => { if (PONTE_IN.da !== da) return; PONTE_IN.no = Date.now(); diario('ponte rifiutato', {err:(e && e.name) || String(e)}); });
+}
+// la musica che suonava si ferma da sola appena partito il ponte (lui suona, lei no, stesso brano, nessuna pausa voluta
+// né interruzione dell'iPhone, che fermerebbe anche lui)? Allora è colpa sua: spento per sempre, e la musica riparte.
+// Al «pause» del lettore si guarda se il ponte suonava; il resto dopo il codice in corso (un cambio di brano voluto)
+function ponteColpa() {
+  const da = PONTE_IN.da, id = curId, src = au.getAttribute('src');
+  if (!da || !PONTE_IN.su || PONTE.paused || Date.now() - da > PONTE_IN.PROVA) return;
+  Promise.resolve().then(() => {
+    if (PONTE_IN.da !== da || !au.paused || au.ended || curId !== id || au.getAttribute('src') !== src || pausaVoluta >= da || sessioneInterrotta()) return;
+    ls.set(PONTE_IN.KO, Date.now()); PONTE.pause();
+    diario('ponte: ha fermato la musica, spento per sempre');
+    INTERR.da = 0;
+    const p = au.play(); if (p && p.catch) p.catch(() => {});
+  });
+}
+function ponteCollega() {
+  auOn('pause', ponteColpa);   // prima degli altri: il suo controllo va prima di ponteGiro (che lo fermerebbe per l'«interruzione»)
+  // dopo il codice che ha fermato o fatto partire il lettore (es. il brano dopo in secondo piano: pausa, poi load)
+  const presto = () => { Promise.resolve().then(ponteGiro); };
+  ['play', 'pause', 'playing', 'emptied'].forEach(n => auOn(n, presto));
+  auOn('timeupdate', () => { if (!au.paused && au.readyState >= 3 && !au.seeking) PONTE_IN.musica = Date.now(); });   // musica vera, non un salto
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) PONTE_IN.nascosta = Date.now(); else PONTE_IN.no = 0;
+    ponteGiro();
+  });
+  // la schermata di blocco: lo stato e i tasti anche quando WebKit sceglie il ponte come lettore da mostrare
+  ['play', 'pause', 'playing'].forEach(n => PONTE.addEventListener(n, () => fuoriPresto()));
+  PONTE.addEventListener('playing', () => fuoriAzioni());
+  setInterval(ponteGiro, 2000);
+}
+ponteCollega();
 function vivoScrivi() {   // la scatola nera (vedi «chiusure improvvise»)
   try {
     ls.set('am-vivo', {t:Date.now(), suona:!!curId && !RC.id && suonaVoluta > pausaVoluta, id:curId || '', pos:Math.round((au.currentTime || 0) * 10) / 10,
@@ -4000,7 +4144,32 @@ function diario(esito, extra) {
   while (DIARIO.length > 30) DIARIO.shift();   // al Mac vanno tutte (devStato): le tiene sul disco (api/extra/diari)
   ls.set('am-mix-diario', DIARIO);
   if (typeof devInvia === 'function') devInvia(true);
+  diarioCloud();
 }
+/* IL DIARIO ANCHE NEL CLOUD (07/12/2026). Il diario va al Mac con lo stato del dispositivo (devInvia): con il Mac spento
+   non arrivava a nessuno, e «la musica si è fermata in secondo piano» restava senza tracce. Ora, quando il Mac non
+   risponde, le ultime voci vanno anche al cloud della musica (POST diario: testo semplice, niente richiesta preliminare;
+   il cloud scarta le voci che ha già), al più ogni 2 minuti e uscendo dall'app (sendBeacon: parte anche se iOS sospende
+   la pagina subito dopo). Chi mantiene Atlante lo legge da lì, con la chiave di lettura. Una richiesta e una riga scritta
+   per invio: nel piano gratuito del cloud non pesa. */
+const DIACLOUD = {t:0, ultima:'', OGNI:120000};
+function diarioCloud(uscita) {
+  try {   // (try: anche durante l'avvio, prima che tutto sia definito)
+    if ((SRV && !SRVKO) || !cloudPronto() || cloudGiu() || !DIARIO.length) return;
+    const ora = Date.now(), ultima = JSON.stringify(DIARIO[DIARIO.length - 1]);
+    if (ultima === DIACLOUD.ultima || (!uscita && ora - DIACLOUD.t < DIACLOUD.OGNI)) return;   // niente di nuovo, o inviato da poco
+    const corpo = JSON.stringify({dev:DEV.nome, voci:DIARIO.slice(-30), stato:{suona:!au.paused, voluta:suonaVoluta > pausaVoluta,
+      brano:(TT(curId) || {}).title || '', t:Math.round(au.currentTime || 0), nascosta:!!document.hidden, mac:!!SRV && !SRVKO,
+      ponte:!!PONTE && !PONTE.paused, interr:!!INTERR.da}});
+    DIACLOUD.t = ora; DIACLOUD.ultima = ultima;   // dopo il corpo: se non si è potuto scrivere (avvio), si riprova alla voce dopo
+    const url = CLOUD.url + 'diario?g=' + encodeURIComponent(CLOUD.g);
+    if (uscita && navigator.sendBeacon && navigator.sendBeacon(url, new Blob([corpo], {type:'text/plain;charset=UTF-8'}))) return;
+    fetchT(url, {method:'POST', headers:{'Content-Type':'text/plain;charset=UTF-8'}, body:corpo, cache:'no-store', keepalive:true}, 10000)
+      .then(r => { if (r.status >= 500 || r.status === 429) cloudSegnaGiu(r, null, 'diario'); }, () => {});
+  } catch (e) {}
+}
+setInterval(diarioCloud, DIACLOUD.OGNI);   // le voci arrivate dopo l'ultimo invio
+addEventListener('pagehide', () => diarioCloud(true));
 // ----- diario dei passaggi: più voci per capire da lontano perché il mix si blocca sull'iPhone -----
 // all'apertura: che cosa è (browser o app sulla schermata Home), come si è aperta e se il mixer si accenderà
 function diarioAvvio() {
@@ -4057,12 +4226,13 @@ const INTERR = {da:0, uscita:0, prova:0, MAX:30 * 60000, OGNI:3000, POI:15000};
 // «interrupted» farebbe aspettare per sempre la ripartenza dopo una chiamata (21/11/2026)
 const sessioneInterrotta = () => { try { return (navigator.audioSession && navigator.audioSession.state === 'interrupted') || (!!MIX.ctx && MIX.gains.has(au) && MIX.ctx.state === 'interrupted'); } catch (e) { return false; } };
 try { if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', () => { INTERR.uscita = Date.now(); }); } catch (e) {}
-auOn('pause', () => {
+auOn('pause', pausaInattesa);
+function pausaInattesa() {   // una pausa che nessuno ha chiesto: cuffie staccate, o un'interruzione dell'iPhone
   if (Date.now() - pausaVoluta < 1000 || au.ended || MIX.act || MIX.salto) return;
   if ((au.currentTime || 0) <= 3 || Date.now() - caricatoT <= 5000) return;
   if (Date.now() - INTERR.uscita < 3000) { pausaVoluta = Date.now(); diario('cuffie staccate: pausa'); return; }
   if (!INTERR.da) { INTERR.da = Date.now(); diario('interruzione: riparto appena finisce', {nascosta:!!document.hidden, sessione:sessioneInterrotta()}); }
-});
+}
 auOn('playing', () => { INTERR.da = 0; });
 function riprendiDopoInterruzione(el) {
   const ora = Date.now();
@@ -4088,6 +4258,7 @@ try { if (navigator.audioSession) navigator.audioSession.addEventListener('state
 document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(interruzioneFinita, 300); });
 function diarioPagina() { diario('pagina', {nascosta:!!document.hidden, suona:!au.paused}); }   // schermo bloccato o app in secondo piano
 document.addEventListener('visibilitychange', diarioPagina);
+document.addEventListener('visibilitychange', () => { if (document.hidden) diarioCloud(true); });   // dopo la voce «pagina»
 function setMix(on) {
   MIX.on = on; ls.set('am-mix', on); if (!on) xfAbort(); else mixerInit();
   updateNow(); toast(on ? 'Mix a tempo: gli ultimi ' + MIX.X + ' secondi si adattano ai BPM del brano successivo' : 'Mix a tempo disattivato');
@@ -5846,7 +6017,7 @@ function devEsegui(c) {
   switch (c.azione) {
     case 'toggle': toggle(); break;
     case 'play': if (au.paused) toggle(); break;
-    case 'pause': if (!au.paused) { pausaVoluta = Date.now(); au.pause(); } break;
+    case 'pause': pausaVoluta = Date.now(); if (!au.paused) au.pause(); ponteGiro(); break;
     case 'next': avanti(); break;
     case 'prev': prev(); break;
     case 'seek': if (isFinite(c.t)) { try { au.currentTime = Math.max(0, +c.t); } catch (e) {} } break;
@@ -6142,7 +6313,8 @@ function fuoriTasto(a, e) {
   const vai = t => { try { if (e && e.fastSeek && au.fastSeek) au.fastSeek(t); else au.currentTime = t; } catch (x) {} };
   switch (a) {
     case 'play': sbloccaLettori(); if (!curId) toggle(); else if (au.paused) riprendi(true); break;
-    case 'pause': case 'stop': if (!au.paused) { pausaVoluta = Date.now(); au.pause(); } break;   // «stop» non svuota la coda
+    // anche con la musica già ferma (un brano che non arriva, e intanto il ponte suona): la pausa è voluta (07/12/2026)
+    case 'pause': case 'stop': pausaVoluta = Date.now(); if (!au.paused) au.pause(); ponteGiro(); break;   // «stop» non svuota la coda
     case 'next': avanti(); break;   // con il mix acceso: il passaggio a tempo anche dalla schermata di blocco
     case 'prev': prev(); break;
     case 'seekto': if (e && isFinite(e.seekTime)) vai(Math.max(0, isFinite(d) ? Math.min(+e.seekTime, d) : +e.seekTime)); break;
@@ -6174,7 +6346,9 @@ function fuoriMeta() {
 }
 function fuoriStato() {
   if (!MSS) return;
-  const v = curId && !au.paused ? 'playing' : curId || RC.id ? 'paused' : 'none';
+  // «in riproduzione» anche quando il ponte copre un brano che non arriva (07/12/2026): sulla schermata di blocco c'è
+  // il tasto pausa, che ferma anche i tentativi
+  const v = curId && (!au.paused || (!PONTE.paused && suonaVoluta > pausaVoluta)) ? 'playing' : curId || RC.id ? 'paused' : 'none';
   try { if (MSS.playbackState !== v) MSS.playbackState = v; } catch (e) {}
 }
 // posizione: si manda quando cambia qualcosa (brano, salto, pausa, velocità del mix); in mezzo il sistema la fa avanzare da sé
