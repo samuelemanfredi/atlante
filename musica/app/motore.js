@@ -463,6 +463,14 @@ function creaMotore(amb) {
     if (k < S.i) S.i--;
     preparaProssimo(); emetti('coda');
   }
+  function togliDopo() {   // «Svuota la coda»: via in un colpo tutto quello che viene dopo il brano di adesso
+    const n = S.coda.length - S.i - 1;
+    if (S.i < 0 || n <= 0) return 0;
+    S.coda.length = S.i + 1;
+    if (S.orig) S.orig = S.coda.slice();   // spegnendo «Casuale» quello tolto non torna
+    preparaProssimo(); emetti('coda');
+    return n;
+  }
   function sposta(da, a) {
     if (da === a || da < 0 || a < 0 || da >= S.coda.length || a >= S.coda.length) return;
     const x = S.coda.splice(da, 1)[0];
@@ -530,7 +538,7 @@ function creaMotore(amb) {
   }
 
   S.tic = amb.dopo(tic, 1000);
-  return {suona, vaiA, avanti, indietro, pausa, riprendi, alterna, cerca, mescola, ripeti, aggiungi, togli, sposta,
+  return {suona, vaiA, avanti, indietro, pausa, riprendi, alterna, cerca, mescola, ripeti, aggiungi, togli, togliDopo, sposta,
     timer, ripristina, svuota, volume, gesto: sblocca, visibilita, sessioneCambiata, dispositiviCambiati, stato, su,
     prossimo: () => { const j = prossimoIndice(); return j >= 0 ? S.coda[j] : null; },
     interno: S};

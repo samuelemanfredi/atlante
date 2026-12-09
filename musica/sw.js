@@ -1,5 +1,6 @@
 // Atlante Musica: copia offline dell'app (la musica è salvata a parte, in IndexedDB).
-const CACHE = 'atlante-musica-v8';   // v8: anche gli script dell'app in x/ (testi, posizione); le app già installate la rinnovano da sole
+// v9 (09/12/2026): la nuova app, con i suoi script in app/ (ognuno con la versione nell'indirizzo, app/x.js?v=…)
+const CACHE = 'atlante-musica-v9';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png?v=2', './icon-512.png?v=2', './icon-maskable-512.png?v=2', './apple-touch-icon.png?v=2'];
 // moduli della scheda Altro: si mettono in copia uno per uno (se uno manca, gli altri restano)
 // (18/11/2026, «"Cerca e scarica musica" non si apre»: non era nella copia, e un Mac lento a rispondere lasciava il riquadro
@@ -12,8 +13,33 @@ MODULI.push('x/rete.html');
 MODULI.push('x/canta.js', 'x/trascrivi.js', 'x/posizione.js', 'x/chat-cifra.js', 'x/cifra.js', 'x/qrcode.js');
 const ATTESA = 3000;   // se il Mac non risponde entro 3 s l'app si apre dalla copia offline
 const ATTESA_MODULI = 2500;   // e un modulo (x/…) entro 2,5 s, se ce n'è la copia (la rete aggiorna comunque la copia)
+
+/* ---------- gli script dell'app (app/x.js?v=…) ----------
+   LA COPIA OFFLINE È SEMPRE COMPLETA: una pagina nuova entra nella copia solo dopo che ci sono entrati tutti i suoi script
+   (se uno non arriva resta la pagina di prima, con i suoi). Poi le versioni vecchie degli script si tolgono */
+const scriptDi = html => { const L = [], re = /<script src="(app\/[a-z]+\.js\?v=[0-9a-f]{10})"/g; let m; while ((m = re.exec(html))) L.push(new URL(m[1], self.registration.scope).href); return L; };
+async function conScript(c, html) {
+  const L = scriptDi(html);
+  await Promise.all(L.map(async u => {
+    if (await c.match(u)) return;
+    const res = await fetch(new Request(u, {cache:'reload'}));
+    if (!res.ok) throw new Error('script ' + u + ': ' + res.status);
+    await c.put(u, res);
+  }));
+  return L;
+}
+async function viaVecchi(c, tieni) {
+  const s = new Set(tieni);
+  for (const k of await c.keys()) if (/\/app\/[a-z]+\.js$/.test(new URL(k.url).pathname) && !s.has(k.url)) await c.delete(k);
+}
+async function mettiPagina(html) {
+  const c = await caches.open(CACHE), L = await conScript(c, html);
+  await c.put('./index.html', new Response(html, {headers:{'Content-Type':'text/html; charset=utf-8'}}));
+  await viaVecchi(c, L);
+}
 // 'reload': la copia offline si prende dal Mac, non da una vecchia copia nella cache del browser
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, {cache:'reload'})))
+  .then(() => c.match('./index.html')).then(r => r.text()).then(html => conScript(c, html))
   .then(() => Promise.all(MODULI.map(f => c.add(new Request(f, {cache:'reload'})).catch(() => {}))))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('atlante-musica-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
@@ -54,7 +80,7 @@ self.addEventListener('fetch', e => {
     const net = fetch(req);
     // una risposta che non è la pagina (errore del Mac, 502 di tailscale serve con il server della musica fermo) non è l'app
     const buona = res => res.ok && /text\/html/i.test(res.headers.get('content-type') || '');
-    e.waitUntil(net.then(res => { if (buona(res) && !res.redirected) { const cp = res.clone(); return caches.open(CACHE).then(c => c.put('./index.html', cp)); } }).catch(() => {}));
+    e.waitUntil(net.then(res => { if (buona(res) && !res.redirected) return res.clone().text().then(mettiPagina); }).catch(() => {}));
     const copia = () => caches.match('./index.html').then(hit => hit || net);
     e.respondWith(new Promise(ok => {
       let fatto = false;

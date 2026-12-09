@@ -2,7 +2,7 @@
 //
 //     osascript -l JavaScript test_notifiche.js ../sw.js
 //
-// Le funzioni si prendono dal service worker così come sono (come in test_tutto.js) e si provano con un telefono finto:
+// Le funzioni si prendono dal service worker così come sono e si provano con un telefono finto:
 // le notifiche sullo schermo (self.registration.showNotification e getNotifications), la risposta del Mac mini a
 // chat/avvisi (fetch), la cache e le finestre dell'app (clients). Si prova che: arrivano «Chiamata da…»,
 // «Videochiamata da…» e «Chiamata persa da…» con l'etichetta «chiamata-<id>»; «persa» prende il posto di «arriva»;
@@ -27,7 +27,7 @@ function leggi(p) {
   return s.js;
 }
 
-/* ---------- estrazione delle funzioni dal service worker (come in test_tutto.js) ---------- */
+/* ---------- estrazione delle funzioni dal service worker ---------- */
 function estrai(src, nome) {
   const m = new RegExp('\\n(async )?function ' + nome + '\\(').exec(src);
   if (!m) throw new Error('nel service worker manca la funzione ' + nome);
@@ -49,7 +49,7 @@ function riga(src, inizio) {
   return src.slice(i + 1, src.indexOf('\n', i + 1));
 }
 // JavaScriptCore qui non fa girare le promesse da solo: le funzioni «async» diventano sincrone (via «await»), e le
-// finte (fetch, showNotification, caches…) rispondono subito, come in test_tutto.js
+// finte (fetch, showNotification, caches…) rispondono subito
 function sincrona(f) { return f.replace(/^async function/, 'function').replace(/\bawait /g, ''); }
 function carica(src, nomi, righe, env) {
   const codice = righe.map(r => riga(src, r)).join('\n') + '\n' + nomi.map(n => sincrona(estrai(src, n))).join('\n');

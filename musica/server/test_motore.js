@@ -417,7 +417,7 @@ function run(argv) {
     ok(conta(I, 'play') === 1, 'ha riprovato a suonare ' + (conta(I, 'play') - 1) + ' volte');
   });
 
-  prova('ponte che disturba (iPhone con un solo suono alla volta): si spegne per sempre, la musica continua', () => {
+  prova('ponte che disturba (iPhone con un solo suono alla volta): si spegne su questo telefono, la musica continua', () => {
     const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, 20), unoSolo: true});
     avvia(I, c);
     I.avanza(2000); I.nascondi();
@@ -465,6 +465,24 @@ function run(argv) {
     ok(I.m.stato().coda.join() === 'a,y,x,c', 'coda ' + I.m.stato().coda.join());
     I.avanza(31000);
     ok(I.id() === 'y', 'dopo «a» suona ' + I.id());
+  });
+
+  prova('svuota la coda in un colpo: resta il brano di adesso, anche spegnendo «Casuale»', () => {
+    const c = ids(5), I = ultimo = nuovo({telefono: c, durate: durate(c, 30)});
+    avvia(I, c);
+    I.m.mescola(true);
+    const cur = I.id();
+    let eventi = 0;
+    I.m.su('coda', () => { eventi++; });
+    ok(I.m.togliDopo() === 4, 'tolti');
+    ok(eventi === 1, 'aggiornamenti della coda: ' + eventi);
+    ok(I.m.stato().coda.join() === cur && I.m.stato().i === 0, 'coda ' + I.m.stato().coda.join());
+    I.m.mescola(false);
+    ok(I.m.stato().coda.join() === cur, 'spegnendo «Casuale» è tornato ' + I.m.stato().coda.join());
+    ok(I.m.prossimo() === null, 'prossimo ' + I.m.prossimo());
+    ok(I.m.togliDopo() === 0, 'niente da togliere');
+    I.avanza(31000);
+    ok(!I.suona() && I.id() === cur, 'a fine coda si ferma: ' + I.id());
   });
 
   prova('riaprendo l\'app: brano e punto di prima, riparte dal tocco', () => {

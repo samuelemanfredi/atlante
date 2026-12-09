@@ -18651,6 +18651,9 @@ PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern +
                                r"|^(?:/.*)?/api/extra/(?:chiavi|posizione(?:/[^/]+)?)$")
 # ----- testi sincronizzati: anche per gli invitati (ascoltano la musica, quindi ne vedono anche il testo) -----
 PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern + r"|^(?:/.*)?/api/extra/testi(?:/[^/]+)?$")
+# ----- la nuova app (dicembre 2026, musica/PROGETTO.md): i suoi script in app/ sono l'app stessa, anche per gli invitati.
+# Solo nomi semplici (lettere minuscole, .js): niente sottocartelle né altri file
+PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern + r"|^/app/[a-z]+\.js$")
 
 # ----- le rotte che gli invitati possono usare davvero -----
 # PERMESSE_INVITATI guarda l'indirizzo; qui si guarda la rotta che il server eseguirà, divisa come la divide _instrada:
