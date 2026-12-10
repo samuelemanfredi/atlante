@@ -2599,7 +2599,7 @@ class TestIdee(unittest.TestCase):
                       "tutte e decide cosa costruire.",
                       "Manda un'idea", "Grazie! La tua idea è arrivata."):
             self.assertIn(frase, pagina)
-        with open(os.path.join(QUI, "..", "index.html"), encoding="utf-8") as f:
+        with open(os.path.join(QUI, "..", "app", "moduli.js"), encoding="utf-8") as f:
             app = f.read()
         self.assertRegex(app, r"(?s)const XINVITATI = \[[^;]*XIDEE")   # anche gli invitati vedono il riquadro
         self.assertRegex(app, r"\{g:'Per te', m:\[\s*XIDEE,")
@@ -13022,7 +13022,7 @@ class TestSicurezzaApp(unittest.TestCase):
         if not osa:
             self.skipTest("osascript non c'è: non è un Mac")
         js = os.path.join(QUI, "test_sicurezza.js")
-        app, x = os.path.abspath(os.path.join(QUI, "..", "index.html")), os.path.abspath(os.path.join(QUI, "..", "x"))
+        app, x = os.path.abspath(os.path.join(QUI, "..")), os.path.abspath(os.path.join(QUI, "..", "x"))
         r = subprocess.run([osa, "-l", "JavaScript", js, app, x], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=120)
         out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
@@ -13039,7 +13039,8 @@ class TestAtteseApp(unittest.TestCase):
     def test_riprova(self):
         app = os.path.abspath(os.path.join(QUI, ".."))
         visti = 0
-        for nome in ["index.html"] + ["x/" + x for x in sorted(os.listdir(os.path.join(app, "x")))]:
+        for nome in (["index.html"] + ["app/" + x for x in sorted(os.listdir(os.path.join(app, "app")))]
+                     + ["x/" + x for x in sorted(os.listdir(os.path.join(app, "x")))]):
             if not nome.endswith((".html", ".js")):
                 continue
             with open(os.path.join(app, nome), encoding="utf-8") as f:
@@ -13083,6 +13084,82 @@ class TestCondividiApp(unittest.TestCase):
         if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
             self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
         self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+def _prova_jxa(caso, js, args, timeout=600):
+    """Una prova JavaScript (test_*.js) in JavaScriptCore con osascript: «OK …» o «PROVA FALLITA: …». Senza osascript (non
+    è un Mac) o con JavaScriptCore che non parte si salta: una prova sbagliata invece fallisce."""
+    osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+    if not osa:
+        caso.skipTest("osascript non c'è: non è un Mac")
+    r = subprocess.run([osa, "-l", "JavaScript", os.path.join(QUI, js)] + list(args), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=timeout)
+    out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+    if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+        caso.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+    caso.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+class TestMotoreApp(unittest.TestCase):
+    """Il motore della nuova app (musica/app/motore.js) con un iPhone simulato: la musica non si ferma cambiando app, a
+    schermo bloccato, con il Mac che sparisce o una rete lenta; i comandi della schermata bloccata. test_motore.js."""
+
+    def test_motore(self):
+        _prova_jxa(self, "test_motore.js", [os.path.abspath(os.path.join(QUI, "..", "app"))])
+
+
+class TestAppIntera(unittest.TestCase):
+    """La nuova app intera (index.html e app/*.js) con un iPhone simulato e un Mac finto: si apre subito e suona, in
+    un'altra app e a schermo bloccato, comandata da un altro dispositivo, testo sincronizzato, Mac spento, archivio del
+    telefono bloccato, niente codice da fuori nella pagina, nessun modulo riaperto da solo all'avvio. test_app.js."""
+
+    def test_app(self):
+        _prova_jxa(self, "test_app.js", [os.path.abspath(os.path.join(QUI, ".."))], timeout=900)
+
+
+def _versione_app():
+    spec = importlib.util.spec_from_file_location("versione_app_prova", os.path.join(QUI, "versione_app.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class TestVersioneApp(unittest.TestCase):
+    """Gli script della nuova app hanno nell'indirizzo la versione giusta (versione_app.py): il telefono e la copia
+    offline prendono gli script nuovi insieme alla pagina nuova, mai un misto di vecchi e nuovi. Dopo aver cambiato uno
+    script di musica/app: python3 versione_app.py --scrivi"""
+
+    def test_versione_negli_indirizzi(self):
+        va = _versione_app()
+        pagina = va.nella_pagina()
+        self.assertEqual(sorted(n for n, v in pagina), va.script_app(), "in index.html manca uno script dell'app, o ce n'è uno in più")
+        self.assertEqual(len(pagina), len(set(n for n, v in pagina)), "uno script dell'app due volte in index.html")
+        self.assertEqual({v for n, v in pagina}, {va.versione()}, "versione vecchia negli indirizzi: python3 versione_app.py --scrivi")
+        with open(va.INDEX, encoding="utf-8") as f:
+            self.assertEqual(len(re.findall(r'<script src="app/', f.read())), len(pagina), "uno script dell'app senza ?v=")
+
+    def test_scrivi(self):
+        va = _versione_app()
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app")
+            os.makedirs(app)
+            for nome, testo in (("a.js", "1"), ("b.js", "2"), ("Leggimi.js", "x"), ("note.txt", "y")):
+                with open(os.path.join(app, nome), "w", encoding="utf-8") as f:
+                    f.write(testo)
+            idx = os.path.join(d, "index.html")
+            with open(idx, "w", encoding="utf-8") as f:
+                f.write('<script src="app/a.js?v=@V"></script>\n<script src="app/b.js?v=0123456789"></script>\n'
+                        '<script src="x/posizione.js" async></script>\n')
+            self.assertEqual(va.script_app(app), ["a.js", "b.js"])   # solo i nomi che il Mac dà anche agli invitati
+            v = va.scrivi(idx, app)
+            self.assertRegex(v, r"^[0-9a-f]{10}$")
+            self.assertEqual(va.nella_pagina(idx), [("a.js", v), ("b.js", v)])
+            with open(idx, encoding="utf-8") as f:
+                self.assertIn('<script src="x/posizione.js" async>', f.read())
+            self.assertEqual(va.scrivi(idx, app), v)   # di nuovo: niente cambia
+            with open(os.path.join(app, "b.js"), "w", encoding="utf-8") as f:
+                f.write("3")
+            self.assertNotEqual(va.versione(app), v)   # uno script cambiato: versione nuova
 
 
 # ----- Whisper che si ferma su un brano (SIGABRT): si riprova senza DTW, poi conta contro il brano, non contro il Mac -----
