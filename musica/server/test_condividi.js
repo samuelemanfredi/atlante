@@ -1,15 +1,15 @@
-// Prove di «Condividi l'app» (x/inviti.html, musica/index.html, sw.js) con JavaScriptCore, che c'è su ogni Mac:
+// Prove di «Condividi l'app» (x/inviti.html, musica/app/moduli.js e ui.js, sw.js) con JavaScriptCore, che c'è su ogni Mac:
 //
 //     osascript -l JavaScript test_condividi.js ..
 //
-// Le funzioni si prendono dai file così come sono (come in test_remoto.js) e si provano con un ambiente finto:
-// - chi vede «Condividi l'app»: Samuele in cima ad Altro (e nella barra dell'iPad), gli invitati nel loro gruppo, non chi
-//   è in casa; il tasto in Libreria solo per chi può invitare;
+// Le funzioni si prendono dai file così come sono e si provano con un ambiente finto:
+// - chi vede «Condividi l'app»: Samuele in cima ad Altro, gli invitati nel loro gruppo, non chi è in casa; il tasto in
+//   Libreria solo per chi può invitare;
 // - Samuele crea il link subito: QR, Condividi e messaggio con il link, «Entra» e la schermata Home; nomi e link dal Mac
 //   protetti; un errore del Mac (manca l'indirizzo pubblico) si vede nella pagina;
 // - «Non ancora entrati»: solo chi non ha dispositivi, i più recenti prima, «Nuovo link»;
 // - all'avvio la pagina giusta per Samuele, per un invitato, per chi è in casa e senza Mac;
-// - sw.js: copia offline nuova (le app già installate la rinnovano) con la pagina degli inviti.
+// - sw.js: copia offline nuova (le app già installate la rinnovano) con la pagina degli inviti e tutti gli script dell'app.
 // Scrive «OK …» o «PROVA FALLITA: …» (test_extra.py lo controlla).
 ObjC.import('Foundation');
 
@@ -17,7 +17,8 @@ function run(argv) {
   const fatte = [];
   try {
     const dir = argv[0] || '..';
-    prove(leggi(dir + '/index.html'), leggi(dir + '/x/inviti.html'), leggi(dir + '/sw.js'), fatte);
+    const app = {moduli: leggi(dir + '/app/moduli.js'), ui: leggi(dir + '/app/ui.js'), index: leggi(dir + '/index.html')};
+    prove(app, leggi(dir + '/x/inviti.html'), leggi(dir + '/sw.js'), fatte);
     return 'OK ' + fatte.length + ' prove: ' + fatte.join(', ');
   } catch (e) {
     return 'PROVA FALLITA: ' + ((e && e.message) || e) + (fatte.length ? ' (dopo: ' + fatte.join(', ') + ')' : '');
@@ -30,7 +31,7 @@ function leggi(p) {
   return s.js;
 }
 
-/* ---------- estrazione dai file (come in test_remoto.js) ---------- */
+/* ---------- estrazione dai file ---------- */
 function estrai(src, nome) {
   const m = new RegExp('\\n(async )?function ' + nome + '\\(').exec(src);
   if (!m) throw new Error('manca la funzione ' + nome);
@@ -79,22 +80,20 @@ function prove(app, inv, sw, fatte) {
   const eq = (a, b, m) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(m + ': ' + x + ' invece di ' + y); };
   const vero = (c, m) => { if (!c) throw new Error(m); };
 
-  /* ---------- chi vede «Condividi l'app» (index.html) ---------- */
-  const XMODS = [{g: 'Ascolta', m: [{k: 'podcast', t: 'Podcast', d: '', i: '', c: ''}]}];
-  const XINV = [{g: 'Per te', m: [{k: 'inviti', t: 'Condividi l\'app', d: '', i: '', c: ''}]}];
-  const conRuolo = ruolo => carica(app, ['const XREMOTO', 'const XGESTIONE', 'const XCONDIVIDI', 'const puoInvitare'], ['xmodsVisibili'],
-    {IO: {ruolo}, XMODS, XINVITATI: XINV});
-  const G = conRuolo('proprietario').xmodsVisibili();
+  /* ---------- chi vede «Condividi l'app» (app/moduli.js, app/ui.js) ---------- */
+  const mod = app.moduli, liste = mod.slice(mod.indexOf('\nconst XIDEE ='), mod.indexOf('\n/* ---------- chi è questo dispositivo'));
+  vero(liste.indexOf('const XCONDIVIDI =') > 0, 'moduli.js: non trovo gli elenchi dei moduli');
+  const conRuolo = ruolo => new Function('env', 'with (env) {\n' + liste + '\n' + estrai(mod, 'visibili') + '\n' + riga(mod, 'const puoInvitare') +
+    '\nreturn {visibili, puoInvitare};\n}')({IO: {ruolo}});
+  const G = conRuolo('proprietario').visibili();
   eq([G[0].g, G[0].m.map(m => m.k)], ['Condividi', ['inviti']], 'Samuele: «Condividi l\'app» in cima ad Altro');
   vero(/Condividi l'app/.test(G[0].m[0].t), 'il titolo è «Condividi l\'app»: ' + G[0].m[0].t);
-  eq(conRuolo('').xmodsVisibili().flatMap(g => g.m).some(m => m.k === 'inviti'), false, 'chi è in casa non la vede');
-  const env = {IO: {ruolo: ''}};
-  const pi = new Function('env', 'with (env) { ' + riga(app, 'const puoInvitare') + ' return puoInvitare; }')(env);
-  eq(['proprietario', 'invitato', 'casa', '', 'nessuno'].map(r => { env.IO.ruolo = r; return pi(); }), [true, true, false, false, false], 'chi può invitare');
-  const xinv = app.slice(app.indexOf('\nconst XINVITATI'), app.indexOf('];', app.indexOf('\nconst XINVITATI')));   // scritta su due righe
-  vero(/\{k:'inviti', t:'Condividi l\\'app'/.test(xinv), 'gli invitati: la stessa voce «Condividi l\'app»');
-  vero(/puoInvitare\(\) \? '<button class="round" data-a="condividi"/.test(app), 'il tasto in Libreria solo per chi può invitare');
-  vero(/case 'condividi':[^\n]*openX\('inviti'\)/.test(app), 'il tasto apre «Condividi l\'app»');
+  eq(['', 'casa'].map(r => conRuolo(r).visibili().flatMap(g => g.m).some(m => m.k === 'inviti')), [false, false], 'chi è in casa non la vede');
+  const inv_ = conRuolo('invitato').visibili().flatMap(g => g.m).filter(m => m.k === 'inviti');
+  vero(inv_.length === 1 && /Condividi l'app/.test(inv_[0].t), 'gli invitati: la stessa voce «Condividi l\'app»');
+  eq(['proprietario', 'invitato', 'casa', '', 'nessuno'].map(r => conRuolo(r).puoInvitare()), [true, true, false, false, false], 'chi può invitare');
+  vero(/\n\s*if \(A\.moduli && A\.moduli\.puoInvitare\(\)\) h \+= '<button class="nr" data-a="modulo" data-k="inviti">/.test(app.ui), 'il tasto in Libreria solo per chi può invitare');
+  vero(/\nAZ\.modulo = b => \{ if \(!A\.moduli\.apri\(b\.dataset\.k\b/.test(app.ui), 'il tasto apre il modulo che dice (data-k)');
   fatte.push('chi la vede');
 
   /* ---------- il messaggio da mandare ---------- */
@@ -191,7 +190,14 @@ function prove(app, inv, sw, fatte) {
   vero(attesa && +attesa[1] >= 1000 && +attesa[1] <= 4000, 'un limite d\'attesa per i moduli: ' + (attesa && attesa[1]));
   vero((sw.match(/setTimeout\(\(\) => caches\.match\((k|r)\)\.then\(hit => \{ if \(hit\) usa\(hit\); \}\), ATTESA_MODULI\)/g) || []).length === 2,
     'pagine e file dei moduli: se il Mac tarda, la copia sul telefono');
-  // 20/11/2026: anche gli script che l'app carica da x/ (i testi, la posizione): con il Mac spento devono esserci
-  vero(/MODULI\.push\([^)]*'x\/canta\.js'[^)]*'x\/posizione\.js'/.test(sw), 'gli script dell\'app (testi, posizione) nella copia offline');
+  // 20/11/2026: anche gli script che l'app carica da x/ (la posizione): con il Mac spento devono esserci. «Canta» non c'è più
+  vero(/MODULI\.push\([^)]*'x\/posizione\.js'/.test(sw), 'lo script della posizione nella copia offline');
+  vero(sw.indexOf('x/canta.js') < 0 && sw.indexOf('x/trascrivi.js') < 0, 'nella copia offline gli script di «Canta», che non c\'è più');
+  // 09/12/2026: gli script dell'app (app/x.js?v=…) li mette in copia sw.js leggendoli dalla pagina: deve trovarli tutti
+  const tag = app.index.match(/<script src="app\/[^"]*"/g) || [];
+  const scriptDi = new Function('URL', 'self', riga(sw, 'const scriptDi = ') + '\nreturn scriptDi;')(function (u) { this.href = u; }, {registration: {scope: ''}});
+  const presi = scriptDi(app.index);
+  vero(tag.length >= 12 && presi.length === tag.length, 'la copia offline non prende tutti gli script dell\'app: ' + presi.length + ' di ' + tag.length);
+  vero(presi.every(u => /^app\/[a-z]+\.js\?v=[0-9a-f]{10}$/.test(u)), 'gli script dell\'app senza la versione nell\'indirizzo: ' + presi.join(' '));
   fatte.push('copia offline');
 }

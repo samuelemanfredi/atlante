@@ -89,6 +89,10 @@ await prova('sintassi delle pagine toccate', async () => {
     const t = Deno.readTextFileSync(dir + '/' + f), re = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g;
     let m; while ((m = re.exec(t))) new Function(m[1]);
   }
+  // l'app nuova (09/12/2026) ha i suoi script in app/: x/posizione.js gira insieme a loro
+  let n = 0;
+  for (const e of Deno.readDirSync(dir + '/app')) if (/^[a-z]+\.js$/.test(e.name)) { new Function(Deno.readTextFileSync(dir + '/app/' + e.name)); n++; }
+  vero(n >= 12, 'gli script dell\'app (app/*.js): ' + n);
 });
 console.log(JSON.stringify({riuscite, fallite}));
 

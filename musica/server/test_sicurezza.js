@@ -1,25 +1,31 @@
-// Prove di sicurezza dell'app (musica/index.html) e dei moduli (musica/x/) con JavaScriptCore, che c'è su ogni Mac:
+// Prove di sicurezza dell'app (musica/app/*.js) e dei moduli (musica/x/) con JavaScriptCore, che c'è su ogni Mac:
 //
-//     osascript -l JavaScript test_sicurezza.js ../index.html ../x
+//     osascript -l JavaScript test_sicurezza.js ..          (la cartella musica: l'app in app/, i moduli in x/)
 //
-// Le funzioni si prendono dalle pagine così come sono (come in test_mix.js) e si provano con un ambiente finto:
-// - nomi e titoli che arrivano da fuori (altri dispositivi, moduli, feed) non diventano HTML (devRender, devRiga);
-// - le copertine (art, mosaic, coverUrl, rcBrano, i feed dei podcast, i libri EPUB) solo http, https e blob:, sempre
-//   protette; i podcast salvati da una versione di prima si ripuliscono, e AX.player (x/kit.js) lo controlla per tutti;
+// Le funzioni si prendono dai file così come sono e si provano con un ambiente finto:
+// - nomi e titoli che arrivano da fuori (altri dispositivi, moduli, feed) non diventano HTML («Riproduci su», le schede);
+// - le copertine (A.lib.copertina, cop, mosaico, il brano di un altro dispositivo, i feed dei podcast, i libri EPUB) solo
+//   http, https e blob:, sempre protette; i podcast salvati da una versione di prima si ripuliscono, e AX.player
+//   (x/kit.js) lo controlla per tutti;
 // - un link da fuori non fa partire da solo una chiamata (x/chiamate.html ?chiama=: chiama da sola solo la cornice
 //   dell'app, con il suo gettone usa e getta) né uno scaricamento (x/video.html: il link resta scritto, serve un tocco);
-//   l'indirizzo dell'app non porta queste richieste;
+//   l'indirizzo dell'app non porta queste richieste e apre solo i moduli che questo dispositivo vede;
 // - gli allegati della chat: immagini solo raster (mai SVG), video e audio con tipi conosciuti, il resto come file;
-// - numeri, id e testi che arrivano dal Mac (inviti, gestione, controllo, strumenti, playlist e classifiche dell'app)
-//   non diventano HTML, e i link solo http e https.
+// - numeri, id e testi che arrivano dal Mac (inviti, gestione, controllo, strumenti, playlist del Mac e di Atlante)
+//   non diventano HTML, e i link solo http e https; il controllo remoto solo verso Atlante Accessi (https, porta 8443).
+// Le prove dell'app intera (test_app.js) rifanno lo stesso con la pagina vera: queste guardano ogni pezzo da vicino.
 // Scrive «OK …» o «PROVA FALLITA: …» (test_extra.py lo controlla).
 ObjC.import('Foundation');
 
 function run(argv) {
   const fatte = [], errori = [];
   try {
-    const app = argv[0] || '../index.html', x = argv[1] || '../x';
-    prove(leggi(app), p => leggi(x + '/' + p), fatte, errori);
+    // la cartella musica (prima si passava la pagina, …/index.html: vale ancora la sua cartella)
+    let dir = argv[0] || '..';
+    if (/\.html$/.test(dir)) dir = dir.replace(/\/?[^\/]*$/, '') || '.';
+    const x = argv[1] || dir + '/x', letti = {};
+    const app = n => letti[n] || (letti[n] = leggi(dir + '/app/' + n));
+    prove(app, p => leggi(x + '/' + p), fatte, errori);
   } catch (e) {
     errori.push((e && e.message) || String(e));
   }
@@ -33,7 +39,7 @@ function leggi(p) {
   return s.js;
 }
 
-/* ---------- estrazione delle funzioni dalle pagine (come in test_mix.js) ----------
+/* ---------- estrazione delle funzioni dai file ----------
    Qui anche le funzioni rientrate (dentro un blocco dei moduli) e quelle chiamate subito, «(async function avvio() {…})()» */
 function trova(src, nome) {
   return new RegExp('\\n[ \\t]*\\(?(async )?function ' + nome + '\\(').exec(src);
@@ -85,7 +91,7 @@ function chiusaDi(src, k, apre, chiude) {
 const chiusaTonda = (src, k) => chiusaDi(src, k, '(', ')');
 const chiusa = (src, k) => chiusaDi(src, k, '{', '}');
 // JavaScriptCore qui non fa girare le promesse da solo: le funzioni «async» diventano sincrone (via «await»), e le finte
-// rispondono subito (come in test_tutto.js)
+// rispondono subito
 function sincrona(f) { return f.replace(/^async function/, 'function').replace(/\bawait /g, ''); }
 function riga(src, inizio) {
   const m = new RegExp('\\n[ \\t]*' + inizio.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).exec(src);
@@ -162,60 +168,84 @@ function prove(app, modulo, fatte, errori) {
       vero(h.indexOf(x) < 0, m + ': nel codice HTML c\'è «' + x + '» → ' + h.slice(0, 400));
   };
 
-  /* ---------- scheda «Riproduci su» (devRender, devRiga): titoli e nomi degli altri dispositivi ---------- */
+  // la protezione vera dell'app (A.esc in app/base.js), non una copia
+  const escApp = esegui(riga(app('base.js'), 'A.esc =').replace(/^A\.esc =/, 'return'), {});
+  eq(escApp('<a href="x">\'&'), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;', 'A.esc: non protegge più tutto');
+
+  /* ---------- «Riproduci su» e le schede (app/ui.js): titoli e nomi degli altri dispositivi ---------- */
   gruppo(() => {
-    let html = '';
-    const env = {devSheetK:'', devAzioni:() => '', curId:'a', au:{paused:false}, RC:{id:null}, ic:() => '', SRV:true, T:new Map(),
-      TT:() => ({title:'<img src=x onerror=alert(1)>', artist:'A'}), DEV:{nome:'Mac <b>di</b> Anna'}, openSheet:h => { html = h; },
-      castNota:() => '', cancel:'', DEV_ICONA:() => '',
-      DEVS:[{id:'tel-00000001', nome:'<i>tel</i>', stato:{suona:true, brano:{titolo:'<svg onload=alert(2)>', artista:'<script>x</script>', copertina:'javascript:alert(3)'}}}]};
-    const F = carica(app, ['devRender', 'devRiga', 'rcBrano'], ['const esc ='], env);
-    F.devRender();
-    vero(html.indexOf('Riproduci su') >= 0, 'devRender non ha aperto la scheda');
-    pulito(html, 'devRender: titolo o nome di un altro dispositivo non protetto');
-    vero(html.indexOf('&lt;img src=x onerror=alert(1)&gt;') >= 0, 'devRender: il titolo del brano in ascolto qui non si vede (protetto)');
-    vero(html.indexOf('Mac &lt;b&gt;di&lt;/b&gt; Anna') >= 0, 'devRender: il nome di questo dispositivo non si vede (protetto)');
+    const ui = app('ui.js'), el = {innerHTML:''};
+    const ALTRO = {id:'x1', nome:'<i>tel</i>', tipo:'pc', stato:{suona:true, brano:{titolo:'<svg onload=alert(2)>', artista:'<script>x</script>', copertina:'javascript:alert(3)'}}};
+    const env = {SH:{n:0, az:[], ok:null}, $:() => el, esc:escApp, ic:() => '', apriScheda() {}, toast() {}, apriLettore() {}, RC:() => false,
+      M:() => ({stato:() => ({id:'r1'})}),
+      A:{rc:{elenco() {}, dispositivi:() => [ALTRO], id:() => null}, dispositivo:{DEV:{tipo:'iphone', nome:'iPhone <b>di</b> Anna'}},
+        lib:{brano:() => ({id:'r1', title:'<img src=x onerror=alert(1)>', remote:true})}}};
+    const F = carica(ui, ['scheda', 'menuDispositivi', 'menuUnDispositivo'], ['const nomeTipo ='], env);
+    F.menuDispositivi();
+    vero(el.innerHTML.indexOf('Riproduci su') >= 0, '«Riproduci su»: la scheda non si apre');
+    pulito(el.innerHTML, '«Riproduci su»: titolo o nome di un altro dispositivo non protetto');
+    vero(el.innerHTML.indexOf('&lt;img src=x onerror=alert(1)&gt;') >= 0, '«Riproduci su»: il brano in ascolto qui non si vede (protetto)');
+    vero(el.innerHTML.indexOf('iPhone &lt;b&gt;di&lt;/b&gt; Anna') >= 0, '«Riproduci su»: il nome di questo dispositivo non si vede (protetto)');
+    vero(el.innerHTML.indexOf('&lt;i&gt;tel&lt;/i&gt;') >= 0 && el.innerHTML.indexOf('&lt;svg onload=alert(2)&gt;') >= 0,
+      '«Riproduci su»: l\'altro dispositivo e il suo brano non si vedono (protetti)');
+    F.menuUnDispositivo(ALTRO);
+    pulito(el.innerHTML, '«Riproduci su»: la scheda dell\'altro dispositivo non è protetta');
+    vero(el.innerHTML.indexOf('Comanda &lt;i&gt;tel&lt;/i&gt;') >= 0, '«Riproduci su»: la scheda dell\'altro dispositivo non si vede ' + el.innerHTML.slice(0, 300));
     fatte.push('riproduci su');
   });
 
-  /* ---------- copertine: art, mosaic, coverUrl, rcBrano ---------- */
+  /* ---------- copertine (app/libreria.js, app/ui.js): solo http, https e blob:, sempre protette ---------- */
   gruppo(() => {
-    const env = {C:new Map([['k1', {url:'blob:https://mac.esempio/1'}]]), SRV:'api/', API:'api/musica/', ic:() => '', T:new Map()};
-    const F = carica(app, ['art', 'mosaic', 'rcBrano'], ['const esc =', 'const coverUrl ='], env, {righe:['const copertinaSicura =']});
-    // coverUrl è una costante: la si legge dal codice caricato con una funzione che la restituisce
-    const G = new Function('env', 'with (env) { return (function () {\n' + (c_e(app, 'const copertinaSicura =') ? riga(app, 'const copertinaSicura =') + '\n' : '') +
-      riga(app, 'const coverUrl =') + '\nreturn coverUrl;\n})(); }')(env);
-    eq(G('u:javascript:alert(1)'), '', 'coverUrl: javascript: da un modulo o da un altro dispositivo');
-    eq(G('u: JavaScript:alert(1)'), '', 'coverUrl: javascript: con uno spazio davanti');
-    eq(G('u:data:text/html,<script>alert(1)</script>'), '', 'coverUrl: data:text/html');
-    eq(G('u:vbscript:x'), '', 'coverUrl: un altro schema');
-    eq(G('u:https://i.ytimg.com/vi/abc/hq.jpg'), 'https://i.ytimg.com/vi/abc/hq.jpg', 'coverUrl: https');
-    eq(G('u:http://esempio.it/c.jpg'), 'http://esempio.it/c.jpg', 'coverUrl: http');
-    eq(G('u:blob:https://mac.esempio/123'), 'blob:https://mac.esempio/123', 'coverUrl: blob:');
-    eq(G('k1'), 'blob:https://mac.esempio/1', 'coverUrl: copertina salvata qui');
-    eq(G('s:a b.jpg'), 'api/musica/copertina/a%20b.jpg?lato=640', 'coverUrl: copertina del Mac, ridotta (12/11)');
-    fatte.push('coverUrl');
+    const lib = app('libreria.js'), ui = app('ui.js');
+    const A = {mac:{su:true, attesa:false}, cloudPronto:() => false, API:'api/musica/', archivio:{prendi:() => new Promise(() => { })}};
+    const L = carica(lib, ['copertina', 'esterno'], ['const sicura =', 'const latoMac ='],
+      {A, COV:new Map([['k1', 'blob:https://mac.esempio/1']]), covAttesa:new Set(), EXT:new Map(), URL:{}});
+    const c = (cover, lato, ext) => L.copertina({cover, ext}, lato);
+    eq(c('u:javascript:alert(1)'), '', 'copertina: javascript: da un modulo o da un altro dispositivo');
+    eq(c('u: JavaScript:alert(1)'), '', 'copertina: javascript: con uno spazio davanti');
+    eq(c('u:data:text/html,<script>alert(1)</script>'), '', 'copertina: data:text/html');
+    eq(c('u:vbscript:x'), '', 'copertina: un altro schema');
+    eq(c('u:https://x.esempio/a.jpg" onerror="alert(1)'), '', 'copertina: virgolette nell\'indirizzo');
+    eq(c('u:https://i.ytimg.com/vi/abc/hq.jpg'), 'https://i.ytimg.com/vi/abc/hq.jpg', 'copertina: https');
+    eq(c('u:http://esempio.it/c.jpg'), 'http://esempio.it/c.jpg', 'copertina: http');
+    eq(c('u:blob:https://mac.esempio/123'), 'blob:https://mac.esempio/123', 'copertina: blob:');
+    eq(c('javascript:alert(1)', 0, true), '', 'copertina: javascript: di un brano di passaggio');
+    eq(c('https://x.esempio/c.jpg"><script>alert(1)</script>', 0, true), '', 'copertina: https con dentro del codice');
+    eq(c('k1'), 'blob:https://mac.esempio/1', 'copertina: salvata qui');
+    eq(c('s:a b.jpg', 640), 'api/musica/copertina/a%20b.jpg?lato=640', 'copertina del Mac, ridotta');
+    eq(c('s:a.jpg', 100), 'api/musica/copertina/a.jpg?lato=160', 'copertina del Mac: lato piccolo');
+    eq(c('s:../x"y.jpg', 320), 'api/musica/copertina/..%2Fx%22y.jpg?lato=320', 'copertina del Mac: nome strano');
+    // i brani di passaggio dei moduli (podcast, audiolibri, video): indirizzo e copertina solo web
+    eq(L.esterno({id:'p1', url:'javascript:alert(1)'}), null, 'brano di passaggio: indirizzo javascript:');
+    eq(L.esterno({id:'p1', url:'data:audio/mpeg;base64,AAAA'}), null, 'brano di passaggio: indirizzo data:');
+    const e1 = L.esterno({id:'p1', url:'https://feed.esempio/e.mp3', cover:'javascript:alert(1)'});
+    vero(e1 && e1.id === 'x:p1' && e1.cover === null, 'brano di passaggio: copertina javascript: ' + JSON.stringify(e1));
+    eq(L.esterno({id:'p2', url:'https://feed.esempio/e.mp3', cover:'data:image/svg+xml,<svg onload=alert(1)>'}).cover, null, 'brano di passaggio: copertina data:');
+    eq(L.copertina(L.esterno({id:'p3', url:'https://feed.esempio/e.mp3', cover:'https://x.esempio/c.jpg" onerror="alert(1)'})), '', 'brano di passaggio: copertina con le virgolette');
+    eq(L.copertina(L.esterno({id:'p4', url:'https://feed.esempio/e.mp3', cover:'https://x.esempio/c.jpg'})), 'https://x.esempio/c.jpg', 'brano di passaggio: copertina https');
 
-    const a1 = F.art('u:https://x.esempio/a.jpg" onerror="alert(1)');
-    pulito(a1, 'art: virgolette nella copertina');
-    vero(a1.indexOf('<img') >= 0 && a1.indexOf('&quot;') >= 0, 'art: la copertina https non si vede più ' + a1);
-    const a2 = F.art('u:javascript:alert(1)');
-    vero(a2.indexOf('<img') < 0, 'art: copertina javascript: mostrata ' + a2);
-    const tr = ['u:https://x.esempio/1.jpg', 'u:https://x.esempio/2.jpg"><script>alert(1)</script>', 'u:javascript:alert(1)', 's:abc.jpg']
-      .map((cover, i) => ({id:'t' + i, cover}));
-    pulito(F.mosaic(tr), 'mosaic: copertina non protetta');
-    // il brano di un altro dispositivo (stato mandato al Mac da chiunque abbia l'app aperta come Samuele)
-    const b = F.rcBrano({titolo:'x', copertina:'javascript:alert(1)'});
-    vero(F.art(b.cover).indexOf('<img') < 0, 'rcBrano: copertina javascript: di un altro dispositivo mostrata');
-    pulito(F.art(F.rcBrano({titolo:'x', copertina:'https://x.esempio/c.jpg" onerror="alert(1)'}).cover), 'rcBrano: copertina con virgolette');
+    // l'interfaccia protegge di nuovo quello che scrive nella pagina, anche una copertina sfuggita ai controlli
+    const U = carica(ui, ['cop', 'copDa', 'mosaico'], ['const copUrl ='], {A:{lib:{copertina:t => t.u}}, esc:escApp, ic:() => ''});
+    const a1 = U.cop({u:'https://x.esempio/a.jpg" onerror="alert(1)'});
+    pulito(a1, 'cop: virgolette nella copertina');
+    vero(a1.indexOf('<img') >= 0 && a1.indexOf('&quot;') >= 0, 'cop: la copertina non si vede più ' + a1);
+    pulito(U.copDa('https://x.esempio/a.jpg"><script>alert(1)</script>'), 'copDa: copertina non protetta');
+    pulito(U.mosaico(['1', '2"><script>alert(1)</script>', '3" onerror="alert(1)', '4"><svg onload=alert(1)>', '5'].map(n => ({u:'https://x.esempio/' + n + '.jpg'}))),
+      'mosaico: copertina non protetta');
+    // e con le copertine vere
+    const R = carica(ui, ['cop', 'mosaico'], ['const copUrl ='], {A:{lib:{copertina:L.copertina}}, esc:escApp, ic:() => ''});
+    vero(R.cop({cover:'u:javascript:alert(1)'}).indexOf('<img') < 0, 'cop: copertina javascript: mostrata');
+    pulito(R.mosaico(['u:https://x.esempio/1.jpg', 'u:https://x.esempio/2.jpg"><script>alert(1)</script>', 'u:javascript:alert(1)', 's:abc.jpg'].map(cover => ({cover}))),
+      'mosaico: copertina non protetta');
+    // il brano di un altro dispositivo («Riproduci su»): la copertina la manda lui
+    const rc = copertina => carica(ui, ['inOnda'], [], {RC:() => true,
+      A:{rc:{stato:() => ({suona:true, brano:{titolo:'t', copertina}}), tempo:() => 0, nome:() => 'Altro'}}}).inOnda().cop;
+    eq(rc('javascript:alert(1)'), '', 'lettore: copertina javascript: di un altro dispositivo');
+    eq(rc('data:image/png;base64,AAAA'), '', 'lettore: copertina data: di un altro dispositivo');
+    eq(rc('https://x.esempio/c.jpg" onerror="alert(1)'), '', 'lettore: copertina con le virgolette di un altro dispositivo');
+    eq(rc('https://x.esempio/c.jpg'), 'https://x.esempio/c.jpg', 'lettore: copertina https di un altro dispositivo');
+    eq(rc(undefined), '', 'lettore: altro dispositivo senza copertina');
     fatte.push('copertine');
-  });
-
-  /* ---------- classifiche: posizione e salto arrivano dal Mac ---------- */
-  gruppo(() => {
-    const F = carica(app, ['clSegno'], ['const esc ='], {});
-    pulito(F.clSegno({segno:'su', di:'<img src=x onerror=alert(1)>'}), 'clSegno: salto non protetto');
-    fatte.push('classifiche');
   });
 
   /* ---------- podcast: copertine dai feed e da Apple ---------- */
@@ -300,27 +330,36 @@ function prove(app, modulo, fatte, errori) {
     fatte.push('chiamate');
   });
 
-  /* ---------- chiamate: il gettone usa e getta dell'app (apriChiamata e AM.gettoneChiamata in index.html) ---------- */
+  /* ---------- chiamate: il gettone usa e getta dell'app (apriChiamata e AM.gettoneChiamata in app/moduli.js) ---------- */
   gruppo(() => {
+    const mod = app('moduli.js');
     let n = 0;
-    const cornice = {hidden:true, firstChild:{src:''}};
-    const env = {CH:{seq:null, aperta:false, musica:false, ctx:null, gettone:''}, curId:null, au:{paused:true, pause() {}}, RC:{id:null}, pausaVoluta:0,
-      chCornice:() => cornice, $:() => cornice, crypto:{getRandomValues(b) { for (let i = 0; i < b.length; i++) b[i] = (n++ * 37 + 11) & 255; return b; }}};
-    const F = carica(app, ['apriChiamata', 'chiudiChiamata'], [], env, {nomi:['chGettone', 'chGettoneValido']});
+    const xc = {hidden:true, firstChild:{src:''}};
+    const env = {CH:{seq:null, aperta:false, musica:false, ctx:null, gettone:'', gira:false}, cornice:() => xc, $:() => xc,
+      A:{motore:{stato:() => ({id:null, voluta:false}), pausa() {}, riprendi() {}}, rc:null, diario() {}},
+      G:{crypto:{getRandomValues(b) { for (let i = 0; i < b.length; i++) b[i] = (n++ * 37 + 11) & 255; return b; }}}};
+    const F = carica(mod, ['apriChiamata', 'chiudiChiamata', 'gettone', 'gettoneValido'], [], env);
     vero(F.apriChiamata('?chiama=abc12345&video=1'), 'apriChiamata: la chiamata non si apre');
-    const m = /^x\/chiamate\.html\?chiama=abc12345&video=1&cornice=1&gettone=([0-9a-f]{32})$/.exec(cornice.firstChild.src);
-    vero(m, 'apriChiamata: nell\'indirizzo della cornice manca il gettone: ' + cornice.firstChild.src);
-    eq(F.chGettoneValido('f'.repeat(32)), false, 'gettone sbagliato');
-    eq(F.chGettoneValido(m[1]), false, 'gettone giusto dopo uno sbagliato (vale una volta sola)');
+    const m = /^x\/chiamate\.html\?chiama=abc12345&video=1&cornice=1&gettone=([0-9a-f]{32})$/.exec(xc.firstChild.src);
+    vero(m, 'apriChiamata: nell\'indirizzo della cornice manca il gettone: ' + xc.firstChild.src);
+    vero(!xc.hidden, 'apriChiamata: la cornice resta nascosta');
+    eq(F.apriChiamata('?chiama=def67890'), false, 'apriChiamata: due chiamate insieme');
+    eq(F.gettoneValido('f'.repeat(32)), false, 'gettone sbagliato');
+    eq(F.gettoneValido(m[1]), false, 'gettone giusto dopo uno sbagliato (vale una volta sola)');
     F.chiudiChiamata();
+    eq([xc.hidden, xc.firstChild.src], [true, 'about:blank'], 'chiudiChiamata: la pagina della chiamata resta aperta (microfono e fotocamera)');
     F.apriChiamata('?entrante=c1');
-    const m2 = /gettone=([0-9a-f]{32})$/.exec(cornice.firstChild.src);
-    vero(m2 && m2[1] !== m[1], 'apriChiamata: lo stesso gettone due volte');
-    eq(F.chGettoneValido(m2[1]), true, 'gettone giusto');
-    eq(F.chGettoneValido(m2[1]), false, 'gettone usato due volte');
+    const m2 = /^x\/chiamate\.html\?entrante=c1&cornice=1&gettone=([0-9a-f]{32})$/.exec(xc.firstChild.src);
+    vero(m2 && m2[1] !== m[1], 'apriChiamata: lo stesso gettone due volte ' + xc.firstChild.src);
+    eq(F.gettoneValido(m2[1]), true, 'gettone giusto');
+    eq(F.gettoneValido(m2[1]), false, 'gettone usato due volte');
     F.chiudiChiamata();
-    eq(F.chGettoneValido(m2[1]), false, 'gettone a chiamata chiusa');
-    vero(/\n\s*gettoneChiamata\(g\) \{ return chGettoneValido\(g\); \}/.test(app), 'index.html: AM.gettoneChiamata manca');
+    eq(F.gettoneValido(m2[1]), false, 'gettone a chiamata chiusa');
+    F.apriChiamata('?chiama=abc12345');
+    const m3 = /gettone=([0-9a-f]{32})$/.exec(xc.firstChild.src);
+    eq([F.gettoneValido(undefined), F.gettoneValido(m3 && m3[1])], [false, false], 'gettone mancante (e dopo, quello giusto)');
+    F.chiudiChiamata();
+    vero(/\n\s*gettoneChiamata\(g\) \{ return gettoneValido\(g\); \},?\n/.test(mod), 'moduli.js: AM.gettoneChiamata manca');
     fatte.push('gettone delle chiamate');
   });
 
@@ -343,17 +382,28 @@ function prove(app, modulo, fatte, errori) {
     fatte.push('video');
   });
 
-  /* ---------- l'indirizzo dell'app (?x=modulo&…) non porta le richieste che partono da sole ---------- */
+  /* ---------- l'indirizzo dell'app (?x=modulo&…) non porta le richieste che partono da sole (app/moduli.js) ---------- */
   gruppo(() => {
-    const F = carica(app, ['moduloDaIndirizzo'], [], {URLSearchParams:Parametri}, {righe:['const SOLO_DALL_APP =']});
-    eq(F.moduloDaIndirizzo('?x=video&url=https%3A%2F%2Fx.esempio%2Fv&subito=1&tipo=audio'),
+    const mod = app('moduli.js');
+    const F = carica(mod, ['daIndirizzo'], ['const SOLO_DALL_APP ='], {URLSearchParams:Parametri});
+    eq(F.daIndirizzo('?x=video&url=https%3A%2F%2Fx.esempio%2Fv&subito=1&tipo=audio'),
       {k:'video', q:'?url=https%3A%2F%2Fx.esempio%2Fv&tipo=audio'}, 'indirizzo: subito tolto');
-    eq(F.moduloDaIndirizzo('?x=chiamate&chiama=abc12345&video=1&cornice=1'), {k:'chiamate', q:'?chiama=abc12345&video=1'}, 'indirizzo: cornice tolta');
-    eq(F.moduloDaIndirizzo('?x=chiamate&chiama=abc12345&cornice=1&gettone=0123456789abcdef0123456789abcdef'), {k:'chiamate', q:'?chiama=abc12345'}, 'indirizzo: gettone tolto');
-    eq(F.moduloDaIndirizzo('?x=chat&c=d0123'), {k:'chat', q:'?c=d0123'}, 'indirizzo: la chat dalle notifiche');
-    eq(F.moduloDaIndirizzo('?x=gestione'), {k:'gestione', q:''}, 'indirizzo: senza altro');
-    eq(F.moduloDaIndirizzo(''), null, 'indirizzo: nessun modulo');
-    vero(/moduloDaIndirizzo\(location\.search\)/.test(app), 'index.html: l\'apertura dall\'indirizzo non usa moduloDaIndirizzo');
+    eq(F.daIndirizzo('?x=chiamate&chiama=abc12345&video=1&cornice=1'), {k:'chiamate', q:'?chiama=abc12345&video=1'}, 'indirizzo: cornice tolta');
+    eq(F.daIndirizzo('?x=chiamate&chiama=abc12345&cornice=1&gettone=0123456789abcdef0123456789abcdef'), {k:'chiamate', q:'?chiama=abc12345'}, 'indirizzo: gettone tolto');
+    eq(F.daIndirizzo('?x=chat&c=d0123'), {k:'chat', q:'?c=d0123'}, 'indirizzo: la chat dalle notifiche');
+    eq(F.daIndirizzo('?x=gestione'), {k:'gestione', q:''}, 'indirizzo: senza altro');
+    eq(F.daIndirizzo(''), null, 'indirizzo: nessun modulo');
+    eq(F.daIndirizzo('?url=https%3A%2F%2Fx.esempio%2Fv&subito=1'), null, 'indirizzo: senza modulo');
+    vero(/A\.moduli\.daIndirizzo\(G\.location\.search\)/.test(app('avvio.js')), 'avvio.js: l\'apertura dall\'indirizzo non usa daIndirizzo');
+    // e apre solo un modulo che questo dispositivo vede: niente pagine a caso («?x=../…»), niente Gestione per chi è invitato
+    const liste = mod.slice(mod.indexOf('\nconst XIDEE ='), mod.indexOf('\n/* ---------- chi è questo dispositivo'));
+    vero(liste.length > 500 && liste.indexOf('const XGESTIONE =') > 0, 'moduli.js: non trovo gli elenchi dei moduli');
+    const vede = ruolo => esegui(liste + '\n' + estrai(mod, 'visibili') + '\n' + estrai(mod, 'trova') + '\nreturn trova;', {IO:{ruolo}});
+    vero(vede('proprietario')('gestione') && vede('proprietario')('video') && vede('invitato')('chat'), 'moduli: i moduli di ognuno non si aprono più');
+    eq([vede('invitato')('gestione'), vede('invitato')('auto'), vede('invitato')('remoto'), vede('')('gestione'), vede('casa')('auto')],
+      [null, null, null, null, null], 'moduli: un indirizzo apre un modulo che questo dispositivo non vede');
+    eq([vede('proprietario')('../index'), vede('proprietario')('x/../../sw'), vede('proprietario')('')], [null, null, null], 'moduli: un indirizzo apre una pagina che non è un modulo');
+    vero(/\nfunction apri\(k, q\) \{\n\s*if \(!trova\(k\)\) return false;/.test(mod), 'moduli.js: apri non controlla più il modulo chiesto');
     fatte.push('indirizzo dell\'app');
   });
 
@@ -485,49 +535,39 @@ function prove(app, modulo, fatte, errori) {
     fatte.push('inviti');
   });
 
-  /* ---------- app: numeri e link che arrivano dal Mac (index.html) ---------- */
+  /* ---------- app: nomi, numeri e link che arrivano dal Mac (app/libreria.js, app/moduli.js, app/ui.js) ---------- */
   gruppo(() => {
-    const X = '<img src=x onerror=alert(1)>', Y = '<svg onload=alert(2)>';
-    // l'indirizzo https fisso dell'app (SRVURL): link solo http o https
-    let F = carica(app, ['secureBanner'], [], {window:{PWA:true, isSecureContext:false}, SRVURL:'javascript://mac.esempio/%0aalert(1)', URL:URLfinto});
-    pulito(F.secureBanner(), 'secureBanner: link javascript:');
-    F = carica(app, ['secureBanner'], [], {window:{PWA:true, isSecureContext:false}, SRVURL:'https://mac.esempio/musica/', URL:URLfinto});
-    vero(F.secureBanner().indexOf('<a class="ba" href="https://mac.esempio/musica/">') >= 0, 'secureBanner: il link https non c\'è più');
-    vero(/SRVURL = typeof j\.indirizzo === 'string' && \/\^https\?:/.test(app), 'index.html: SRVURL non controllato quando arriva dal Mac');
-    // playlist di Atlante: numero dei brani e stato del Mac
-    const tile = esegui(righe(app, 'const atlTile =', 2) + '\nreturn atlTile;', {mosaic:() => ''});
-    pulito(tile({id:'p1', nome:'P', n:X, copertine:[]}), 'atlTile: numero dei brani');
-    vero(tile({id:'p1', nome:'P', n:12, copertine:[]}).indexOf('12 brani') >= 0, 'atlTile: il numero dei brani non si vede');
-    F = carica(app, ['atlStato'], [], {ATL:{stato:{attivo:true, totale:Y, fatti:X}}});
-    pulito(F.atlStato(), 'atlStato: numeri del Mac');
-    F = carica(app, ['atlStato'], [], {ATL:{stato:{attivo:true, totale:300, fatti:12}}});
-    vero(/12 di 300/.test(F.atlStato()), 'atlStato: i numeri non si vedono ' + F.atlStato());
-    let foglio = '';
-    carica(app, ['iaSheet'], [], {ATL:{ia:{rimaste:X}}, openSheet:h => { foglio = h; }, cancel:'', setTimeout() {}, $:() => null}).iaSheet();
-    pulito(foglio, 'iaSheet: richieste rimaste');
-    // ascolti: soglia e ascolti salvati
-    F = carica(app, ['ascAltro'], ['const ascSoglia ='], {ASC:{soglia:Y, io:{condivido:false, ascolti:X, nome:'Io'}}, ic:() => '', HEARD:30});
-    const asc = F.ascAltro();
-    pulito(asc, 'ascAltro: ascolti o soglia del Mac');
-    vero(asc.indexOf('almeno 3 persone') >= 0, 'ascSoglia: senza un numero non torna 3 ' + asc.slice(-200));
-    F = carica(app, ['ascAltro'], ['const ascSoglia ='], {ASC:{soglia:5, io:{condivido:false, ascolti:1, nome:'Io'}}, ic:() => '', HEARD:30});
-    vero(/1 ascolto salvato[\s\S]*almeno 5 persone/.test(F.ascAltro()), 'ascAltro: i numeri non si vedono');
-    // playlist del Mac: brani fuori dalla libreria
-    const pl = fuori => carica(app, ['mplPagina'], [], {mplDi:() => ({id:'m1', nome:'M', fonte:'disco', fuori}), mplTracce:() => [{id:'r1', duration:60}], regList:() => 0,
-      topBar:() => '', ic:() => '', mosaic:() => '', mplFonte:() => '', mplN:n => n + ' brani', pbtns:() => '', trackRows:() => ''}).mplPagina({k:'m1'});
-    pulito(pl(X), 'mplPagina: brani fuori dalla libreria');
-    vero(pl(3).indexOf('3 brani della playlist non sono') >= 0, 'mplPagina: il numero dei brani fuori non si vede');
-    // classifiche: numero dei brani
-    const cl = c => {
-      const env = {pages:{}, CLS:[c], topBar:() => '', mosaic:() => '', clTracce:() => [], clTraccia:() => null, clData:() => '1 maggio', ic:() => '', regList:() => 0,
-        pbtns:() => '', clRighe:() => '', clSegno:() => ''};
-      if (c_e(app, 'const clQuanti =')) env.clQuanti = esegui(riga(app, 'const clQuanti =') + '\nreturn clQuanti;', {});
-      esegui(blocco(app, 'pages.classifiche = function') + '\n' + blocco(app, 'pages.classifica = function'), env);
-      return env.pages.classifiche() + env.pages.classifica({k:c.id});
+    const X = '<img src=x onerror=alert(1)>', Y = '<svg onload=alert(2)>', ui = app('ui.js'), mod = app('moduli.js');
+    // l'indirizzo https fisso del Mac: solo http o https
+    vero(/\n\s*A\.mac\.indirizzo = typeof j\.indirizzo === 'string' && \/\^https\?:/.test(app('libreria.js')), 'libreria.js: l\'indirizzo del Mac non è controllato quando arriva');
+    // «Controllo remoto»: solo Atlante Accessi, in https sulla porta 8443 dello stesso nome del Mac mini (…ts.net)
+    const R = carica(mod, ['remotoUrl'], ['const ACCESSI_PORTA ='], {});
+    eq(R.remotoUrl({protocol:'https:', hostname:'mac-mini.tail1234.ts.net'}), 'https://mac-mini.tail1234.ts.net:8443/', 'controllo remoto: indirizzo di Atlante Accessi');
+    eq([R.remotoUrl({protocol:'http:', hostname:'mac-mini.tail1234.ts.net'}), R.remotoUrl({protocol:'https:', hostname:'127.0.0.1'}),
+      R.remotoUrl({protocol:'https:', hostname:'ts.net.esempio.com'}), R.remotoUrl({protocol:'https:', hostname:'atlante.esempio.workers.dev'})],
+      ['', '', '', ''], 'controllo remoto: un indirizzo che non è Atlante Accessi');
+    vero(/\n\s*G\.open\(u, '_blank', 'noopener'\);/.test(mod), 'moduli.js: il controllo remoto non si apre a parte (noopener)');
+    // playlist del Mac e di Atlante: nomi, id e numeri dei brani (anche il tasto «indietro» con il nome della pagina di prima)
+    const DM = {playlist:[{id:X, nome:Y, brani:[1, 2]}],
+      gruppi:[{nome:X, playlist:[{id:Y, nome:X, n:Y, copertine:['a"b']}, {id:'p2', nome:'P', n:12, copertine:[]}]}]};
+    const pag = (nome, r, extra) => {
+      const env = Object.assign({A:{liste:{DELMAC:DM}, lib:{brano:id => ({id})}}, esc:escApp, ic:() => '', NAV:{pile:{libreria:[{titolo:X}, {}]}, tab:'libreria'},
+        NOMI:{libreria:'Libreria'}, mosaico:() => '', lista:() => 'L1', dopo:[], bottoni:() => '', listaBrani() {}, $:() => null, PAG:{}}, extra || {});
+      esegui(riga(ui, 'const num =') + '\n' + riga(ui, 'const nBrani =') + '\n' + estrai(ui, 'barra') + '\n' + blocco(ui, 'PAG.' + nome + ' = r =>'), env);
+      return env.PAG[nome](r || {});
     };
-    const finti = {length:X, filter:() => [], map:() => [], slice:() => []};
-    pulito(cl({id:'c1', nome:'C', brani:finti, libera:false}), 'classifiche: numero dei brani');
-    vero(/20 brani · aggiornata il 1 maggio[\s\S]*0 di 20 nella libreria/.test(cl({id:'c1', nome:'C', brani:new Array(20).fill({}), libera:false})), 'classifiche: il numero dei brani non si vede');
+    const h1 = pag('macpl');
+    pulito(h1, 'Playlist del Mac: nome o id non protetti');
+    vero(h1.indexOf('&lt;svg onload=alert(2)&gt; <small>2 brani') >= 0, 'Playlist del Mac: la playlist non si vede ' + h1.slice(0, 300));
+    const h2 = pag('macpl1', {k:X});
+    pulito(h2, 'Playlist del Mac: la pagina della playlist non è protetta');
+    vero(h2.indexOf('Dal Mac · 2 brani') >= 0, 'Playlist del Mac: i brani della playlist non si contano ' + h2.slice(0, 300));
+    const h3 = pag('atlante');
+    pulito(h3, 'Playlist di Atlante: nomi, id o numero dei brani non protetti');
+    vero(h3.indexOf('>0 brani<') >= 0 && h3.indexOf('>12 brani<') >= 0, 'Playlist di Atlante: il numero dei brani non si vede ' + h3.slice(0, 400));
+    const h4 = pag('atl1', {k:'t1', n:Y}, {ATL:new Map([['t1', {nome:X, descrizione:Y, ids:['r1'], errore:'<script>x</script>'}]])});
+    pulito(h4, 'Playlist di Atlante: la pagina della playlist (nome, descrizione, errore del Mac) non è protetta');
+    vero(h4.indexOf('&lt;script&gt;x&lt;/script&gt;') >= 0, 'Playlist di Atlante: l\'errore del Mac non si vede ' + h4.slice(0, 400));
     fatte.push('numeri dell\'app');
   });
 

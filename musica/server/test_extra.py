@@ -1986,6 +1986,21 @@ class TestAccesso(AiutiAccesso, unittest.TestCase):
         self.assertEqual((io["ruolo"], io["persona"], sorted(io["nuove"])),
                          ("proprietario", None, ["da_controllare", "film", "idee", "richieste"]))
 
+    def test_9d_app_nuova_invitato(self):
+        """La nuova app (musica/PROGETTO.md) è fatta di script in app/: un invitato li deve avere tutti (se no l'app non
+        parte), con il numero di versione nell'indirizzo; nient'altro in quella cartella."""
+        pid, v, t = self.invitato("Bruna", ip="203.0.113.105")
+        os.makedirs(os.path.join(self.c["app"], "app", "sotto"), exist_ok=True)
+        for f in ("app/motore.js", "app/avvio.js", "app/dati.json", "app/sotto/x.js"):
+            with open(os.path.join(self.c["app"], f), "w", encoding="utf-8") as fh:
+                fh.write("ciao")
+        for p in ("/app/motore.js", "/app/avvio.js?v=0123456789"):
+            st, h, b = self.da_fuori("GET", p, biscotto=v, extra=self.ORIGINE)
+            self.assertEqual((st, b), (200, b"ciao"), p)
+        for p in ("/app/dati.json", "/app/sotto/x.js", "/app/", "/app/Motore.js", "/musica/app/motore.js"):
+            st, h, b = self.da_fuori("GET", p, biscotto=v, extra=self.ORIGINE)
+            self.assertEqual(st, 403, p)
+
     def test_9e_dispositivi_per_persona(self):
         pid, v, t = self.invitato("Franca", ip="203.0.113.110")
 
@@ -2584,7 +2599,7 @@ class TestIdee(unittest.TestCase):
                       "tutte e decide cosa costruire.",
                       "Manda un'idea", "Grazie! La tua idea è arrivata."):
             self.assertIn(frase, pagina)
-        with open(os.path.join(QUI, "..", "index.html"), encoding="utf-8") as f:
+        with open(os.path.join(QUI, "..", "app", "moduli.js"), encoding="utf-8") as f:
             app = f.read()
         self.assertRegex(app, r"(?s)const XINVITATI = \[[^;]*XIDEE")   # anche gli invitati vedono il riquadro
         self.assertRegex(app, r"\{g:'Per te', m:\[\s*XIDEE,")
@@ -6626,39 +6641,6 @@ class TestInterfaccia(unittest.TestCase):
             self.assertEqual(st, 200, (metodo, p, b[:200]))
 
 
-# ----- mix tra i brani dell'app: prove della logica di index.html con JavaScriptCore del Mac -----
-class TestMixApp(unittest.TestCase):
-    """Le funzioni del mix (anche il «mix al salto») e una simulazione dei due lettori girano in JavaScriptCore,
-    che c'è su ogni Mac (osascript -l JavaScript): test_mix.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_mix(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_mix.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestRitmoApp(unittest.TestCase):
-    """«Per ritmo» e «Mood» nell'app: ogni BPM in un gruppo pronto solo, i brani di ogni mood anche senza rete e una
-    scelta nuova a ogni tocco. Gira in JavaScriptCore (osascript -l JavaScript): test_ritmo.js. Senza osascript si salta."""
-
-    def test_ritmo_e_mood(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_ritmo.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
 # ----- grande libreria (50 000 brani e più): catalogo compresso e con ETag, niente riletture inutili -----
 
 def scrivi_mp3(percorso, titolo, artista, album=""):
@@ -7132,20 +7114,6 @@ class TestPlaylistMac(unittest.TestCase):
     def test_5_solo_samuele(self):
         self.assertIsNone(self.m.PERMESSE_INVITATI.match("/api/extra/playlist"))   # gli invitati non le vedono
 
-    def test_6_app(self):
-        """L'app: elenco dal Mac tenuto sul telefono, righe «Dal disco»/«Dalla radio», pagina di sola lettura e «Copia
-        nelle mie playlist» (test_playlist_mac.js, in JavaScriptCore)."""
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_playlist_mac.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
 class TestDueDischiServer(unittest.TestCase):
     """Il server come lo avvia il LaunchAgent: con le variabili d'ambiente (o con gli argomenti) per il backup e le
     playlist, e senza (come oggi)."""
@@ -7328,7 +7296,6 @@ class FintoPush(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *x):
         pass
-
 
 
 class Tel:
@@ -8810,7 +8777,6 @@ class TestPosizioneJS(unittest.TestCase):
             shutil.rmtree(base, ignore_errors=True)
 
 
-
 # ----- testi sincronizzati (karaoke): dal file del brano o da LRCLIB -----
 
 def _id3_frame(fid, dati, v=3):
@@ -9331,24 +9297,6 @@ class TestTestiNeiFile(unittest.TestCase):
         self.assertFalse(self.m.PERMESSE_INVITATI.match(self.URL))   # solo Samuele
 
 
-class TestTestiApp(unittest.TestCase):
-    """Il testo nel lettore dell'app (riga e parola del momento, tocco su una riga: col mix e col telecomando) gira in
-    JavaScriptCore, come test_mix.js: test_testi.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_testi_app(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_testi.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        gest = os.path.abspath(os.path.join(QUI, "..", "x", "gestione.html"))   # anche Gestione → Testi e karaoke
-        r = subprocess.run([osa, "-l", "JavaScript", js, app, gest], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
 class TestStessoMac(unittest.TestCase):
     """L'app aperta sul Mac mini stesso (la musica è già sul suo disco): api/extra/io lo dice, così l'app non si copia
     tutta la libreria sul disco interno (il 27/10 lo ha riempito in pochi minuti). Gli indirizzi del Mac li legge il
@@ -9385,19 +9333,6 @@ class TestStessoMac(unittest.TestCase):
                        # i primi indirizzi si possono inventare: conta l'ultimo, quello scritto da tailscaled
                        {"X-Forwarded-For": "100.64.0.10, 100.64.0.20", "Tailscale-User-Login": "samuele@example.com"}):
             self.assertNotIn("stesso_mac", self.io(intest), intest)   # per gli altri la risposta resta com'era
-
-    def test_3_app(self):
-        """L'app: sul Mac stesso «Scarica tutta la musica» non parte da solo (test_tutto.js, in JavaScriptCore)."""
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_tutto.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
 
 # ----- karaoke: parole dalla voce (Whisper finto), lavoro su tutta la libreria (solo da Gestione), traduzioni -----
 
@@ -13087,7 +13022,7 @@ class TestSicurezzaApp(unittest.TestCase):
         if not osa:
             self.skipTest("osascript non c'è: non è un Mac")
         js = os.path.join(QUI, "test_sicurezza.js")
-        app, x = os.path.abspath(os.path.join(QUI, "..", "index.html")), os.path.abspath(os.path.join(QUI, "..", "x"))
+        app, x = os.path.abspath(os.path.join(QUI, "..")), os.path.abspath(os.path.join(QUI, "..", "x"))
         r = subprocess.run([osa, "-l", "JavaScript", js, app, x], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            timeout=120)
         out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
@@ -13104,7 +13039,8 @@ class TestAtteseApp(unittest.TestCase):
     def test_riprova(self):
         app = os.path.abspath(os.path.join(QUI, ".."))
         visti = 0
-        for nome in ["index.html"] + ["x/" + x for x in sorted(os.listdir(os.path.join(app, "x")))]:
+        for nome in (["index.html"] + ["app/" + x for x in sorted(os.listdir(os.path.join(app, "app")))]
+                     + ["x/" + x for x in sorted(os.listdir(os.path.join(app, "x")))]):
             if not nome.endswith((".html", ".js")):
                 continue
             with open(os.path.join(app, nome), encoding="utf-8") as f:
@@ -13118,8 +13054,8 @@ class TestAtteseApp(unittest.TestCase):
 
 class TestNotificheSW(unittest.TestCase):
     """Le notifiche nel service worker (musica/sw.js): messaggi e chiamate («Chiamata da…», «Videochiamata da…»,
-    «Chiamata persa da…», tolta quando è «chiusa»), mai un «Nuovo messaggio» vuoto, e il tocco. Gira in JavaScriptCore
-    come test_tutto.js: test_notifiche.js. Senza osascript (non è un Mac) si salta."""
+    «Chiamata persa da…», tolta quando è «chiusa»), mai un «Nuovo messaggio» vuoto, e il tocco. Gira in JavaScriptCore:
+    test_notifiche.js. Senza osascript (non è un Mac) si salta."""
 
     def test_notifiche(self):
         osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
@@ -13127,108 +13063,6 @@ class TestNotificheSW(unittest.TestCase):
             self.skipTest("osascript non c'è: non è un Mac")
         js, sw = os.path.join(QUI, "test_notifiche.js"), os.path.abspath(os.path.join(QUI, "..", "sw.js"))
         r = subprocess.run([osa, "-l", "JavaScript", js, sw], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestTitoliScorrono(unittest.TestCase):
-    """I titoli che non stanno nel loro spazio scorrono piano (sempre alla stessa velocità, tutti insieme, solo quelli
-    sullo schermo; quelli che ci stanno restano fermi; con «Riduci movimento» restano con i «…»). Gira in JavaScriptCore
-    come test_sicurezza.js: test_titoli.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_titoli(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_titoli.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestLibreriaAppApp(unittest.TestCase):
-    """«Dalle app del dispositivo» nell'app (13/11): i CSV di Spotify (Exportify) e TuneMyMusic, gli elenchi incollati,
-    i brani trovati in Atlante nella playlist e gli altri da cercare (con la lente di Cerca e scarica). Gira in
-    JavaScriptCore come test_titoli.js: test_libapp.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_libreria_app(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_libapp.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestBlocco1(unittest.TestCase):
-    """Le funzioni di Apple Music che mancavano (blocco 1): coda modificabile, ricerche recenti, Fissati, cartelle di
-    playlist, equalizzatore, compositori e opere, pronuncia dei testi, condividi un verso. Gira in JavaScriptCore come
-    test_titoli.js: test_blocco1.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_blocco1(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_blocco1.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestControlloRemoto(unittest.TestCase):
-    """Il riquadro «Controllo remoto» (scheda Altro, solo per Samuele) apre Atlante Accessi dalla porta pubblica 8443
-    dello stesso nome del Mac mini, in una finestra a parte, con Tailscale acceso o spento; dal Mac stesso lo spiega.
-    Gira in JavaScriptCore come test_titoli.js: test_remoto.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_remoto(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_remoto.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestPreferitoApp(unittest.TestCase):
-    """★ dalla schermata di blocco, nell'app: il comando «preferito» del Mac accende o spegne la stella del brano giusto
-    e sincronizza; il menu del brano che suona ha la sua scheda (comando rapido, passi, indirizzo da copiare).
-    Gira in JavaScriptCore come test_remoto.js: test_preferito.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_preferito(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_preferito.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestBarraIPad(unittest.TestCase):
-    """Sull'iPad (da 800 px) le schede in basso diventano una barra a sinistra con le schede, la Libreria e tutti i
-    moduli di Altro di chi usa l'app; una voce accesa sola; l'icona di Altro disegnata.
-    Gira in JavaScriptCore come test_remoto.js: test_ipad.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_barra(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_ipad.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
         if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
             self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
@@ -13251,6 +13085,81 @@ class TestCondividiApp(unittest.TestCase):
             self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
         self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
+
+def _prova_jxa(caso, js, args, timeout=600):
+    """Una prova JavaScript (test_*.js) in JavaScriptCore con osascript: «OK …» o «PROVA FALLITA: …». Senza osascript (non
+    è un Mac) o con JavaScriptCore che non parte si salta: una prova sbagliata invece fallisce."""
+    osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+    if not osa:
+        caso.skipTest("osascript non c'è: non è un Mac")
+    r = subprocess.run([osa, "-l", "JavaScript", os.path.join(QUI, js)] + list(args), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, timeout=timeout)
+    out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+    if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+        caso.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+    caso.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+class TestMotoreApp(unittest.TestCase):
+    """Il motore della nuova app (musica/app/motore.js) con un iPhone simulato: la musica non si ferma cambiando app, a
+    schermo bloccato, con il Mac che sparisce o una rete lenta; i comandi della schermata bloccata. test_motore.js."""
+
+    def test_motore(self):
+        _prova_jxa(self, "test_motore.js", [os.path.abspath(os.path.join(QUI, "..", "app"))])
+
+
+class TestAppIntera(unittest.TestCase):
+    """La nuova app intera (index.html e app/*.js) con un iPhone simulato e un Mac finto: si apre subito e suona, in
+    un'altra app e a schermo bloccato, comandata da un altro dispositivo, testo sincronizzato, Mac spento, archivio del
+    telefono bloccato, niente codice da fuori nella pagina, nessun modulo riaperto da solo all'avvio. test_app.js."""
+
+    def test_app(self):
+        _prova_jxa(self, "test_app.js", [os.path.abspath(os.path.join(QUI, ".."))], timeout=900)
+
+
+def _versione_app():
+    spec = importlib.util.spec_from_file_location("versione_app_prova", os.path.join(QUI, "versione_app.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class TestVersioneApp(unittest.TestCase):
+    """Gli script della nuova app hanno nell'indirizzo la versione giusta (versione_app.py): il telefono e la copia
+    offline prendono gli script nuovi insieme alla pagina nuova, mai un misto di vecchi e nuovi. Dopo aver cambiato uno
+    script di musica/app: python3 versione_app.py --scrivi"""
+
+    def test_versione_negli_indirizzi(self):
+        va = _versione_app()
+        pagina = va.nella_pagina()
+        self.assertEqual(sorted(n for n, v in pagina), va.script_app(), "in index.html manca uno script dell'app, o ce n'è uno in più")
+        self.assertEqual(len(pagina), len(set(n for n, v in pagina)), "uno script dell'app due volte in index.html")
+        self.assertEqual({v for n, v in pagina}, {va.versione()}, "versione vecchia negli indirizzi: python3 versione_app.py --scrivi")
+        with open(va.INDEX, encoding="utf-8") as f:
+            self.assertEqual(len(re.findall(r'<script src="app/', f.read())), len(pagina), "uno script dell'app senza ?v=")
+
+    def test_scrivi(self):
+        va = _versione_app()
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app")
+            os.makedirs(app)
+            for nome, testo in (("a.js", "1"), ("b.js", "2"), ("Leggimi.js", "x"), ("note.txt", "y")):
+                with open(os.path.join(app, nome), "w", encoding="utf-8") as f:
+                    f.write(testo)
+            idx = os.path.join(d, "index.html")
+            with open(idx, "w", encoding="utf-8") as f:
+                f.write('<script src="app/a.js?v=@V"></script>\n<script src="app/b.js?v=0123456789"></script>\n'
+                        '<script src="x/posizione.js" async></script>\n')
+            self.assertEqual(va.script_app(app), ["a.js", "b.js"])   # solo i nomi che il Mac dà anche agli invitati
+            v = va.scrivi(idx, app)
+            self.assertRegex(v, r"^[0-9a-f]{10}$")
+            self.assertEqual(va.nella_pagina(idx), [("a.js", v), ("b.js", v)])
+            with open(idx, encoding="utf-8") as f:
+                self.assertIn('<script src="x/posizione.js" async>', f.read())
+            self.assertEqual(va.scrivi(idx, app), v)   # di nuovo: niente cambia
+            with open(os.path.join(app, "b.js"), "w", encoding="utf-8") as f:
+                f.write("3")
+            self.assertNotEqual(va.versione(app), v)   # uno script cambiato: versione nuova
 
 
 # ----- Whisper che si ferma su un brano (SIGABRT): si riprova senza DTW, poi conta contro il brano, non contro il Mac -----
@@ -13330,7 +13239,6 @@ class TestKaraokeWhisperSiFerma(unittest.TestCase):
         self.assertIn("segnale 6", log)
         # il brano che non riesce non è «fatto» (Whisper lo riproverà più tardi, come gli altri errori del brano)
         self.assertNotEqual(self.s.json("GET", "/api/extra/testi/" + self.ids["Si ferma sempre"]).get("allineamento"), "fatto")
-
 
 
 # ----- LRCLIB sovraccarico: la ricerca esatta risponde «occupato» (503 ServerOverloaded) per i brani che non ha già
@@ -13422,7 +13330,6 @@ class TestLrclibOccupato(unittest.TestCase):
         st, r = self.chiedi("Tutto occupato")
         self.assertEqual(st, 503, r)   # «riprova più tardi», non «nessun testo» (che varrebbe una settimana)
         self.assertIn("LRCLIB", r.get("errore", ""))
-
 
 
 class FintoAltreFonti(http.server.BaseHTTPRequestHandler):
@@ -13627,38 +13534,6 @@ class TestLrclibSoloQuesto(unittest.TestCase):
             with self.assertRaises(self.m.ErroreExtra) as e:
                 self.m._lrclib_cerca("IV. Recitativo. Ach, schmelze doch", "Bach Collegium", "", 120)
             self.assertNotIsInstance(e.exception, self.m.LrclibSoloQuesto)   # LRCLIB giù davvero: pausa per tutti
-
-
-class TestGuardiaApp(unittest.TestCase):
-    """Il guardiano della riproduzione nell'app (la musica che si ferma da sola a metà): test_guardia.js in
-    JavaScriptCore. Senza osascript (non è un Mac) si salta."""
-
-    def test_app(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_guardia.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestAscoltoApp(unittest.TestCase):
-    """Le funzioni «come in Apple Music» dell'app (riproduzione automatica e stazioni, generi, Replay, volume uniforme):
-    test_ascolto.js in JavaScriptCore. Senza osascript (non è un Mac) si salta."""
-
-    def test_app(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_ascolto.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
 
 # ---------- trasloco nel cloud (api/extra/trasloco, Trasloco, --cloud) ----------
@@ -14813,41 +14688,6 @@ class TestCloudMusica(unittest.TestCase):
         # passata l'ora, si riparte
         w["pausa_fino"] = 0
         self.assertIn("brani", c.inventario())
-
-
-class TestCloudApp(unittest.TestCase):
-    """Atlante Musica nel cloud nell'app: con il Mac spento i brani del cloud suonano da lì (indirizzo con il gettone,
-    lettore con crossOrigin, la guardia non aspetta il Mac), con il Mac tutto come prima; gettone ed elenco ricordati.
-    Gira in JavaScriptCore: test_cloud.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_app(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_cloud.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
-
-
-class TestSfondoApp(unittest.TestCase):
-    """La musica non si ferma con l'app in secondo piano sull'iPhone (07/12/2026: «la musica si stoppa quando cambio app»).
-    Un iPhone finto con le regole di iOS (app sospesa dopo 10 s senza suono, un lettore nuovo non parte con l'app nascosta,
-    la fine di un brano chiude l'audio) e le funzioni vere dell'app: cloud giù, Mac che sparisce, lettore diretto,
-    passaggio rifiutato. Gira in JavaScriptCore: test_sfondo.js. Senza osascript (non è un Mac) si salta."""
-
-    def test_app(self):
-        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
-        if not osa:
-            self.skipTest("osascript non c'è: non è un Mac")
-        js, app = os.path.join(QUI, "test_sfondo.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
-        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
-        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
-        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
-            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
-        self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
 
 # ---------- La mia Volkswagen (x/auto.html, auto_vw.py, auto_ponte.py): le prove stanno in test_auto.py e girano qui

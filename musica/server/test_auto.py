@@ -1082,9 +1082,10 @@ class TestAutoPagina(unittest.TestCase):
         self.assertTrue(all(u.startswith("https://cdn.jsdelivr.net/npm/leaflet@1.9.4/") for u in esterni), esterni)
 
     def test_voce_solo_samuele(self):
-        app = self.leggi("index.html")
+        # nell'app nuova (09/12/2026) l'elenco dei moduli e il filtro per ruolo stanno in app/moduli.js
+        app = self.leggi("app", "moduli.js")
         self.assertRegex(app, r"\{k:'auto', t:'La mia Volkswagen'[^}]*solo:'proprietario'\}")
-        self.assertIn("m.solo === IO.ruolo", app)
+        self.assertRegex(app, r"\.filter\(x => !x\.solo \|\| x\.solo === IO\.ruolo\)")
         self.assertIn("## La mia Volkswagen", self.leggi("x", "CONTRATTO.md"))
 
 
