@@ -14,7 +14,7 @@ piano: il diario dell'iPhone del 9/12 mostra che ogni silenzio arrivava dopo un'
 3. **Il ponte.** Un secondo `<audio>` con 10 s di quasi silenzio in giro continuo suona solo con l'app nascosta e la
    musica voluta: tiene aperta la sessione audio nei secondi in cui la musica cambia brano, aspetta la rete o riparte
    dopo un errore (iOS sospende un'app nascosta circa 10 s dopo l'ultimo suono). Se il ponte desse fastidio alla musica
-   (la mette in pausa), si spegne da solo per sempre su quel telefono.
+   (la mette in pausa), si spegne da solo per una settimana su quel telefono (`am-ponte-no`), poi si riprova.
 4. **Un solo guardiano.** Una volta al secondo il motore confronta quello che vuoi (musica sì/no) con quello che
    succede: musica voluta ma ferma → riprova con attese crescenti; ferma da troppo (4 s nascosta, 8 s visibile) →
    riprende lo stesso brano dallo stesso punto da un'altra fonte; se nessuna fonte va → il brano dopo che si può
@@ -30,7 +30,22 @@ piano: il diario dell'iPhone del 9/12 mostra che ogni silenzio arrivava dopo un'
 - `navigator.mediaSession`: titolo, artista, album e copertina (512 px); tasti ⏮ ⏯ ⏭ e la barra del tempo. I gestori si
   registrano di nuovo a ogni `play` (iOS a volte li dimentica). Per podcast e audiolibri (dai moduli) ±15 s al posto di
   ⏮ ⏭ (iOS non li mostra insieme). La posizione si manda solo quando cambia davvero.
-- La musica non dipende dal disegno dell'interfaccia: a schermo spento non gira niente di grafico (testo, liste).
+- La musica non dipende dal disegno dell'interfaccia: a schermo spento non gira niente di grafico (testo, liste, schede);
+  quello che cambia mentre l'app è nascosta si ridisegna una volta sola, quando torna a schermo.
+
+## L'avvio
+
+- Ogni pezzo dell'avvio (libreria, playlist, interfaccia, dispositivo, moduli) va avanti da solo: un errore finisce nel
+  diario e il resto parte lo stesso. Con l'interfaccia rotta la musica suona comunque, dalla schermata bloccata e da
+  un altro dispositivo.
+- Se iOS non apre l'archivio del telefono (IndexedDB bloccato) l'app lo dice e suona dal Mac; se manca anche il Mac lo
+  dice, invece di restare su «Carico la libreria».
+- **All'avvio si vede la musica (Libreria o Cerca).** Un modulo di «Altro» si apre solo con un tocco o con un
+  indirizzo che lo chiede (`?x=…`): la vecchia app riapriva da sola l'ultimo usato (`am-x`), e dopo «Studio e idee»
+  ogni apertura finiva su Atlante UCI (9/12). L'indirizzo apre solo i moduli che quel dispositivo vede.
+- Gli script si caricano come `app/x.js?v=V`: V cambia con il loro contenuto (`server/versione_app.py --scrivi`), così
+  il telefono non mescola mai script vecchi e nuovi. La copia offline (`sw.js`, `atlante-musica-v9`) prende una
+  pagina nuova solo dopo tutti i suoi script.
 
 ## Testo sincronizzato (app/testo.js)
 
@@ -50,7 +65,8 @@ vivo (Whisper), le righe nuove arrivano da sole.
 ## Cosa resta uguale
 
 - I dati sul telefono: brani scaricati (22 000 e più), copertine, playlist, preferiti, impostazioni (`am-…`).
-- Le API del Mac e del cloud (`api/musica/…`, `api/extra/…`, il Worker): niente da cambiare sul server.
+- Le API del Mac e del cloud (`api/musica/…`, `api/extra/…`, il Worker). Sul Mac una sola aggiunta: gli invitati
+  possono caricare anche gli script `app/*.js` (come la pagina).
 - I moduli di «Altro» (`x/*.html`: chat, chiamate, posizione, podcast, video, cerca, inviti, gestione…), con la
   stessa `window.AM` (vedi `x/CONTRATTO.md`).
 - Scaricamento di tutta la libreria sul telefono, i brani dal cloud con il Mac spento, le playlist dell'account
@@ -60,12 +76,13 @@ vivo (Whisper), le righe nuove arrivano da sole.
 
 | Tolto | Perché |
 |---|---|
-| Equalizzatore, volume uniforme, mix a tempo (BPM), dissolvenza tra i brani | servono Web Audio e due lettori: in secondo piano su iPhone erano la causa delle fermate |
+| Equalizzatore, volume uniforme, mix a tempo (BPM), dissolvenza tra i brani, «Mood» | servono Web Audio e due lettori: in secondo piano su iPhone erano la causa delle fermate |
 | Videoclip sincronizzati | un secondo elemento con audio si contende la sessione |
-| «Canta» con il microfono e Whisper sul telefono | il microfono cambia la sessione audio (può fermare la musica) e il modello da 80 MB pesa sul telefono; i testi li trascrive già il Mac |
+| «Canta» con il microfono e Whisper sul telefono | il microfono cambia la sessione audio (può fermare la musica) e il modello da 80 MB pesa sul telefono; i testi li trascrive già il Mac. `x/canta.js` e `x/trascrivi.js` non si caricano più (né vanno nella copia offline) |
 | Strato «modifica interfaccia» | complessità senza musica |
 | Playlist di Apple Music importate, cartelle di playlist, compositori e opere, classifiche, «Per ritmo», «Crea con l'IA», stazioni | si possono rifare uno alla volta, ognuno con le sue prove, sopra il motore nuovo |
 | Importare file dal telefono | si caricano sul Mac con il modulo «Carica» |
+| Riaprire all'avvio l'ultimo modulo di «Altro» | aprendo la musica si deve vedere la musica (sopra, «L'avvio») |
 
 ## I file
 
@@ -84,11 +101,19 @@ vivo (Whisper), le righe nuove arrivano da sole.
 | `app/moduli.js` | scheda «Altro», moduli in riquadro, `window.AM`, chiamate, posizione |
 | `app/ui.js` | interfaccia: Libreria, Cerca, Altro, lettore, coda, schede, timer |
 | `app/avvio.js` | avvio, aggiornamento da solo, service worker |
+| `sw.js` | copia offline: la pagina con tutti i suoi script, i moduli, le notifiche |
+| `server/versione_app.py` | la versione degli script negli indirizzi di `index.html` (`--scrivi` dopo ogni modifica di `app/`) |
 
 ## Le prove
 
 - `server/test_motore.js`: l'iPhone simulato (sospensione 10 s dopo l'ultimo suono, sessione chiusa a fine brano,
   interruzioni, rete del Mac e del cloud che cadono, schermata bloccata) con gli scenari veri del diario.
-- `server/test_app.js`: libreria, fonti, download, playlist, testo, telecomando, `window.AM`.
-- Le prove girano sul Mac prima di ogni aggiornamento (`aggiorna.sh` → `test_extra.py`): se una fallisce, il Mac
-  tiene la versione di prima.
+- `server/test_app.js`: l'app intera (index.html e tutti gli script) su un iPhone simulato con un Mac finto: si apre
+  subito e suona; schermata bloccata; in un'altra app e a schermo bloccato senza disegnare; telecomando nei due
+  sensi; testo sincronizzato; Mac spento; archivio del telefono bloccato (anche senza Mac); chiusa da iOS mentre
+  suonava; nessun modulo riaperto all'avvio; interfaccia rotta; niente codice da fuori nella pagina; aggiornamento solo
+  quando la musica non serve. Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
+- `server/test_sicurezza.js` e `server/test_condividi.js`: i pezzi dell'app uno per uno (copertine, nomi da fuori,
+  gettone delle chiamate, indirizzo, controllo remoto solo verso Atlante Accessi, «Condividi l'app», copia offline).
+- Le prove girano sul Mac prima di ogni aggiornamento (`aggiorna.sh` → `test_extra.py`, con JavaScriptCore): se una
+  fallisce, il Mac tiene la versione di prima. `TestVersioneApp` blocca anche una versione degli script non aggiornata.
