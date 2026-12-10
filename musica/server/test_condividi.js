@@ -2,7 +2,7 @@
 //
 //     osascript -l JavaScript test_condividi.js ..
 //
-// Le funzioni si prendono dai file così come sono (come in test_remoto.js) e si provano con un ambiente finto:
+// Le funzioni si prendono dai file così come sono e si provano con un ambiente finto:
 // - chi vede «Condividi l'app»: Samuele in cima ad Altro, gli invitati nel loro gruppo, non chi è in casa; il tasto in
 //   Libreria solo per chi può invitare;
 // - Samuele crea il link subito: QR, Condividi e messaggio con il link, «Entra» e la schermata Home; nomi e link dal Mac
@@ -31,7 +31,7 @@ function leggi(p) {
   return s.js;
 }
 
-/* ---------- estrazione dai file (come in test_remoto.js) ---------- */
+/* ---------- estrazione dai file ---------- */
 function estrai(src, nome) {
   const m = new RegExp('\\n(async )?function ' + nome + '\\(').exec(src);
   if (!m) throw new Error('manca la funzione ' + nome);

@@ -2,7 +2,7 @@
 //
 //     osascript -l JavaScript test_sicurezza.js ..          (la cartella musica: l'app in app/, i moduli in x/)
 //
-// Le funzioni si prendono dai file così come sono (come in test_mix.js) e si provano con un ambiente finto:
+// Le funzioni si prendono dai file così come sono e si provano con un ambiente finto:
 // - nomi e titoli che arrivano da fuori (altri dispositivi, moduli, feed) non diventano HTML («Riproduci su», le schede);
 // - le copertine (A.lib.copertina, cop, mosaico, il brano di un altro dispositivo, i feed dei podcast, i libri EPUB) solo
 //   http, https e blob:, sempre protette; i podcast salvati da una versione di prima si ripuliscono, e AX.player
@@ -39,7 +39,7 @@ function leggi(p) {
   return s.js;
 }
 
-/* ---------- estrazione delle funzioni dalle pagine (come in test_mix.js) ----------
+/* ---------- estrazione delle funzioni dai file ----------
    Qui anche le funzioni rientrate (dentro un blocco dei moduli) e quelle chiamate subito, «(async function avvio() {…})()» */
 function trova(src, nome) {
   return new RegExp('\\n[ \\t]*\\(?(async )?function ' + nome + '\\(').exec(src);
@@ -91,7 +91,7 @@ function chiusaDi(src, k, apre, chiude) {
 const chiusaTonda = (src, k) => chiusaDi(src, k, '(', ')');
 const chiusa = (src, k) => chiusaDi(src, k, '{', '}');
 // JavaScriptCore qui non fa girare le promesse da solo: le funzioni «async» diventano sincrone (via «await»), e le finte
-// rispondono subito (come in test_tutto.js)
+// rispondono subito
 function sincrona(f) { return f.replace(/^async function/, 'function').replace(/\bawait /g, ''); }
 function riga(src, inizio) {
   const m = new RegExp('\\n[ \\t]*' + inizio.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).exec(src);
