@@ -42,7 +42,7 @@ function creaMotore(amb) {
     coda: [], orig: null, i: -1, shuffle: false, repeat: 'off', da: '',
     voluta: false, id: null, fonte: null, fonti: [], provati: {}, pos: 0, gen: 0,
     attesa: '', caricato: 0, giocando: false, giocaDa: 0, tent: 0, prossimo: 0,
-    avanzato: 0, ultimoT: -1, ultimaMusica: 0, salti: 0, risolto2: false, riprovaRete: 0,
+    avanzato: 0, ultimoT: -1, ultimaMusica: 0, salti: 0, risolto2: false, riprovaRete: 0, fallendo: false,
     nostre: 0, sistema: 0, tentSistema: 0, cuffie: -1e15, interrotta: false, arreso: false, serveTocco: false,
     ponteVia: !!amb.ponteSpento, ponteAvvio: -1e15, ponteGiocando: false, ponteSbloccato: false,
     lettoreSbloccato: false, sbloccando: false,
@@ -128,9 +128,13 @@ function creaMotore(amb) {
     aggiornaPonte();
   }
   function fonteFallita(motivo) {
+    // chi avvisiamo può richiamarci subito (la libreria segna il Mac spento, l'avviso torna qui con fonteGiu): lo stesso
+    // guasto si gestisce una volta sola, se no si ricorre fino a esaurire la pila e poi si salta un brano per livello
+    if (S.fallendo) return;
     const pos = posizione();
     diario('fonte fallita', {m: motivo});
-    if (S.fonte) try { amb.fallita(S.id, S.fonte, motivo); } catch (e) { }
+    S.fallendo = true;
+    try { if (S.fonte) amb.fallita(S.id, S.fonte, motivo); } catch (e) { } finally { S.fallendo = false; }
     if (S.fonti.length) { const f = S.fonti.shift(); usaFonte(f, pos); return; }
     if (!S.risolto2) {   // le fonti di nuovo: il Mac o il cloud appena segnati giù non ci sono più, magari c'è altro
       S.risolto2 = true;
@@ -523,6 +527,13 @@ function creaMotore(amb) {
     }
     aggiornaPonte();
   }
+  // il Mac (o il cloud) è appena stato dato per spento: un brano che aspetta i suoi dati da lì passa subito alla fonte
+  // dopo, senza aspettare i 12 s del primo avvio. Uno che suona già (dai dati arrivati) continua: se si ferma, ci pensa
+  // il guardiano
+  function fonteGiu(tipo) {
+    if (!S.voluta || !S.fonte || S.fonte.fonte !== tipo || S.attesa || S.partito) return;
+    fonteFallita(tipo + ' spento');
+  }
   function dispositiviCambiati() {
     const t = ora();
     S.cuffie = t;
@@ -539,7 +550,7 @@ function creaMotore(amb) {
 
   S.tic = amb.dopo(tic, 1000);
   return {suona, vaiA, avanti, indietro, pausa, riprendi, alterna, cerca, mescola, ripeti, aggiungi, togli, togliDopo, sposta,
-    timer, ripristina, svuota, volume, gesto: sblocca, visibilita, sessioneCambiata, dispositiviCambiati, stato, su,
+    timer, ripristina, svuota, volume, gesto: sblocca, visibilita, sessioneCambiata, dispositiviCambiati, fonteGiu, stato, su,
     prossimo: () => { const j = prossimoIndice(); return j >= 0 ? S.coda[j] : null; },
     interno: S};
 }

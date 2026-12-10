@@ -13,7 +13,7 @@ const LINGUE = [['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr'
   ['da', 'Dansk'], ['no', 'Norsk'], ['fi', 'Suomi'], ['el', 'Ελληνικά'], ['tr', 'Türkçe'], ['ru', 'Русский'], ['uk', 'Українська'],
   ['hr', 'Hrvatski'], ['sq', 'Shqip'], ['ar', 'العربية'], ['he', 'עברית'], ['hi', 'हिन्दी'], ['zh', '中文'], ['ja', '日本語'],
   ['ko', '한국어'], ['vi', 'Tiếng Việt'], ['id', 'Bahasa Indonesia'], ['th', 'ไทย']];
-const X = {el: null, k: '', j: null, righe: [], riga: -2, libero: 0, raf: 0, vis: false, poll: 0, chiesti: new Map(),
+const X = {el: null, k: '', j: null, righe: [], riga: -2, libero: 0, raf: 0, vis: false, poll: 0, chiesti: new Map(), rifare: false,
   scelta: ls.get('am-trad', 'auto'), ritardo: +ls.get('am-testo-ritardo', 0) || 0, avanti: new Set(), occupato: false};
 
 /* ---------- tempi (senza DOM: lo provano le prove) ---------- */
@@ -92,24 +92,31 @@ async function chiedi(b) {
 async function aggiorna(forza) {
   if (!X.vis || !X.el) return;
   const b = brano();
-  if (!b) { mostra({stato: 'nessun brano'}, ''); return; }
+  if (!b) { X.k = ''; mostra({stato: 'nessun brano'}, ''); return; }
   const k = chiave(b);
   if (k !== X.k || forza) {
-    if (k !== X.k) { X.k = k; X.j = null; mostra({stato: 'carico'}, k); const c = await A.archivio.testo(k); if (c && X.k === k && !X.j) mostra(c, k); }
+    if (k !== X.k) {
+      X.k = k; X.j = null; mostra({stato: 'carico'}, k);
+      // quello già sul telefono si vede subito: il Mac può metterci fino a 25 s a non rispondere
+      A.archivio.testo(k).then(c => { if (c && X.k === k && X.j && X.j.stato === 'carico') mostra(c, k); });
+    }
     const j = await chiedi(b);
     if (X.k !== k) return;
-    if (j.stato === 'errore' && X.j) return;   // resta quello sul telefono
+    if (j.stato === 'errore' && X.j && X.j.stato !== 'carico') return;   // resta quello sul telefono
     mostra(j, k);
   }
   clearTimeout(X.poll);
   const j = X.j, tr = j && j.traduzione;
-  if (j && (j.allineamento === 'dal vivo' || (tr && tr.stato === 'in corso'))) X.poll = setTimeout(() => aggiorna(true), j.allineamento === 'dal vivo' ? 2000 : 3000);
+  // il testo che si scrive mentre si ascolta (o la traduzione) si richiede solo mentre si guarda: al ritorno riparte
+  if (j && !G.document.hidden && (j.allineamento === 'dal vivo' || (tr && tr.stato === 'in corso'))) X.poll = setTimeout(() => aggiorna(true), j.allineamento === 'dal vivo' ? 2000 : 3000);
 }
 function mostra(j, k) {
   if (k && X.k !== k) return;
   const uguale = X.j && j && X.j.v && j.v === X.j.v && JSON.stringify(X.j.traduzione || null) === JSON.stringify(j.traduzione || null) && X.j.stato === j.stato;
   X.j = j;
-  if (uguale) return;
+  if (uguale && !X.rifare) return;
+  if (G.document.hidden) { X.rifare = true; return; }   // a schermo spento non si disegna: lo si fa al ritorno
+  X.rifare = false;
   const L = X.el, su = L.scrollTop;
   const {tempo: conTempo, R} = j && j.stato === 'ok' ? righe(j) : {tempo: false, R: []};
   X.righe = conTempo ? R : [];
@@ -219,7 +226,12 @@ async function prossimi(ids) {
 }
 A.su('brano', () => { if (X.vis) aggiorna(false); });
 A.su('rc', () => { if (X.vis) aggiorna(false); });
-if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => { if (!G.document.hidden && X.vis) disegna(true); });
+if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => {
+  if (G.document.hidden || !X.vis) return;
+  if (X.rifare) mostra(X.j, X.k);   // il testo arrivato a schermo spento (brano cambiato in tasca)
+  aggiorna(false);
+  disegna(true);
+});
 
 A.testo = {apri, chiudi, aggiorna, sceltaLingua, sincronia, prossimi, righe, rigaDi, luce, LINGUE, lingua: trad,
   scelta: () => X.scelta, ritardo: () => X.ritardo, aperto: () => X.vis};

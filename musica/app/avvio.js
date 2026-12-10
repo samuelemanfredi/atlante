@@ -166,8 +166,9 @@ async function avvia() {
   m.su('tenuto', id => { if (A.scarica) A.scarica.tieni(id); });
   m.su('pausa', () => { if (VER.nuova) setTimeout(aggiorna, 5000); });   // messo in pausa e lasciato lì: si aggiorna
   // il Mac o il cloud tornano: la musica che aspettava la rete riparte subito (senza aspettare il prossimo tentativo)
+  // il Mac dato per spento: il brano che aspettava i suoi dati passa subito al cloud o al prossimo sul telefono
   const riparti = () => { const st = m.stato(); if (st.voluta && st.attesa === 'rete') m.riprendi(); };
-  A.su('mac', su => { if (su) riparti(); });
+  A.su('mac', su => { if (su) riparti(); else m.fonteGiu('mac'); });
   A.su('cloud', riparti);
 
   // i dati sul telefono (libreria e playlist), poi la coda di prima. OGNI PASSO PER CONTO SUO: un pezzo che si inceppa

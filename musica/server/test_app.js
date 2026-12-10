@@ -1,0 +1,1406 @@
+// Prova dell'APP INTERA (index.html + app/*.js, nell'ordine della pagina) su un iPhone simulato, con il Mac, il cloud e
+// l'archivio del telefono finti: si apre subito, suona dal Mac, dal cloud e dal telefono, in un'altra app e a schermo
+// bloccato, con il testo sincronizzato, comandata da un altro dispositivo; un archivio bloccato o un pezzo rotto non la
+// fermano; i testi che arrivano da fuori non diventano codice nella pagina.
+// Gira in JavaScriptCore sul Mac: osascript -l JavaScript test_app.js <cartella musica>  →  «OK …» o «PROVA FALLITA: …»
+//
+// Come in test_motore.js, l'iPhone simulato fa quello che fa iOS con una web app sulla schermata Home (nascosta e muta
+// per 10 s: sospesa; play() vuole un tocco la prima volta; nascosta, solo con la sessione audio attiva). In più qui c'è
+// la pagina vera: il corpo di index.html diventa un piccolo DOM (con i selettori che l'app usa) e l'app scrive le sue
+// pagine con innerHTML come nel browser. Nessuna richiesta esce: il Mac e il cloud sono finti.
+//
+// In osascript le Promise non vanno avanti durante run(): il codice dell'app si carica TRASFORMATO, async/await →
+// generatori guidati da Promise finte che vanno avanti con l'orologio della prova (uno solo per tutto).
+ObjC.import('Foundation');
+
+function leggi(p) {
+  const s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null);
+  if (!s || (s.isNil && s.isNil())) throw new Error('file mancante: ' + p);
+  return s.js;
+}
+
+/* ================= 1. async/await → generatori ================= */
+// la maschera: stringhe, commenti ed espressioni regolari coperti (stesse posizioni), per cercare le parole del codice
+const PRIMA_DI_REGEX = ['return', 'typeof', 'case', 'in', 'of', 'void', 'delete', 'new', 'throw', 'else', 'do', 'yield', 'await', 'instanceof'];
+function maschera(s) {
+  const o = s.split(''), n = s.length;
+  const copri = (a, b, c) => { for (let k = a; k < b; k++) if (o[k] !== '\n') o[k] = c; };
+  let i = 0, ult = '', parola = '';
+  while (i < n) {
+    const c = s[i];
+    if (c === '/' && s[i + 1] === '/') { let e = s.indexOf('\n', i); if (e < 0) e = n; copri(i, e, ' '); i = e; continue; }
+    if (c === '/' && s[i + 1] === '*') { let e = s.indexOf('*/', i + 2); e = e < 0 ? n : e + 2; copri(i, e, ' '); i = e; continue; }
+    if (c === '"' || c === "'" || c === '`') {
+      let j = i + 1;
+      while (j < n && s[j] !== c) { if (s[j] === '\\') j++; j++; }
+      copri(i + 1, j, '_'); i = j + 1; ult = 'x'; parola = ''; continue;
+    }
+    if (/[\w$]/.test(c)) { let j = i; while (j < n && /[\w$]/.test(s[j])) j++; parola = s.slice(i, j); ult = 'x'; i = j; continue; }
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === '/' && (!ult || '(,=:[!&|?{};+-*%<>~^'.indexOf(ult) >= 0 || (ult === 'x' && PRIMA_DI_REGEX.indexOf(parola) >= 0))) {
+      let j = i + 1, cl = false;
+      while (j < n && s[j] !== '\n') {
+        const d = s[j];
+        if (d === '\\') { j += 2; continue; }
+        if (cl) { if (d === ']') cl = false; } else if (d === '[') cl = true; else if (d === '/') break;
+        j++;
+      }
+      if (s[j] === '/') { copri(i + 1, j, '_'); j++; while (j < n && /[a-z]/i.test(s[j])) j++; i = j; ult = 'x'; parola = ''; continue; }
+    }
+    ult = c; parola = ''; i++;
+  }
+  return o.join('');
+}
+function chiudi(m, j) {
+  let liv = 0;
+  for (let k = j; k < m.length; k++) {
+    const c = m[k];
+    if (c === '(' || c === '[' || c === '{') liv++;
+    else if (c === ')' || c === ']' || c === '}') { liv--; if (liv === 0) return k; }
+  }
+  throw new Error('parentesi non chiusa: ' + m.slice(j, j + 50));
+}
+function finePrimaria(m, a, nome) {   // l'operando di await: new? (nome | (…) | […] | stringa) seguito da .x ?.x (…) […]
+  let j = a;
+  if (/^new\s/.test(m.slice(j, j + 4))) { j += 3; while (/\s/.test(m[j])) j++; }
+  if (m[j] === '(' || m[j] === '[') j = chiudi(m, j) + 1;
+  else if (m[j] === '"' || m[j] === "'") j = m.indexOf(m[j], j + 1) + 1;
+  else { const d = j; while (j < m.length && /[\w$]/.test(m[j])) j++; if (j === d) throw new Error('await senza operando in ' + nome + ': ' + m.slice(a - 20, a + 30)); }
+  for (;;) {
+    if (m[j] === '.' && /[\w$]/.test(m[j + 1] || '')) { j++; while (/[\w$]/.test(m[j])) j++; continue; }
+    if (m[j] === '?' && m[j + 1] === '.') { j += 2; if (m[j] === '(' || m[j] === '[') j = chiudi(m, j) + 1; else while (/[\w$]/.test(m[j])) j++; continue; }
+    if (m[j] === '(' || m[j] === '[') { j = chiudi(m, j) + 1; continue; }
+    return j;
+  }
+}
+function trasforma(s, nome) {
+  let m = maschera(s);
+  if (m.length !== s.length) throw new Error('maschera sbagliata in ' + nome);
+  const cambia = (a, b, pezzi) => {
+    const f = t => pezzi.map(p => (typeof p === 'string' ? p : t.slice(p[0], p[1]))).join('');
+    s = s.slice(0, a) + f(s) + s.slice(b); m = m.slice(0, a) + f(m) + m.slice(b);
+  };
+  const ultima = re => { let x, k = -1; re.lastIndex = 0; while ((x = re.exec(m))) k = x.index; return k; };
+  const spazi = j => { while (j < m.length && /\s/.test(m[j])) j++; return j; };
+  for (let g = 0; ; g++) {
+    if (g > 5000) throw new Error('troppi await in ' + nome);
+    const k = ultima(/\bawait\b/g);
+    if (k < 0) break;
+    const a = spazi(k + 5), e = finePrimaria(m, a, nome);
+    cambia(k, e, ['(yield ', [a, e], ')']);
+  }
+  for (let g = 0; ; g++) {
+    if (g > 5000) throw new Error('troppi async in ' + nome);
+    const k = ultima(/\basync\b/g);
+    if (k < 0) break;
+    const j = spazi(k + 5);
+    const corpo = b => { if (m[b] !== '{') throw new Error('async senza graffe in ' + nome + ': ' + s.slice(k, k + 60)); return chiudi(m, b); };
+    const funzione = (inizio, b) => { const be = corpo(b); cambia(k, be + 1, [[inizio, b], '{ return __co((function* () {', [b + 1, be], '}).apply(this, arguments)); }']); };
+    const freccia = (inizio, b) => { const be = corpo(b); cambia(k, be + 1, [[inizio, b], '__co((function* () {', [b + 1, be], '}).call(this))']); };
+    if (/^function\b/.test(m.slice(j, j + 9))) funzione(j, spazi(chiudi(m, m.indexOf('(', j)) + 1));
+    else if (m[j] === '(') {
+      const f = spazi(chiudi(m, j) + 1);
+      if (m.slice(f, f + 2) !== '=>') throw new Error('async ( senza => in ' + nome);
+      freccia(j, spazi(f + 2));
+    } else if (/[\w$]/.test(m[j])) {
+      let w = j; while (/[\w$]/.test(m[w])) w++;
+      const f = spazi(w);
+      if (m[f] === '(') funzione(j, spazi(chiudi(m, f) + 1));   // metodo di un oggetto: async nome(…) {…}
+      else if (m.slice(f, f + 2) === '=>') freccia(j, spazi(f + 2));
+      else throw new Error('async sconosciuto in ' + nome + ': ' + s.slice(k, k + 60));
+    } else throw new Error('async sconosciuto in ' + nome + ': ' + s.slice(k, k + 60));
+  }
+  return s;
+}
+
+/* ================= 2. il mondo: orologio, Promise, rete, archivio, pagina, iPhone ================= */
+const DT = 50, BASE = Date.UTC(2026, 11, 9, 20, 0, 0), ORIGINE = 'https://mac.esempio.ts.net', PAGINA = ORIGINE + '/musica/';
+const CLOUD = 'https://cloud.esempio/';
+const TRASFORMATI = {};
+const VUOTI = /^(img|input|br|hr|meta|link|source|area|base|col|embed|param|track|wbr)$/i;
+const ENT = {amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '};
+const decodifica = s => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (x, e) => (e[0] === '#' ?
+  String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : +e.slice(1)) : ENT[e] != null ? ENT[e] : x));
+const camel = s => s.replace(/-([a-z])/g, (x, c) => c.toUpperCase());
+const RE_TAG = /<!--[\s\S]*?-->|<\/\s*([a-zA-Z][\w-]*)\s*>|<([a-zA-Z][\w-]*)((?:\s+[^\s"'>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*(\/?)>|([^<]+)|</g;
+const RE_ATTR = /([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+const SELETTORI = new Map();
+function compilaSel(s) {
+  let c = SELETTORI.get(s);
+  if (c) return c;
+  c = s.split(',').map(alt => (alt.trim().match(/(?:[^\s\[]+|\[[^\]]*\])+/g) || []).map(p => {
+    const x = {tag: null, id: null, cls: [], at: []}, re = /^([a-zA-Z*][\w-]*)|#([\w-]+)|\.([\w-]+)|\[\s*([\w-]+)\s*(?:([*^$]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*))\s*)?\]/g;
+    let y, fine = 0;
+    while ((y = re.exec(p))) {
+      if (y.index !== fine || !y[0]) throw new Error('selettore non capito: ' + s);
+      fine = re.lastIndex;
+      if (y[1]) x.tag = y[1] === '*' ? null : y[1].toLowerCase();
+      else if (y[2]) x.id = y[2];
+      else if (y[3]) x.cls.push(y[3]);
+      else x.at.push({n: y[4].toLowerCase(), op: y[5] || '', v: y[6] != null ? y[6] : y[7] != null ? y[7] : y[8]});
+    }
+    if (fine !== p.length) throw new Error('selettore non capito: ' + s);
+    return x;
+  }));
+  SELETTORI.set(s, c);
+  return c;
+}
+function combacia(el, c) {
+  if (el.nodeType !== 1) return false;
+  if (c.tag && el.localName !== c.tag) return false;
+  if (c.id && el.id !== c.id) return false;
+  for (let k = 0; k < c.cls.length; k++) if (el._cls.indexOf(c.cls[k]) < 0) return false;
+  for (let k = 0; k < c.at.length; k++) {
+    const a = c.at[k], v = el.getAttribute(a.n);
+    if (v == null) return false;
+    if (a.op === '=' && v !== a.v) return false;
+    if (a.op === '*=' && v.indexOf(a.v) < 0) return false;
+    if (a.op === '^=' && v.indexOf(a.v) !== 0) return false;
+    if (a.op === '$=' && v.slice(-a.v.length) !== a.v) return false;
+  }
+  return true;
+}
+function corrisponde(el, s) {
+  return compilaSel(s).some(ch => {
+    if (!combacia(el, ch[ch.length - 1])) return false;
+    let k = ch.length - 2;
+    for (let x = el.parentNode; k >= 0 && x; x = x.parentNode) if (combacia(x, ch[k])) k--;
+    return k < 0;
+  });
+}
+
+// i brani del Mac (ordine per titolo: Alba, Brezza, Cielo, Duna, Eco, Faro)
+const BRANI = [
+  {id: 1, title: 'Alba', artist: 'Mina', album: 'Uno', albumArtist: 'Mina', track: 1, duration: 30, size: 3e6, added: 100, cover: '1.jpg'},
+  {id: 2, title: 'Brezza', artist: 'Mina', album: 'Uno', albumArtist: 'Mina', track: 2, duration: 25, size: 2.5e6, added: 100, cover: '1.jpg'},
+  {id: 3, title: 'Cielo', artist: 'Lucio Dalla', album: 'Due', track: 1, duration: 35, size: 3.5e6, added: 200, cover: '2.jpg'},
+  {id: 4, title: 'Duna', artist: 'Lucio Dalla', album: 'Due', track: 2, duration: 28, size: 2.8e6, added: 200},
+  {id: 5, title: 'Eco', artist: 'Battiato', album: 'Tre', track: 1, duration: 40, size: 4e6, added: 300, cover: '3.jpg'},
+  {id: 6, title: 'Faro', artist: 'Battiato', album: 'Tre', track: 2, duration: 22, size: 2.2e6, added: 300}
+];
+
+function mondo(dir, o) {
+  o = o || {};
+  const memoria = o.memoria || {ls: new Map(), idb: {}};
+  const W = {o, memoria, ora: 0, Q: [], compiti: [], eccezioni: [], nonGestite: new Set(), raf: [], nRaf: 0, rafNascosti: 0,
+    nascosta: false, sospesa: false, sospensioni: 0, silenzio: 0, inGesto: false, inEnded: false, consentiFino: 0,
+    sessione: 'active', rete: {mac: o.mac || 'ok', cloud: o.statoCloud || 'ok'}, richieste: [], sconosciute: [],
+    stati: [], comandiAltri: [], comandiCoda: [], poll: null, pollChiamate: null, ascolti: [], chiestiTesti: [], listeInviate: [], seqListe: 0,
+    altri: o.altri || [], testi: o.testi || {}, versione: 'Tue, 08 Dec 2026 10:00:00 GMT', ruolo: o.ruolo == null ? 'proprietario' : o.ruolo,
+    cloudBrani: new Set(o.cloudBrani || []), blobs: new Map(), nBlob: 0, revocati: 0, storia: [], aperte: [],
+    ricaricata: 0, scrittureNascoste: [], idbAttesa: [], idbMuto: !!o.idbMuto, audio: [], suonati: [], buco: 0, bucoMax: 0,
+    ponteMs: 0, diarioCloud: [], aggiornato: 1, vCat: 1};
+  W.brani = new Map((o.brani || BRANI).map(b => [String(b.id), b]));
+  if (o.ls) Object.keys(o.ls).forEach(k => memoria.ls.set(k, JSON.stringify(o.ls[k])));
+  const errore = (nome, msg) => { const e = nome === 'TypeError' ? new TypeError(msg) : new Error(msg); if (nome !== 'TypeError') e.name = nome; e.finto = true; return e; };
+  W.eccezione = (dove, e) => { W.eccezioni.push({dove, msg: String((e && e.stack) || e).slice(0, 400)}); };
+
+  /* ---------- Promise finte (vanno avanti con W.drena) ---------- */
+  function P(es) {
+    this._s = 0; this._v = undefined; this._cb = []; this._gestita = false;
+    let fatto = false;
+    const ok = v => { if (!fatto) { fatto = true; risolvi(this, v); } };
+    const ko = e => { if (!fatto) { fatto = true; rifiuta(this, e); } };
+    try { es(ok, ko); } catch (e) { ko(e); }
+  }
+  function risolvi(p, v) {
+    if (v === p) { rifiuta(p, new TypeError('promessa che aspetta se stessa')); return; }
+    if (v && (typeof v === 'object' || typeof v === 'function')) {
+      let th;
+      try { th = v.then; } catch (e) { rifiuta(p, e); return; }
+      if (typeof th === 'function') {
+        W.Q.push(() => {
+          let una = false;
+          try { th.call(v, x => { if (!una) { una = true; risolvi(p, x); } }, e => { if (!una) { una = true; rifiuta(p, e); } }); } catch (e) { if (!una) { una = true; rifiuta(p, e); } }
+        });
+        return;
+      }
+    }
+    p._s = 1; p._v = v; corri(p);
+  }
+  function rifiuta(p, e) { p._s = 2; p._v = e; if (!p._gestita) W.nonGestite.add(p); corri(p); }
+  function corri(p) { const cb = p._cb; p._cb = []; cb.forEach(c => W.Q.push(() => esegui(p, c))); }
+  function esegui(p, c) {
+    const f = p._s === 1 ? c.ok : c.ko;
+    if (typeof f !== 'function') { if (p._s === 1) risolvi(c.q, p._v); else rifiuta(c.q, p._v); return; }
+    let x;
+    try { x = f(p._v); } catch (e) { rifiuta(c.q, e); return; }
+    risolvi(c.q, x);
+  }
+  P.prototype.then = function (ok, ko) {
+    const q = new P(() => { }), c = {ok, ko, q};
+    this._gestita = true; W.nonGestite.delete(this);
+    if (this._s) W.Q.push(() => esegui(this, c)); else this._cb.push(c);
+    return q;
+  };
+  P.prototype.catch = function (ko) { return this.then(undefined, ko); };
+  P.prototype.finally = function (f) { return this.then(v => P.resolve(f()).then(() => v), e => P.resolve(f()).then(() => { throw e; })); };
+  P.resolve = v => (v instanceof P ? v : new P(ok => ok(v)));
+  P.reject = e => new P((ok, ko) => ko(e));
+  P.all = l => new P((ok, ko) => {
+    const a = Array.from(l), r = new Array(a.length);
+    let n = a.length;
+    if (!n) { ok(r); return; }
+    a.forEach((x, i) => P.resolve(x).then(v => { r[i] = v; if (--n === 0) ok(r); }, ko));
+  });
+  P.race = l => new P((ok, ko) => { Array.from(l).forEach(x => P.resolve(x).then(ok, ko)); });
+  W.P = P;
+  function __co(g) {
+    return new P((ok, ko) => {
+      const passo = (metodo, x) => {
+        let r;
+        try { r = g[metodo](x); } catch (e) { ko(e); return; }
+        if (r.done) { ok(r.value); return; }
+        P.resolve(r.value).then(v => passo('next', v), e => passo('throw', e));
+      };
+      passo('next', undefined);
+    });
+  }
+  W.drena = () => { let n = 0; while (W.Q.length) { if (++n > 500000) throw new Error('promesse senza fine'); W.Q.shift()(); } };
+
+  /* ---------- timer, compiti, fotogrammi ---------- */
+  const T = new Map();
+  let nT = 0;
+  const arma = (fn, ms, ogni, args) => { if (typeof fn !== 'function') return 0; const id = ++nT; T.set(id, {id, t: W.ora + Math.max(0, +ms || 0), fn, ogni, args}); return id; };
+  const setTimeout = (fn, ms, ...a) => arma(fn, ms, 0, a);
+  const clearTimeout = id => { T.delete(id); };
+  const setInterval = (fn, ms, ...a) => arma(fn, ms, Math.max(10, +ms || 10), a);
+  W.dopo = (fn, ms) => arma(fn, ms, 0, []);
+  W.annulla = id => { T.delete(id); };
+  W.compito = fn => { W.compiti.push(fn); };
+  function giraCompiti() {
+    let n = 0;
+    while (W.compiti.length && !W.sospesa) {
+      if (++n > 50000) throw new Error('compiti senza fine');
+      try { W.compiti.shift()(); } catch (e) { W.eccezione('compito', e); }
+      W.drena();
+    }
+  }
+  function giraTimer() {
+    for (let n = 0; ; n++) {
+      if (W.sospesa) return;
+      if (n > 100000) throw new Error('timer senza fine');
+      let h = null;
+      for (const x of T.values()) if (x.t <= W.ora && (!h || x.t < h.t || (x.t === h.t && x.id < h.id))) h = x;
+      if (!h) return;
+      if (h.ogni) { h.t += h.ogni; if (h.t <= W.ora) h.t = W.ora + h.ogni; } else T.delete(h.id);
+      try { h.fn.apply(null, h.args); } catch (e) { W.eccezione('timer', e); }
+      W.drena(); giraCompiti();
+    }
+  }
+  const requestAnimationFrame = fn => { const id = ++W.nRaf; W.raf.push({id, fn}); if (W.nascosta) W.rafNascosti++; return id; };
+  const cancelAnimationFrame = id => { W.raf = W.raf.filter(x => x.id !== id); };
+  function giraRaf() {
+    if (W.nascosta || !W.raf.length) return;
+    const l = W.raf; W.raf = [];
+    l.forEach(x => { try { x.fn(BASE + W.ora); } catch (e) { W.eccezione('fotogramma', e); } W.drena(); });
+  }
+
+  /* ---------- Date, URL, Blob, AbortController ---------- */
+  const RealDate = Date;
+  function DateF(...a) {
+    if (!new.target) return new RealDate(BASE + W.ora).toString();
+    return a.length ? new RealDate(...a) : new RealDate(BASE + W.ora);
+  }
+  DateF.now = () => BASE + W.ora; DateF.UTC = RealDate.UTC; DateF.parse = RealDate.parse; DateF.prototype = RealDate.prototype;
+  function BlobF(parti, opz) {
+    let n = 0;
+    (parti || []).forEach(p => { n += p == null ? 0 : typeof p === 'string' ? p.length : p.byteLength != null ? p.byteLength : p.size || 0; });
+    this.size = n; this.type = (opz && opz.type) || '';
+  }
+  W.Blob = BlobF;
+  function URLF(u, base) {
+    let s = String(u);
+    if (!/^[a-z][\w+.-]*:/i.test(s)) {
+      if (base == null) throw new TypeError('Invalid URL: ' + s);
+      const b = new URLF(base);
+      if (s.indexOf('//') === 0) s = b.protocol + s;
+      else if (s[0] === '/') s = b.origin + s;
+      else if (s[0] === '?') s = b.origin + b.pathname + s;
+      else if (s[0] === '#') s = b.origin + b.pathname + b.search + s;
+      else s = b.origin + b.pathname.replace(/[^/]*$/, '') + s;
+    }
+    const m = /^([a-z][\w+.-]*:)(\/\/([^/?#]*))?([^?#]*)(\?[^#]*)?(#.*)?$/i.exec(s);
+    if (!m) throw new TypeError('Invalid URL: ' + s);
+    this.protocol = m[1].toLowerCase(); this.host = m[3] || ''; this.hostname = this.host.replace(/:\d+$/, '');
+    this.pathname = m[4] || (m[2] ? '/' : ''); this.search = m[5] && m[5] !== '?' ? m[5] : ''; this.hash = m[6] || '';
+    this.origin = m[2] ? this.protocol + '//' + this.host : 'null';
+    this.href = (m[2] ? this.protocol + '//' + this.host : this.protocol) + this.pathname + this.search + this.hash;
+  }
+  URLF.prototype.toString = function () { return this.href; };
+  URLF.createObjectURL = b => { const u = 'blob:' + ORIGINE + '/' + (++W.nBlob); W.blobs.set(u, b); return u; };
+  URLF.revokeObjectURL = u => { if (W.blobs.delete(u)) W.revocati++; };
+  function URLSearchParamsF(q) {
+    this._l = [];
+    String(q || '').replace(/^\?/, '').split('&').filter(Boolean).forEach(x => {
+      const i = x.indexOf('='), d = y => decodeURIComponent(y.replace(/\+/g, ' '));
+      this._l.push(i < 0 ? [d(x), ''] : [d(x.slice(0, i)), d(x.slice(i + 1))]);
+    });
+  }
+  URLSearchParamsF.prototype.get = function (k) { const x = this._l.find(y => y[0] === k); return x ? x[1] : null; };
+  URLSearchParamsF.prototype.has = function (k) { return this._l.some(y => y[0] === k); };
+  URLSearchParamsF.prototype.delete = function (k) { this._l = this._l.filter(y => y[0] !== k); };
+  URLSearchParamsF.prototype.set = function (k, v) { this.delete(k); this._l.push([k, String(v)]); };
+  URLSearchParamsF.prototype.toString = function () { const e = y => encodeURIComponent(y).replace(/%20/g, '+'); return this._l.map(y => e(y[0]) + '=' + e(y[1])).join('&'); };
+  function AbortControllerF() { const s = this.signal = {aborted: false, _f: [], addEventListener(t, f) { if (t === 'abort') s._f.push(f); }}; }
+  AbortControllerF.prototype.abort = function () {
+    const s = this.signal;
+    if (s.aborted) return;
+    s.aborted = true;
+    s._f.splice(0).forEach(f => { try { f(); } catch (e) { W.eccezione('abort', e); } });
+  };
+
+  /* ---------- localStorage e IndexedDB (restano tra una apertura e l'altra: W.memoria) ---------- */
+  const LS = {
+    getItem: k => (memoria.ls.has(String(k)) ? memoria.ls.get(String(k)) : null),
+    setItem: (k, v) => { memoria.ls.set(String(k), String(v)); },
+    removeItem: k => { memoria.ls.delete(String(k)); },
+    clear: () => memoria.ls.clear()
+  };
+  const clona = v => {
+    if (v == null || typeof v !== 'object' || v instanceof BlobF) return v;
+    if (Array.isArray(v)) return v.map(clona);
+    const r = {};
+    Object.keys(v).forEach(k => { r[k] = clona(v[k]); });
+    return r;
+  };
+  function chiama(f, ev) { if (typeof f !== 'function') return; try { f(ev); } catch (e) { W.eccezione('callback', e); } W.drena(); }
+  function negozio(st, tx) {
+    const rich = f => {
+      const r = {result: undefined, error: null, onsuccess: null, onerror: null};
+      tx._aperte++;
+      W.compito(() => {
+        try { r.result = f(); chiama(r.onsuccess, {target: r}); } catch (e) { r.error = e; chiama(r.onerror, {target: r}); }
+        tx._aperte--;
+      });
+      return r;
+    };
+    const chiave = (v, k) => (k !== undefined ? k : st.keyPath ? v[st.keyPath] : undefined);
+    return {
+      get: k => rich(() => clona(st.dati.get(String(k)))),
+      getAll: () => rich(() => Array.from(st.dati.keys()).sort().map(k => clona(st.dati.get(k)))),
+      getAllKeys: () => rich(() => Array.from(st.dati.keys()).sort()),
+      put(v, k) {
+        if (tx.mode !== 'readwrite') throw errore('ReadOnlyError', 'transazione in sola lettura');
+        const kk = chiave(v, k);
+        if (kk === undefined) throw errore('DataError', 'chiave mancante');
+        const c = clona(v);
+        return rich(() => { if (W.quota && v instanceof BlobF) throw errore('QuotaExceededError', 'spazio finito'); st.dati.set(String(kk), c); return kk; });
+      },
+      delete: k => rich(() => { st.dati.delete(String(k)); })
+    };
+  }
+  function transazione(db, nomi, modo) {
+    const tx = {oncomplete: null, onerror: null, onabort: null, error: null, _aperte: 0, mode: modo};
+    tx.objectStore = n => {
+      if (nomi.indexOf(n) < 0 || !db.stores[n]) throw errore('NotFoundError', 'archivio ' + n + ' mancante');
+      return negozio(db.stores[n], tx);
+    };
+    const fine = () => { if (tx._aperte > 0) { W.compito(fine); return; } chiama(tx.oncomplete, {target: tx}); };
+    W.compito(fine);
+    return tx;
+  }
+  const IDB = {
+    open(nome, ver) {
+      const req = {result: null, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null};
+      const fai = () => {
+        const db = memoria.idb[nome] = memoria.idb[nome] || {ver: 0, stores: {}};
+        req.result = {
+          createObjectStore(n, opz) { db.stores[n] = {keyPath: (opz && opz.keyPath) || null, dati: new Map()}; },
+          transaction(n, m) { return transazione(db, [].concat(n), m || 'readonly'); },
+          close() { }, onversionchange: null
+        };
+        if (db.ver < (ver || 1)) { db.ver = ver || 1; chiama(req.onupgradeneeded, {target: req}); }
+        chiama(req.onsuccess, {target: req});
+      };
+      if (W.idbMuto) W.idbAttesa.push(fai); else W.compito(fai);
+      return req;
+    }
+  };
+  W.apriArchivio = () => { W.idbMuto = false; W.idbAttesa.splice(0).forEach(f => W.compito(f)); };
+  W.archivio = (db, st) => { const d = memoria.idb[db]; return d && d.stores[st] ? d.stores[st].dati : new Map(); };
+
+  /* ---------- la pagina: un piccolo DOM ---------- */
+  function Stile() { this._p = {}; }
+  Stile.prototype.setProperty = function (k, v) { this._p[k] = String(v); };
+  Stile.prototype.getPropertyValue = function (k) { return this._p[k] || ''; };
+  Stile.prototype.removeProperty = function (k) { delete this._p[k]; };
+  Object.defineProperty(Stile.prototype, 'cssText', {
+    get() { return ''; },
+    set(v) {
+      String(v).split(';').forEach(d => {
+        const i = d.indexOf(':');
+        if (i > 0) { const k = d.slice(0, i).trim(), x = d.slice(i + 1).trim(); if (k.indexOf('--') === 0) this._p[k] = x; else this[camel(k)] = x; }
+      });
+    }
+  });
+  function Testo(t) { this.nodeType = 3; this.data = t; this.parentNode = null; }
+  Object.defineProperty(Testo.prototype, 'textContent', {get() { return this.data; }, set(v) { this.data = String(v); }});
+  function El(tag) {
+    this.nodeType = 1; this.localName = String(tag).toLowerCase(); this.tagName = this.localName.toUpperCase();
+    this.childNodes = []; this.parentNode = null; this._asc = {}; this._a = {}; this._cls = []; this.dataset = {};
+    this.style = new Stile(); this._hidden = false; this.id = ''; this.scrollTop = 0; this.value = ''; this.disabled = false;
+  }
+  const E = El.prototype;
+  Object.defineProperty(E, 'hidden', {get() { return this._hidden; }, set(v) { this._hidden = !!v; }});
+  Object.defineProperty(E, 'className', {get() { return this._cls.join(' '); }, set(v) { this._cls = String(v).split(/\s+/).filter(Boolean); }});
+  Object.defineProperty(E, 'classList', {get() {
+    if (!this._cl) {
+      const el = this;
+      this._cl = {
+        add(...c) { c.forEach(x => { if (el._cls.indexOf(x) < 0) el._cls.push(x); }); },
+        remove(...c) { el._cls = el._cls.filter(x => c.indexOf(x) < 0); },
+        toggle(c, f) { const ha = el._cls.indexOf(c) >= 0, on = f === undefined ? !ha : !!f; if (on && !ha) el._cls.push(c); if (!on && ha) el._cls = el._cls.filter(x => x !== c); return on; },
+        contains: c => el._cls.indexOf(c) >= 0
+      };
+    }
+    return this._cl;
+  }});
+  Object.defineProperty(E, 'children', {get() { return this.childNodes.filter(x => x.nodeType === 1); }});
+  Object.defineProperty(E, 'firstChild', {get() { return this.childNodes[0] || null; }});
+  Object.defineProperty(E, 'isConnected', {get() { let x = this; while (x.parentNode) x = x.parentNode; return x === D; }});
+  Object.defineProperty(E, 'textContent', {
+    get() { return this.childNodes.map(x => x.textContent).join(''); },
+    set(v) { this.childNodes.forEach(x => { x.parentNode = null; }); this.childNodes = []; if (String(v)) this.appendChild(new Testo(String(v))); }
+  });
+  Object.defineProperty(E, 'innerHTML', {
+    get() { return this.childNodes.map(serializza).join(''); },
+    set(v) {
+      if (W.nascosta && this !== D.body) W.scrittureNascoste.push(this.id || this.className || this.localName);
+      this.childNodes.forEach(x => { x.parentNode = null; }); this.childNodes = [];
+      analizza(String(v), this);
+    }
+  });
+  Object.defineProperty(E, 'offsetTop', {get() { const p = this.parentNode; return p ? p.children.indexOf(this) * 40 : 0; }});
+  Object.defineProperty(E, 'offsetHeight', {get() { return 40; }});
+  Object.defineProperty(E, 'clientHeight', {get() { return 400; }});
+  Object.defineProperty(E, 'clientWidth', {get() { return 358; }});
+  E.getAttribute = function (n) {
+    n = String(n).toLowerCase();
+    if (n === 'id') return this.id || null;
+    if (n === 'class') return this._cls.length ? this._cls.join(' ') : null;
+    if (n === 'hidden') return this._hidden ? '' : null;
+    if (n.indexOf('data-') === 0) { const v = this.dataset[camel(n.slice(5))]; return v === undefined ? null : String(v); }
+    const v = this._a[n];
+    return v === undefined ? null : v;
+  };
+  E.setAttribute = function (n, v) {
+    n = String(n).toLowerCase(); v = String(v);
+    if (n === 'id') this.id = v;
+    else if (n === 'class') this._cls = v.split(/\s+/).filter(Boolean);
+    else if (n === 'hidden') this._hidden = true;
+    else if (n.indexOf('data-') === 0) this.dataset[camel(n.slice(5))] = v;
+    else if (n === 'style') { this._a.style = v; this.style.cssText = v; }
+    else { this._a[n] = v; if (n === 'value') this.value = v; if (n === 'disabled') this.disabled = true; }
+    if (this._suAttr) this._suAttr(n, v);
+  };
+  E.hasAttribute = function (n) { return this.getAttribute(n) != null; };
+  E.removeAttribute = function (n) {
+    n = String(n).toLowerCase();
+    if (n === 'hidden') this._hidden = false; else if (n === 'class') this._cls = []; else if (n.indexOf('data-') === 0) delete this.dataset[camel(n.slice(5))];
+    else { delete this._a[n]; if (n === 'disabled') this.disabled = false; }
+  };
+  E.appendChild = function (c) { if (c.parentNode) c.parentNode.removeChild(c); this.childNodes.push(c); c.parentNode = this; return c; };
+  E.removeChild = function (c) { const k = this.childNodes.indexOf(c); if (k >= 0) { this.childNodes.splice(k, 1); c.parentNode = null; } return c; };
+  E.remove = function () { if (this.parentNode) this.parentNode.removeChild(this); };
+  E.replaceWith = function (x) { const p = this.parentNode; if (!p) return; const k = p.childNodes.indexOf(this); if (x.parentNode) x.parentNode.removeChild(x); p.childNodes[k] = x; x.parentNode = p; this.parentNode = null; };
+  E.matches = function (s) { return corrisponde(this, s); };
+  E.closest = function (s) { for (let x = this; x && x.nodeType === 1; x = x.parentNode) if (corrisponde(x, s)) return x; return null; };
+  E.querySelectorAll = function (s) {
+    const r = [], pila = this.childNodes.slice().reverse();
+    while (pila.length) {
+      const x = pila.pop();
+      if (x.nodeType !== 1) continue;
+      if (corrisponde(x, s)) r.push(x);
+      for (let k = x.childNodes.length - 1; k >= 0; k--) pila.push(x.childNodes[k]);
+    }
+    return r;
+  };
+  E.querySelector = function (s) { return this.querySelectorAll(s)[0] || null; };
+  E.getBoundingClientRect = function () { return {top: 0, left: 0, bottom: 844, right: 390, width: 390, height: 844, x: 0, y: 0}; };
+  E.scrollTo = function (a, b) { this.scrollTop = typeof a === 'object' && a ? +a.top || 0 : +b || 0; };
+  E.focus = function () { W.fuoco = this; };
+  E.blur = function () { }; E.select = function () { }; E.setPointerCapture = function () { }; E.releasePointerCapture = function () { };
+  E.addEventListener = function (t, f, o) { aggiungi(this, t, f, o); };
+  E.removeEventListener = function (t, f, o) { togli(this, t, f, o); };
+  E.dispatchEvent = function (ev) { manda(this, ev); return !ev.defaultPrevented; };
+  E.click = function () { manda(this, new Ev('click')); };
+  function serializza(x) {
+    if (x.nodeType === 3) return x.data.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    return '<' + x.localName + (x.id ? ' id="' + x.id + '"' : '') + (x._cls.length ? ' class="' + x._cls.join(' ') + '"' : '') + '>' + x.childNodes.map(serializza).join('') + '</' + x.localName + '>';
+  }
+  function crea(tag) {
+    const el = new El(tag);
+    if (el.localName === 'audio') rendiAudio(el);
+    if (el.localName === 'iframe') el._suAttr = (n, v) => { if (n === 'src') W.dopo(() => manda(el, new Ev('load', {bubbles: false})), 200); };
+    return el;
+  }
+  function analizza(h, radice) {
+    const pila = [radice];
+    const re = new RegExp(RE_TAG.source, 'g');
+    let x;
+    while ((x = re.exec(h))) {
+      const top = pila[pila.length - 1];
+      if (x[1]) { const t = x[1].toLowerCase(); for (let k = pila.length - 1; k > 0; k--) if (pila[k].localName === t) { pila.length = k; break; } continue; }
+      if (x[2]) {
+        const el = crea(x[2]);
+        const ra = new RegExp(RE_ATTR.source, 'g');
+        let a;
+        while ((a = ra.exec(x[3] || ''))) el.setAttribute(a[1], decodifica(a[2] != null ? a[2] : a[3] != null ? a[3] : a[4] != null ? a[4] : ''));
+        top.appendChild(el);
+        if (!x[4] && !VUOTI.test(x[2])) pila.push(el);
+        continue;
+      }
+      if (x[5]) { top.appendChild(new Testo(decodifica(x[5]))); continue; }
+      if (x[0] === '<') top.appendChild(new Testo('<'));
+    }
+  }
+  W.analizza = analizza;
+
+  /* ---------- eventi ---------- */
+  function Ev(tipo, o) { this.type = tipo; this.bubbles = true; this.defaultPrevented = false; this._stop = false; if (o) Object.keys(o).forEach(k => { this[k] = o[k]; }); }
+  Ev.prototype.preventDefault = function () { this.defaultPrevented = true; };
+  Ev.prototype.stopPropagation = function () { this._stop = true; };
+  Ev.prototype.stopImmediatePropagation = function () { this._stop = true; };
+  W.Ev = Ev;
+  function aggiungi(t, tipo, f, o) {
+    if (typeof f !== 'function') return;
+    const c = o === true || !!(o && o.capture), l = t._asc[tipo] = t._asc[tipo] || [];
+    if (!l.some(x => x.f === f && x.c === c)) l.push({f, c});
+  }
+  function togli(t, tipo, f, o) { const c = o === true || !!(o && o.capture); if (t._asc[tipo]) t._asc[tipo] = t._asc[tipo].filter(x => !(x.f === f && x.c === c)); }
+  function sentono(n, ev, c) {
+    if (ev._stop) return;
+    const l = (n._asc[ev.type] || []).filter(x => x.c === c);
+    ev.currentTarget = n;
+    for (const x of l) {
+      try { x.f.call(n, ev); } catch (e) { W.eccezione('evento ' + ev.type, e); }
+      W.drena();
+      if (ev._stop) return;
+    }
+  }
+  function manda(target, ev) {
+    ev.target = target;
+    const via = [];
+    for (let x = target; x; x = x.parentNode) via.push(x);
+    if (via[via.length - 1] === D && target !== G) via.push(G);
+    for (let k = via.length - 1; k >= 1; k--) sentono(via[k], ev, true);
+    sentono(target, ev, true); sentono(target, ev, false);
+    if (ev.bubbles) for (let k = 1; k < via.length; k++) sentono(via[k], ev, false);
+  }
+  W.manda = manda;
+
+  /* ---------- document e window ---------- */
+  const D = new El('#document');
+  D.nodeType = 9;
+  const html = crea('html'), head = crea('head'), body = crea('body');
+  D.appendChild(html); html.appendChild(head); html.appendChild(body);
+  D.documentElement = html; D.body = body; D.head = head; D.readyState = 'loading';
+  Object.defineProperty(D, 'hidden', {get: () => W.nascosta});
+  Object.defineProperty(D, 'visibilityState', {get: () => (W.nascosta ? 'hidden' : 'visible')});
+  D.getElementById = id => {
+    const pila = [html];
+    while (pila.length) {
+      const x = pila.pop();
+      if (x.id === id) return x;
+      for (let k = x.childNodes.length - 1; k >= 0; k--) if (x.childNodes[k].nodeType === 1) pila.push(x.childNodes[k]);
+    }
+    return null;
+  };
+  D.createElement = t => crea(t);
+  D.createTextNode = t => new Testo(String(t));
+  const MS = {handlers: {}, metadata: null, playbackState: 'none', pos: [],
+    setActionHandler(a, f) { this.handlers[a] = f || null; }, setPositionState(p) { this.pos.push(p); if (this.pos.length > 200) this.pos.splice(0, 100); }};
+  const AS = {type: '', _asc: [], get state() { return W.sessione === 'interrupted' ? 'interrupted' : 'active'; }, addEventListener(t, f) { if (t === 'statechange') this._asc.push(f); }};
+  const N = {
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone', maxTouchPoints: 5, language: 'it-IT', onLine: true, mediaSession: MS, audioSession: AS,
+    mediaDevices: {_asc: [], addEventListener(t, f) { this._asc.push(f); }},
+    serviceWorker: {registrati: [], _asc: [], register(u) { this.registrati.push(u); return P.resolve({}); }, getRegistration: () => P.resolve(null),
+      addEventListener(t, f) { this._asc.push(f); }, startMessages() { }},
+    clipboard: {writeText: t => { W.appunti = t; return P.resolve(); }},
+    sendBeacon: (u, b) => { W.diarioCloud.push(u); return true; }
+  };
+  function MediaMetadataF(x) { Object.keys(x || {}).forEach(k => { this[k] = x[k]; }); }
+  let nUuid = 0;
+  const G = {
+    document: D, navigator: N, localStorage: LS, indexedDB: IDB, MediaMetadata: MediaMetadataF, innerHeight: 844, innerWidth: 390, scrollY: 0,
+    crypto: {randomUUID: () => '00000000-0000-4000-8000-' + String(++nUuid).padStart(12, '0'), getRandomValues: b => { for (let k = 0; k < b.length; k++) b[k] = (k * 37 + nUuid * 11) & 255; return b; }},
+    location: {href: PAGINA + (o.search || ''), protocol: 'https:', hostname: 'mac.esempio.ts.net', host: 'mac.esempio.ts.net', origin: ORIGINE,
+      pathname: '/musica/', search: o.search || '', hash: '', reload() { W.ricaricata++; }},
+    history: {pushState(s) { W.storia.push(s); }, replaceState() { }},
+    setTimeout, clearTimeout, setInterval, clearInterval: clearTimeout, requestAnimationFrame, cancelAnimationFrame,
+    scrollTo(a, b) { G.scrollY = typeof a === 'object' && a ? +a.top || 0 : +b || 0; },
+    open(u) { W.aperte.push(u); return null; },
+    _asc: {}, addEventListener(t, f, o) { aggiungi(G, t, f, o); }, removeEventListener(t, f, o) { togli(G, t, f, o); },
+    dispatchEvent(ev) { manda(G, ev); return true; }
+  };
+  W.G = G; W.D = D; W.ms = MS; W.N = N;
+
+  /* ---------- il lettore audio, come su iPhone (vedi test_motore.js) ---------- */
+  const udibile = x => !x.paused && x.readyState >= 3 && !x.muted && !x._stallo && W.sessione !== 'interrupted';
+  W.udibile = udibile;
+  // come nella specifica HTML: l'evento e poi, nello stesso compito, le promesse di play() (prima «playing», poi il then)
+  function compitoAudio(el, tipo, poi) {
+    W.compito(() => {
+      if (tipo) { if (tipo === 'ended') W.inEnded = true; try { manda(el, new Ev(tipo, {bubbles: false})); } finally { W.inEnded = false; } }
+      if (poi) poi();
+    });
+  }
+  function rifiutaAttese(el, nome) { const a = el._attese; el._attese = []; a.forEach(pr => pr.ko(errore(nome, nome))); }
+  function reteAudio(u) {
+    if (/^blob:/.test(u)) {
+      const b = W.blobs.get(u);
+      return b ? {latenza: 20, esito: 'ok', durata: b._durata || 10} : {latenza: 20, esito: 'errore'};
+    }
+    let x = /^api\/musica\/file\/([^?#]+)$/.exec(u);
+    if (x) {
+      const b = W.brani.get(decodeURIComponent(x[1]));
+      if (W.rete.mac === 'giu') return {esito: 'muto'};
+      return W.rete.mac === 'errore' || !b ? {latenza: 200, esito: 'errore'} : {latenza: 250, esito: 'ok', durata: b.duration, dove: 'mac'};
+    }
+    x = /^https:\/\/cloud\.esempio\/file\/([^?#]+)\?g=/.exec(u);
+    if (x) {
+      if (W.rete.cloud === 'giu') return {esito: 'muto'};
+      const sid = decodeURIComponent(x[1]), b = W.brani.get(sid);
+      return W.rete.cloud === 'errore' || !b || !W.cloudBrani.has(sid) ? {latenza: 300, esito: 'errore'} : {latenza: 600, esito: 'ok', durata: b.duration, dove: 'cloud'};
+    }
+    if (/^https?:\/\//.test(u)) return {latenza: 300, esito: 'ok', durata: o.durataEsterni || 600};
+    return {latenza: 50, esito: 'errore'};
+  }
+  function caricaAudio(el, u) {
+    const g = ++el._gen;
+    rifiutaAttese(el, 'AbortError');
+    el._src = u; el.paused = true; el.readyState = 0; el._t = 0; el._seek = null; el.duration = NaN; el.ended = false;
+    el.error = null; el._stalloA = null; el._stallo = false; el._dove = '';
+    compitoAudio(el, 'emptied');
+    if (!u) return;
+    const r = reteAudio(u);
+    if (r.esito === 'muto') return;
+    W.dopo(() => {
+      if (el._gen !== g) return;
+      if (r.esito === 'errore') { el.error = {code: 4}; compitoAudio(el, 'error'); rifiutaAttese(el, 'NotSupportedError'); return; }
+      el.duration = r.durata; el.readyState = 1; el._dove = r.dove || '';
+      if (el._seek != null) { el._t = Math.min(el._seek, r.durata); el._seek = null; }
+      compitoAudio(el, 'loadedmetadata');
+      el.readyState = 4; compitoAudio(el, 'canplay');
+      if (!el.paused) { const a = el._attese; el._attese = []; compitoAudio(el, 'playing', () => a.forEach(pr => pr.ok())); }
+    }, r.latenza);
+  }
+  function giocaAudio(el) {
+    let pr = null;
+    const p = new P((ok, ko) => { pr = {ok, ko}; });
+    if (!el._src) { pr.ko(errore('NotSupportedError', 'senza sorgente')); return p; }
+    const attiva = W.audio.some(udibile);
+    const permesso = W.inGesto || (el._sbloccato && (!W.nascosta || attiva || W.inEnded || W.ora < W.consentiFino || !el.paused));
+    if (W.sessione === 'interrupted' || !permesso) { pr.ko(errore('NotAllowedError', 'serve un tocco')); return p; }
+    if (W.inGesto) el._sbloccato = true;
+    if (el.ended) { el._t = 0; el.ended = false; }
+    const eraFermo = el.paused;
+    if (el.paused) { el.paused = false; compitoAudio(el, 'play'); }
+    if (el.readyState >= 3) compitoAudio(el, eraFermo ? 'playing' : null, () => pr.ok()); else el._attese.push(pr);
+    return p;
+  }
+  function rendiAudio(el) {
+    Object.assign(el, {_src: '', paused: true, ended: false, _t: 0, duration: NaN, readyState: 0, error: null, loop: false, muted: false,
+      volume: 1, _attese: [], _gen: 0, _sbloccato: false, _stalloA: null, _stallo: false, _seek: null, _dove: ''});
+    Object.defineProperty(el, 'src', {get() { return el._src; }, set(u) { caricaAudio(el, String(u || '')); }});
+    Object.defineProperty(el, 'currentTime', {get() { return el._t; }, set(v) {
+      v = +v || 0;
+      if (el.readyState === 0) { el._seek = v; return; }
+      el._t = Math.max(0, Math.min(v, el.duration || v)); el.ended = false;
+      if (el._stallo && el._stalloA != null && el._t < el._stalloA) { el._stallo = false; el.readyState = 4; }
+      compitoAudio(el, 'seeked');
+    }});
+    el._suAttr = (n, v) => { if (n === 'src') caricaAudio(el, v); if (n === 'loop') el.loop = true; };
+    el.removeAttribute = n => { if (n === 'src') caricaAudio(el, ''); else E.removeAttribute.call(el, n); };
+    el.play = () => giocaAudio(el);
+    el.pause = () => { if (!el.paused) { el.paused = true; compitoAudio(el, 'pause'); rifiutaAttese(el, 'AbortError'); } };
+    W.audio.push(el);
+  }
+  function scorri(el) {
+    if (el.paused || el.readyState < 3 || W.sessione === 'interrupted') return;
+    if (el._stalloA != null && el._t >= el._stalloA) { if (!el._stallo) { el._stallo = true; el.readyState = 2; compitoAudio(el, 'waiting'); } return; }
+    el._t += DT / 1000;
+    if (el.duration && el._t >= el.duration) {
+      if (el.loop) { el._t = 0; compitoAudio(el, 'seeked'); }
+      else { el._t = el.duration; el.ended = true; el.paused = true; compitoAudio(el, 'pause'); compitoAudio(el, 'ended'); }
+    }
+  }
+
+  /* ---------- il Mac e il cloud finti ---------- */
+  W.catalogo = () => Array.from(W.brani.values()).map(b => Object.assign({}, b, {cover: b.cover || undefined}));
+  W.fileMac = b => { const f = new BlobF([], {type: 'audio/mpeg'}); f.size = b.size || 1000; f._durata = b.duration; f._sid = String(b.id); return f; };
+  const json = (stato, j, testa) => ({dove: 'mac', stato, json: j, testa});
+  // un'attesa lunga (25 s), una per tipo (i comandi e le chiamate): finisce prima se arriva un comando. Una nuova attesa
+  // dello stesso tipo prende il posto della vecchia, che riceve subito la sua risposta vuota
+  function attesaLunga(cb, vuota) {
+    const comandi = vuota === undefined, tipo = comandi ? 'poll' : 'pollChiamate', vuoto = () => json(200, comandi ? {comandi: []} : vuota);
+    const vecchia = W[tipo];
+    if (vecchia) { W.annulla(vecchia.t); W[tipo] = null; W.dopo(() => vecchia.cb(vuoto()), 0); }
+    if (comandi && W.comandiCoda.length) { const c = W.comandiCoda.splice(0); W.dopo(() => cb(json(200, {comandi: c})), 30); return; }
+    const p = {cb};
+    p.t = W.dopo(() => { if (W[tipo] === p) W[tipo] = null; if (W.rete.mac === 'ok') cb(vuoto()); }, 25000);
+    W[tipo] = p;
+  }
+  W.manda1 = c => {   // un comando da un altro dispositivo, per questo
+    if (W.poll && W.rete.mac === 'ok') { const p = W.poll; W.poll = null; W.annulla(p.t); W.dopo(() => p.cb(json(200, {comandi: [c]})), 30); }
+    else W.comandiCoda.push(c);
+  };
+  function instrada(metodo, u, corpo) {
+    let x;
+    if (u.indexOf(CLOUD) === 0) {
+      const p = u.slice(CLOUD.length);
+      if (/^disponibili\?g=/.test(p)) return {dove: 'cloud', stato: 200, json: {brani: Array.from(W.cloudBrani)}};
+      if (/^diario\?g=/.test(p)) { W.diarioCloud.push(corpo); return {dove: 'cloud', stato: 200, json: {ok: true}}; }
+      W.sconosciute.push(metodo + ' ' + u);
+      return {dove: 'cloud', stato: 404, json: {errore: 'non c\'è'}};
+    }
+    if (/^[a-z]+:/i.test(u)) { W.sconosciute.push(metodo + ' ' + u); return {dove: 'fuori', stato: 404}; }   // nessun sito esterno
+    if (u === 'index.html' && metodo === 'HEAD') return {dove: 'mac', stato: 200, testa: {'last-modified': W.versione, 'content-length': '20000'}};
+    if (u === 'api/musica/catalogo') return json(200, {brani: W.catalogo(), aggiornato: W.aggiornato, indirizzo: ''}, {etag: '"c' + W.vCat + '"'});
+    if ((x = /^api\/musica\/file\/([^?]+)$/.exec(u))) {
+      const b = W.brani.get(decodeURIComponent(x[1]));
+      return b ? {dove: 'mac', stato: 200, blob: W.fileMac(b), testa: {'content-length': String(b.size || 1000)}} : json(404, {});
+    }
+    if ((x = /^api\/musica\/copertina\/([^?]+)\?lato=(160|320|640)$/.exec(u))) { const f = new BlobF(['jpg'], {type: 'image/jpeg'}); return {dove: 'mac', stato: 200, blob: f}; }
+    if (u.indexOf('api/extra/') !== 0) { W.sconosciute.push(metodo + ' ' + u); return json(404, {}); }
+    const p = u.slice('api/extra/'.length);
+    let c = null;
+    try { c = corpo ? JSON.parse(corpo) : null; } catch (e) { c = corpo; }
+    if (p === 'io') return json(200, {ruolo: W.ruolo, persona: W.ruolo ? {nome: 'Samuele'} : null, nuove: {}, stesso_mac: false});
+    if ((x = /^dispositivi\/([\w-]+)\/stato$/.exec(p)) && metodo === 'POST') { W.stati.push(c); if (W.stati.length > 400) W.stati.splice(0, 200); return json(200, {ok: true, comandi: []}); }
+    if (/^dispositivi\/[\w-]+\/comandi\?attesa=25$/.test(p)) return {dove: 'mac', attesa: cb => attesaLunga(cb)};
+    if (p === 'dispositivi') return json(200, {dispositivi: W.altri});
+    if ((x = /^dispositivi\/([\w-]+)\/comando$/.exec(p)) && metodo === 'POST') { W.comandiAltri.push(Object.assign({a: x[1]}, c)); return json(200, {ok: true}); }
+    if (p === 'liste' && metodo === 'POST') { W.listeInviate.push(c); return json(200, {seq: ++W.seqListe, playlist: W.listeDalMac || [], alias: {}}); }
+    if (p === 'playlist') return json(200, {playlist: []});
+    if (p === 'tematiche') return json(200, {gruppi: []});
+    if ((x = /^testi\/([^?]+)(\?.*)?$/.exec(p))) { const sid = decodeURIComponent(x[1]); W.chiestiTesti.push(sid); return json(200, W.testi[sid] || {stato: 'nessuno'}); }
+    if (/^testi\?titolo=/.test(p)) return json(200, {stato: 'nessuno'});
+    if (p === 'ascoltati' && metodo === 'POST') { W.ascolti.push(c); return json(200, {ok: true}); }
+    if (p === 'cloud/gettone') return json(200, {gettone: 'g-prova', url: CLOUD, scade: Math.floor((BASE + W.ora) / 1000) + 90 * 86400});
+    if (p === 'caricamenti') return json(200, {brani: []});
+    if ((x = /^chiamate\/attendi\?disp=[\w-]+(&dopo=\d+&attesa=25)?$/.exec(p))) return x[1] ? {dove: 'mac', attesa: cb => attesaLunga(cb, {seq: 1, chiamate: []})} : json(200, {seq: 1, chiamate: []});
+    W.sconosciute.push(metodo + ' ' + u);
+    return json(404, {errore: 'non c\'è'});
+  }
+  function risposta(rr) {
+    const testa = {};
+    Object.keys(rr.testa || {}).forEach(k => { testa[k.toLowerCase()] = String(rr.testa[k]); });
+    if (rr.json !== undefined && !testa['content-type']) testa['content-type'] = 'application/json; charset=utf-8';
+    if (rr.blob && !testa['content-type']) testa['content-type'] = rr.blob.type || 'application/octet-stream';
+    return {ok: rr.stato >= 200 && rr.stato < 300, status: rr.stato, statusText: '', body: null,
+      headers: {get: k => { const v = testa[String(k).toLowerCase()]; return v === undefined ? null : v; }},
+      json: () => (rr.json !== undefined ? P.resolve(JSON.parse(JSON.stringify(rr.json))) : P.reject(errore('SyntaxError', 'non è JSON'))),
+      text: () => P.resolve(rr.json !== undefined ? JSON.stringify(rr.json) : ''),
+      blob: () => P.resolve(rr.blob || new BlobF([], {}))};
+  }
+  const statoRete = dove => (dove === 'mac' ? W.rete.mac : dove === 'cloud' ? W.rete.cloud : 'ok');
+  function fetchF(url, opt) {
+    opt = opt || {};
+    const metodo = String(opt.method || 'GET').toUpperCase(), u = String(url);
+    W.richieste.push(metodo + ' ' + u);
+    if (W.richieste.length > 3000) W.richieste.splice(0, 1500);
+    return new P((ok, ko) => {
+      let finita = false;
+      const fine = f => { if (!finita) { finita = true; f(); } };
+      const sig = opt.signal;
+      if (sig) {
+        if (sig.aborted) { ko(errore('AbortError', 'interrotta')); return; }
+        sig.addEventListener('abort', () => fine(() => ko(errore('AbortError', 'interrotta'))));
+      }
+      let rr;
+      try { rr = instrada(metodo, u, opt.body); } catch (e) { W.eccezione('server finto', e); rr = json(500, {}); }
+      const st = statoRete(rr.dove);
+      if (st === 'giu') return;
+      if (st === 'errore') { W.dopo(() => fine(() => ko(errore('TypeError', 'Load failed'))), 80); return; }
+      if (rr.attesa) { rr.attesa(x => fine(() => ok(risposta(x)))); return; }
+      W.dopo(() => { if (statoRete(rr.dove) !== 'giu') fine(() => ok(risposta(rr))); }, rr.dove === 'cloud' ? 120 : 40);
+    });
+  }
+
+  /* ---------- caricare l'app ---------- */
+  const NOMI = ['window', 'Promise', '__co', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame',
+    'cancelAnimationFrame', 'fetch', 'AbortController', 'URL', 'URLSearchParams', 'Blob', 'Response', 'ReadableStream', 'Date',
+    'navigator', 'document', 'location', 'localStorage', 'indexedDB', 'history', 'crypto', 'MediaMetadata', 'console'];
+  const VALORI = [G, P, __co, setTimeout, clearTimeout, setInterval, clearTimeout, requestAnimationFrame, cancelAnimationFrame,
+    fetchF, AbortControllerF, URLF, URLSearchParamsF, BlobF, undefined, undefined, DateF, N, D, G.location, LS, IDB, G.history,
+    G.crypto, MediaMetadataF, {log() { }, warn() { }, error() { }}];
+  W.carica = () => {
+    const pagina = leggi(dir + '/index.html');
+    const corpo = /<body[^>]*>([\s\S]*)<\/body>/i.exec(pagina);
+    if (!corpo) throw new Error('index.html senza <body>');
+    analizza(corpo[1], body);
+    const script = [], re = /<script src="(app\/[a-z]+\.js)\?v=[\w-]+"><\/script>/g;
+    let x;
+    while ((x = re.exec(pagina))) script.push(x[1]);
+    if (!script.length) throw new Error('index.html senza gli script dell\'app');
+    W.script = script;
+    W.L = D.getElementById('au'); W.P = D.getElementById('auP');
+    for (const s of script) {
+      const src = TRASFORMATI[s] || (TRASFORMATI[s] = trasforma(leggi(dir + '/' + s), s));
+      let f;
+      try { f = new Function(NOMI.join(','), src); } catch (e) { throw new Error(s + ' (trasformato) non si legge: ' + e.message); }
+      try { f.apply(undefined, VALORI); } catch (e) { W.eccezione('caricando ' + s, e); }
+      W.drena(); giraCompiti();
+    }
+    W.A = G.A;
+    if (o.primaDellAvvio) o.primaDellAvvio(G);
+    D.readyState = 'interactive';
+    manda(D, new Ev('DOMContentLoaded'));
+    W.drena(); giraCompiti();
+    D.readyState = 'complete';
+    W.m = G.A.motore;
+    if (W.m) W.m.su('suona', () => { const id = W.m.stato().id; if (W.suonati[W.suonati.length - 1] !== id) W.suonati.push(id); });
+    return W;
+  };
+
+  /* ---------- il tempo e quello che fa la persona ---------- */
+  function sveglia() { if (W.sospesa) { W.sospesa = false; W.silenzio = 0; } }
+  function passo() {
+    W.ora += DT;
+    W.audio.forEach(scorri);
+    const st = W.m && W.m.stato();
+    if (st && st.voluta && !st.interrotta && !st.serveTocco) {
+      if (udibile(W.L)) { W.bucoMax = Math.max(W.bucoMax, W.buco); W.buco = 0; } else W.buco += DT;
+    } else { W.bucoMax = Math.max(W.bucoMax, W.buco); W.buco = 0; }
+    if (W.P && udibile(W.P) && W.nascosta) W.ponteMs += DT;
+    if (W.nascosta && !W.audio.some(udibile)) {
+      W.silenzio += DT;
+      if (W.silenzio >= 10000 && !W.sospesa) { W.sospesa = true; W.sospensioni++; }
+    } else W.silenzio = 0;
+    if (W.sospesa) return;
+    giraCompiti(); giraTimer(); giraRaf(); giraCompiti();
+  }
+  W.avanza = ms => { const fine = W.ora + ms; while (W.ora < fine) passo(); };
+  W.finche = (cond, max) => { const da = W.ora; while (!cond()) { if (W.ora - da >= max) return -1; passo(); } return W.ora - da; };
+  W.buchi = () => Math.max(W.bucoMax, W.buco);
+  W.azzeraBuchi = () => { W.bucoMax = 0; W.buco = 0; };
+  W.$ = id => D.getElementById(id);
+  W.uno = s => D.querySelector(s);
+  W.tutti = s => D.querySelectorAll(s);
+  W.testo = s => { const e = typeof s === 'string' ? D.querySelector(s) : s; return e ? e.textContent.replace(/\s+/g, ' ').trim() : ''; };
+  W.riga = id => D.querySelector('#view .trk[data-id="' + id + '"]');
+  W.tocca = x => {
+    const el = typeof x === 'string' ? D.querySelector(x) : x;
+    if (!el) throw new Error('niente da toccare: ' + x);
+    sveglia();
+    W.inGesto = true;
+    try {
+      const t = [{clientX: 100, clientY: 300}];
+      manda(el, new Ev('touchstart', {touches: t, changedTouches: t}));
+      manda(el, new Ev('touchend', {touches: [], changedTouches: t}));
+      manda(el, new Ev('click', {clientX: 100, clientY: 300}));
+    } finally { W.inGesto = false; }
+    giraCompiti();
+  };
+  W.voce = t => {   // una voce della scheda delle azioni aperta
+    const v = W.tutti('#sheetC .sv').find(b => b.textContent.indexOf(t) >= 0);
+    if (!v) throw new Error('nella scheda non c\'è «' + t + '»: ' + W.tutti('#sheetC .sv').map(b => b.textContent).join(' | '));
+    W.tocca(v);
+  };
+  W.scrivi = (s, v) => { const el = D.querySelector(s); el.value = v; manda(el, new Ev('input')); };
+  W.nascondi = () => { W.nascosta = true; manda(D, new Ev('visibilitychange')); giraCompiti(); };
+  W.mostra = () => { W.nascosta = false; sveglia(); manda(D, new Ev('visibilitychange')); giraCompiti(); };
+  W.schermata = (a, d) => {   // un tasto della schermata bloccata (o delle cuffie, dell'auto)
+    sveglia();
+    const h = MS.handlers[a];
+    if (!h) throw new Error('la schermata bloccata non ha il tasto «' + a + '»');
+    W.inGesto = true;
+    try { h(d || {}); W.drena(); } catch (e) { W.eccezione('schermata ' + a, e); } finally { W.inGesto = false; }
+    giraCompiti();
+  };
+  W.indietro = () => { if (W.storia.length) { W.storia.pop(); manda(G, new Ev('popstate', {bubbles: false})); giraCompiti(); } };
+  W.cadeMac = buffer => {
+    W.rete.mac = 'giu';
+    if (W.poll) { W.annulla(W.poll.t); W.poll = null; }
+    W.audio.forEach(e => { if (/^api\/musica\/file\//.test(e._src)) e._stalloA = e._t + (buffer == null ? 2 : buffer); });
+  };
+  W.suona = () => udibile(W.L);
+  W.id = () => W.m.stato().id;
+  W.diario = e => W.A.diarioUltime(400).filter(x => x.e === e);
+  W.ultimeVoci = n => W.A.diarioUltime(n || 30).map(v => {
+    const r = Object.keys(v).filter(k => k !== 'ora' && k !== 'e').map(k => k + '=' + (typeof v[k] === 'object' ? JSON.stringify(v[k]) : v[k])).join(' ');
+    return v.ora.slice(6) + ' ' + v.e + (r ? ' ' + r.slice(0, 120) : '');
+  }).join(' | ');
+  return W;
+}
+
+/* ================= 3. le prove ================= */
+function run(argv) {
+  const dir = String(argv[0] || '..').replace(/\/$/, '');
+  const prove = [];
+  let ultimo = null;
+  const ok = (c, msg) => { if (!c) { const e = new Error(msg); e.name = 'Prova'; throw e; } };
+  const prova = (nome, f) => prove.push([nome, f]);
+  const nuovo = o => (ultimo = mondo(dir, o));
+  const NON_TUTTO = {'am-tutto': false, 'am-tutto-2': true};
+  const stato = W => JSON.stringify(W.m.stato(), (k, v) => (k === 'coda' || k === 'orig' ? undefined : v)).slice(0, 300);
+  const metaDi = b => ({fav: false, plays: 0, last: 0, id: 'r' + b.id, sid: String(b.id), remote: true, src: 'srv|' + b.id, title: b.title,
+    artist: b.artist, album: b.album, albumArtist: b.albumArtist || '', track: b.track || 0, disc: 0, year: '', genre: '', duration: b.duration,
+    added: b.added, size: b.size, compilation: false, cover: b.cover ? 's:' + b.cover : null});
+  function memoriaCon(meta, files, ls) {   // un telefono che ha già usato l'app
+    const dati = new Map(meta.map(m => [m.id, m])), file = new Map();
+    Object.keys(files || {}).forEach(k => { file.set(k, files[k]); });
+    const mem = {ls: new Map(), idb: {'atlante-musica': {ver: 1, stores: {meta: {keyPath: 'id', dati}, files: {keyPath: null, dati: file},
+      covers: {keyPath: 'key', dati: new Map()}, playlists: {keyPath: 'id', dati: new Map()}}}}};
+    Object.keys(ls || {}).forEach(k => mem.ls.set(k, JSON.stringify(ls[k])));
+    return mem;
+  }
+  // nessun errore nascosto: eccezioni, errori nel diario, promesse rifiutate senza nessuno che se ne occupa, richieste sconosciute
+  function pulito(W, attesi) {
+    attesi = attesi || [];
+    W.drena();
+    ok(!W.eccezioni.length, 'eccezioni: ' + W.eccezioni.slice(0, 3).map(x => x.dove + ': ' + x.msg).join(' || '));
+    const err = W.A.diarioUltime(400).filter(v => /^errore|guardiano: errore/.test(v.e) && !attesi.some(a => v.e === a.e && (!a.passo || v.passo === a.passo)));
+    ok(!err.length, 'errori nel diario: ' + JSON.stringify(err.slice(0, 3)));
+    const rif = Array.from(W.nonGestite).map(p => p._v).filter(e => !(e && e.finto));
+    ok(!rif.length, 'promesse rifiutate e lasciate lì: ' + rif.slice(0, 3).map(e => String((e && e.stack) || e).slice(0, 300)).join(' || '));
+    ok(!W.sconosciute.length, 'richieste che il Mac non conosce: ' + W.sconosciute.slice(0, 5).join(', '));
+  }
+  // niente di quello che arriva da fuori diventa codice: nessun attributo on…, nessuno script o indirizzo javascript:
+  function sicura(W, dove) {
+    const pila = [W.D.body], male = [];
+    while (pila.length) {
+      const x = pila.pop();
+      if (x.nodeType !== 1) continue;
+      Object.keys(x._a).forEach(a => { if (/^on/i.test(a)) male.push(x.localName + '[' + a + ']'); });
+      if (x.localName === 'script' && !/^app\/[a-z]+\.js\?v=|^x\/posizione\.js$/.test(x._a.src || '')) male.push('script ' + (x._a.src || x.textContent.slice(0, 30)));
+      ['src', 'href'].forEach(a => { if (/^\s*javascript:/i.test(x._a[a] || '')) male.push(x.localName + '[' + a + '=javascript:]'); });
+      if (x.localName === 'img' && x._a.src === 'x') male.push('img src=x');
+      for (let k = 0; k < x.childNodes.length; k++) pila.push(x.childNodes[k]);
+    }
+    ok(!male.length, 'codice entrato nella pagina (' + dove + '): ' + male.slice(0, 5).join(', '));
+  }
+  const apriBrani = W => { W.tocca('#tabs button[data-t="libreria"]'); W.tocca('#view [data-a="vai"][data-p="brani"]'); W.avanza(100); };
+
+  prova('si apre subito e suona dal Mac; schermata bloccata con titolo, copertina e tasti', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    W.avanza(100);
+    ok(W.testo('#view h1') === 'Libreria', 'dopo 0,1 s la Libreria non c\'è: «' + W.testo('#view').slice(0, 80) + '»');
+    W.avanza(1200);
+    ok(/Mac collegato · 6 brani/.test(W.testo('#statoLib')), 'stato della libreria: «' + W.testo('#statoLib') + '»');
+    ok(/Aggiunti di recente/.test(W.testo('#view')), 'la Libreria non mostra gli album: «' + W.testo('#view').slice(0, 120) + '»');
+    apriBrani(W);
+    ok(W.tutti('#view .trk').length === 6, 'righe in «Brani»: ' + W.tutti('#view .trk').length);
+    W.tocca(W.riga('r3'));
+    ok(W.finche(() => W.suona() && W.id() === 'r3', 1500) >= 0, 'Cielo non suona: ' + stato(W));
+    ok(W.L.src === 'api/musica/file/3', 'non suona dal Mac: ' + W.L.src);
+    ok(!W.$('mini').hidden && W.testo('#miniT') === 'Cielo', 'il lettore piccolo non mostra il brano');
+    const md = W.ms.metadata || {};
+    ok(md.title === 'Cielo' && md.artist === 'Lucio Dalla' && md.album === 'Due', 'schermata bloccata: ' + JSON.stringify(md));
+    ok(md.artwork && md.artwork[0] && md.artwork[0].src === PAGINA + 'api/musica/copertina/2.jpg?lato=640', 'copertina: ' + JSON.stringify(md.artwork));
+    ok(W.ms.playbackState === 'playing', 'stato della schermata bloccata: ' + W.ms.playbackState);
+    ['play', 'pause', 'nexttrack', 'previoustrack', 'seekto'].forEach(a => ok(typeof W.ms.handlers[a] === 'function', 'manca il tasto «' + a + '»'));
+    ok(W.finche(() => W.id() === 'r4' && W.suona(), 40000) >= 0, 'dopo Cielo non arriva Duna: ' + stato(W));
+    ok(W.ascolti.some(x => x.ascolti.some(a => a.brano === '3')), 'l\'ascolto di Cielo non è arrivato al Mac');
+    ok(W.A.lib.saved.has('r3') && W.A.lib.saved.has('r4'), 'il brano ascoltato e i prossimi non sono sul telefono');
+    W.tocca('#miniPP');
+    W.avanza(300);
+    ok(!W.suona() && !W.m.stato().voluta && W.ms.playbackState === 'paused', 'pausa dal lettore piccolo: ' + stato(W));
+    pulito(W);
+  });
+
+  prova('archivio del telefono bloccato: l\'interfaccia compare in 1,5 s e la musica suona dal Mac', () => {
+    const mem = memoriaCon([Object.assign(metaDi(BRANI[1]), {fav: true, plays: 7})], {}, NON_TUTTO);
+    const W = nuovo({memoria: mem, idbMuto: true}).carica();
+    W.avanza(300);
+    W.avanza(1300);
+    ok(W.testo('#view h1') === 'Libreria', 'dopo 1,6 s niente interfaccia: «' + W.testo('#view').slice(0, 80) + '»');
+    W.avanza(700);
+    ok(/Aggiunti di recente/.test(W.testo('#view')), 'il catalogo del Mac non si vede: «' + W.testo('#view').slice(0, 120) + '»');
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    ok(W.finche(() => W.suona() && W.id() === 'r1', 1500) >= 0, 'Alba non suona: ' + stato(W));
+    W.avanza(8000);
+    ok(W.diario('archivio lento: parto senza').length === 1, 'l\'archivio lento non è nel diario');
+    ok(W.suona(), 'la musica si è fermata aspettando l\'archivio');
+    W.apriArchivio();
+    W.avanza(1000);
+    ok(W.diario('archivio aperto in ritardo').length === 1, 'l\'archivio aperto in ritardo non è nel diario');
+    const t = W.A.lib.brano('r2');
+    ok(t && t.fav && t.plays === 7, 'preferito e ascolti salvati sul telefono persi: ' + JSON.stringify(t));
+    ok(W.archivio('atlante-musica', 'meta').size === 6, 'il catalogo non è stato salvato sul telefono: ' + W.archivio('atlante-musica', 'meta').size);
+    ok(W.suona(), 'la musica si è fermata');
+    pulito(W);
+  });
+
+  prova('archivio del telefono bloccato e Mac spento: la Libreria non resta su «Carico…» e lo dice', () => {
+    const mem = memoriaCon(BRANI.map(metaDi), {}, NON_TUTTO);
+    const W = nuovo({memoria: mem, idbMuto: true, mac: 'errore'}).carica();
+    W.avanza(3000);
+    ok(/Carico la libreria/.test(W.testo('#view')), 'all\'inizio: «' + W.testo('#view').slice(0, 120) + '»');
+    W.avanza(7000);   // l'archivio si arrende dopo 8 s
+    ok(/La musica sul telefono non si apre/.test(W.testo('#view')), 'dopo 10 s: «' + W.testo('#view').slice(0, 160) + '»');
+    W.apriArchivio();
+    W.avanza(1000);
+    ok(/Aggiunti di recente/.test(W.testo('#view')), 'aperto in ritardo, la musica sul telefono non si vede: «' + W.testo('#view').slice(0, 160) + '»');
+    pulito(W);
+  });
+
+  prova('Mac spento: suonano il cloud e il telefono, il brano che non c\'è lo dice e la musica continua', () => {
+    const ora = BASE / 1000;
+    const ls = Object.assign({'am-cloud': {url: CLOUD, g: 'g-prova', scade: ora + 80 * 86400, preso: BASE - 3600e3, disp: ['2', '3'], letto: BASE - 60e3, giu: 0},
+      'am-io': {ruolo: 'proprietario', persona: null}}, NON_TUTTO);
+    const f1 = {size: 3e6, type: 'audio/mpeg', _durata: 30};
+    const mem = memoriaCon(BRANI.map(metaDi), {r1: f1}, ls);
+    const W = nuovo({memoria: mem, mac: 'giu', cloudBrani: ['2', '3'], primaDellAvvio: G => { G.A.su('mac', su => { if (!su) annunci++; }); }});
+    let annunci = 0;
+    W.Blob.prototype.constructor = W.Blob;
+    Object.setPrototypeOf(f1, W.Blob.prototype);
+    W.carica();
+    W.avanza(500);
+    ok(/Mi collego al Mac/.test(W.testo('#statoLib')), 'all\'apertura: «' + W.testo('#statoLib') + '»');
+    apriBrani(W);
+    ok(W.tutti('#view .trk').length === 6, 'i brani sul telefono non si vedono: ' + W.tutti('#view .trk').length);
+    // toccato prima che si sappia che il Mac è spento: appena lo si sa, passa al cloud (non aspetta 12 s)
+    W.tocca(W.riga('r3'));
+    const ms = W.finche(() => W.suona() && W.id() === 'r3', 12000);
+    ok(ms >= 0 && W.ora < 10500, 'Cielo dal cloud arriva tardi (' + W.ora + ' ms): ' + stato(W));
+    ok(W.L.src.indexOf(CLOUD + 'file/3?g=g-prova') === 0, 'non suona dal cloud: ' + W.L.src);
+    W.tocca('#tabs button[data-t="libreria"]'); W.avanza(400);
+    ok(/Mac spento: suonano i brani sul telefono \(1\) e quelli nel cloud/.test(W.testo('#statoLib')), 'stato: «' + W.testo('#statoLib') + '»');
+    W.tocca('#view [data-a="vai"][data-p="brani"]'); W.avanza(100);
+    ok(W.riga('r4').classList.contains('muto') && !W.riga('r1').classList.contains('muto'), 'i brani che non suonano non sono segnati');
+    W.tocca(W.riga('r4'));
+    W.avanza(300);
+    ok(/non è sul telefono e il Mac non risponde/.test(W.testo('#toast')), 'nessun avviso per il brano che non c\'è: «' + W.testo('#toast') + '»');
+    ok(W.suona() && W.id() === 'r3', 'il tocco su un brano che non c\'è ha fermato la musica');
+    W.tocca(W.riga('r1'));
+    ok(W.finche(() => W.suona() && W.id() === 'r1', 1500) >= 0, 'il brano sul telefono non suona: ' + stato(W));
+    ok(/^blob:/.test(W.L.src), 'Alba non suona dal telefono: ' + W.L.src);
+    const md = W.ms.metadata || {};
+    ok(md.artwork && md.artwork[0] && md.artwork[0].src.indexOf(CLOUD + 'copertina/1.jpg?g=') === 0, 'copertina con il Mac spento: ' + JSON.stringify(md.artwork));
+    W.avanza(60000);   // le richieste al Mac continuano a fallire: «spento» si dice una volta, quando lo si scopre
+    ok(annunci === 1, 'il Mac spento annunciato ' + annunci + ' volte');
+    pulito(W);
+  });
+
+  prova('in un\'altra app e a schermo bloccato: la musica va avanti, la schermata bloccata la comanda', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    W.avanza(1300);
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    W.avanza(3000);
+    ok(W.suona(), 'non suona: ' + stato(W));
+    W.nascondi();
+    W.azzeraBuchi();
+    W.avanza(60000);
+    ok(W.suonati.slice(0, 3).join() === 'r1,r2,r3', 'brani suonati: ' + W.suonati.join());
+    ok(W.sospensioni === 0, 'iOS ha sospeso l\'app ' + W.sospensioni + ' volte mentre suonava');
+    ok(W.buchi() <= 1000, 'silenzio di ' + W.buchi() + ' ms tra i brani');
+    ok(W.ponteMs > 30000, 'il ponte ha suonato solo ' + W.ponteMs + ' ms con l\'app nascosta');
+    // nessun avviso ridisegna la pagina a schermo spento (il Mac che va e viene, il catalogo, le playlist, i download…)
+    ['catalogo', 'libreria', 'liste', 'preferito', 'io', 'copertina', 'download', 'coda', 'cloud'].forEach(e => W.A.emetti(e));
+    W.A.emetti('mac', false); W.A.emetti('mac', true);
+    W.avanza(1500);
+    ok(W.suona(), 'gli avvisi a schermo spento hanno fermato la musica: ' + stato(W));
+    ok(!W.scrittureNascoste.length, 'disegnato a schermo spento: ' + W.scrittureNascoste.slice(0, 5).join(', '));
+    ok((W.ms.metadata || {}).title === 'Cielo', 'schermata bloccata ferma a: ' + JSON.stringify(W.ms.metadata));
+    ok(W.stati.length && W.stati[W.stati.length - 1].stato.bloccato === true, 'al Mac non arriva che è in tasca');
+    W.schermata('pause');
+    W.avanza(500);
+    ok(!W.suona() && W.ms.playbackState === 'paused', 'pausa dalla schermata bloccata: ' + stato(W));
+    W.avanza(15000);
+    ok(W.sospesa, 'in pausa e nascosta iOS la sospende (qui no?)');
+    W.schermata('play');
+    ok(W.finche(() => W.suona(), 1500) >= 0, 'play dalla schermata bloccata (app sospesa): ' + stato(W));
+    W.schermata('nexttrack');
+    ok(W.finche(() => W.suona() && W.id() === 'r4', 1500) >= 0, 'avanti dalla schermata bloccata: ' + stato(W));
+    W.schermata('seekto', {seekTime: 12});
+    W.avanza(200);
+    ok(Math.abs(W.L.currentTime - 12.2) < 0.5, 'salto a 12 s dalla schermata bloccata: ' + W.L.currentTime);
+    W.schermata('previoustrack');
+    W.avanza(200);
+    ok(W.id() === 'r4' && W.L.currentTime < 1, 'indietro a metà brano non ricomincia il brano: ' + stato(W));
+    W.mostra();
+    W.avanza(500);
+    ok(W.testo('#miniT') === 'Duna' && /Brani/.test(W.testo('#view h1')), 'al ritorno la pagina non è aggiornata: ' + W.testo('#miniT'));
+    ok(parseFloat(W.$('miniBar').style.width) > 0, 'la barra del tempo non si muove');
+    pulito(W);
+  });
+
+  prova('comandata da un altro dispositivo, anche in tasca; e lei comanda gli altri', () => {
+    const IPAD = {id: 'ipad1', nome: 'iPad di casa', tipo: 'ipad', fa: 1, stato: {brano: {sid: '5', titolo: 'Eco', artista: 'Battiato', album: 'Tre',
+      copertina: PAGINA + 'api/musica/copertina/3.jpg?lato=320', durata: 40}, suona: true, t: 12, coda: ['5', '6'], da: 'Album', shuffle: false, repeat: 'off'}};
+    const W = nuovo({ls: NON_TUTTO, altri: [IPAD]}).carica();
+    W.avanza(1300);
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    W.avanza(2000);
+    W.nascondi();
+    W.avanza(2000);
+    W.manda1({azione: 'next'});
+    ok(W.finche(() => W.id() === 'r2' && W.suona(), 2000) >= 0, '«avanti» da lontano, in tasca: ' + stato(W));
+    W.manda1({azione: 'seek', t: 10});
+    W.avanza(500);
+    ok(Math.abs(W.L.currentTime - 10.4) < 0.6, '«vai a 10 s» da lontano: ' + W.L.currentTime);
+    W.manda1({azione: 'preferito', id: 'r5', on: true});
+    W.avanza(500);
+    ok(W.A.lib.brano('r5').fav === true, '«preferito» da lontano');
+    W.manda1({azione: 'suona', coda: ['5', '6'], t: 3});
+    ok(W.finche(() => W.id() === 'r5' && W.suona(), 2000) >= 0, '«suona» da lontano: ' + stato(W));
+    ok(W.L.currentTime > 2.5 && W.L.currentTime < 5, '«suona» dal secondo 3: ' + W.L.currentTime);
+    W.manda1({azione: 'pause'});
+    W.avanza(1000);
+    ok(!W.suona() && !W.m.stato().voluta, '«pausa» da lontano: ' + stato(W));
+    W.avanza(12000);
+    ok(W.sospesa, 'in pausa e in tasca iOS la sospende');
+    W.mostra();
+    W.avanza(1500);
+    W.manda1({azione: 'play'});
+    ok(W.finche(() => W.suona(), 2000) >= 0, '«play» da lontano con l\'app aperta: ' + stato(W));
+    ok(W.diario('comando').length >= 6, 'comandi nel diario: ' + W.diario('comando').length);
+    const ultimo = W.stati[W.stati.length - 1].stato;
+    ok(ultimo.brano && ultimo.brano.sid === '5' && ultimo.coda.join() === '5,6', 'lo stato mandato al Mac: ' + JSON.stringify(ultimo).slice(0, 200));
+    // da qui si comanda l'iPad
+    W.tocca('#mini .mtap');
+    ok(W.$('np').classList.contains('on'), 'il lettore grande non si apre');
+    W.tocca('#npBtDisp');
+    W.avanza(300);
+    W.voce('iPad di casa');
+    W.voce('Comanda iPad di casa');
+    W.avanza(300);
+    ok(W.testo('#npT') === 'Eco' && !W.$('npRc').hidden, 'il lettore non mostra l\'iPad: ' + W.testo('#npT'));
+    W.tocca('#npPP');
+    W.avanza(300);
+    const c = W.comandiAltri[W.comandiAltri.length - 1] || {};
+    ok(c.a === 'ipad1' && c.azione === 'toggle', 'il tasto play non va all\'iPad: ' + JSON.stringify(c));
+    ok(W.suona(), 'comandando l\'iPad la musica di qui si è fermata');
+    W.tocca('#npRc [data-a="rc-qui"]');
+    ok(W.finche(() => W.suona() && W.id() === 'r5' && W.L.currentTime > 11.5, 2000) >= 0, '«Ascolta qui»: ' + stato(W) + ' t=' + W.L.currentTime);
+    ok(W.comandiAltri.some(x => x.azione === 'pause'), '«Ascolta qui» non ferma l\'iPad');
+    ok(!W.A.rc.attivo(), 'dopo «Ascolta qui» si comanda ancora l\'iPad');
+    W.tocca('#npBtDisp');
+    W.avanza(300);
+    W.voce('iPad di casa');
+    W.voce('Passa la mia musica a iPad di casa');
+    W.avanza(600);
+    const s = W.comandiAltri[W.comandiAltri.length - 1] || {};
+    ok(s.azione === 'suona' && s.coda && s.coda[0] === '5' && s.t > 11, '«Riproduci su» manda: ' + JSON.stringify(s));
+    ok(!W.m.stato().voluta, 'dopo «Riproduci su» qui suona ancora');
+    pulito(W);
+  });
+
+  const TESTO1 = {stato: 'ok', v: 1, fonte: 'lrclib', righe: [
+    {t: 2, testo: 'Prima riga', parole: [{t: 2, testo: 'Prima '}, {t: 3, testo: 'riga'}]},
+    {t: 6, testo: 'Seconda riga'}, {t: 10, testo: 'Terza riga'}, {t: 15, testo: 'Quarta riga'}, {t: 20, testo: 'Quinta riga'}]};
+  const TESTO2 = {stato: 'ok', v: 1, fonte: 'lrclib', righe: [{t: 1, testo: 'Vento'}, {t: 4, testo: 'Sabbia'}, {t: 8, testo: 'Mare'}]};
+  prova('testo sincronizzato: segue la musica, non disegna a schermo spento, senza Mac c\'è quello salvato', () => {
+    const W = nuovo({ls: NON_TUTTO, testi: {'1': TESTO1, '2': TESTO2}}).carica();
+    W.avanza(1300);
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    W.avanza(1000);
+    W.tocca('#mini .mtap');
+    W.tocca('#npBtTesto');
+    W.avanza(300);
+    ok(W.tutti('#npTesto .r').length === 5, 'righe del testo: ' + W.tutti('#npTesto .r').length + ' «' + W.testo('#npTesto').slice(0, 80) + '»');
+    ok(W.finche(() => W.L.currentTime >= 6.5, 10000) >= 0, 'la musica non va avanti');
+    W.avanza(100);
+    const accesa = () => { const r = W.uno('#npTesto .r.on'); return r ? +r.dataset.i : -1; };
+    ok(accesa() === 1, 'a ' + W.L.currentTime.toFixed(1) + ' s è accesa la riga ' + accesa() + ' invece della 2ª');
+    const p = W.uno('#npTesto .r[data-i="0"] .w').style.getPropertyValue('--p');
+    ok(p === '100.0%', 'la luce sulle parole della prima riga: ' + p);
+    W.nascondi();
+    W.avanza(6000);
+    ok(W.rafNascosti === 0, 'disegnato ' + W.rafNascosti + ' volte a schermo spento');
+    ok(W.suona(), 'a schermo spento la musica si è fermata');
+    W.mostra();
+    W.avanza(100);
+    ok(accesa() === 2 || accesa() === 3, 'al ritorno la riga accesa è la ' + accesa() + ' a ' + W.L.currentTime.toFixed(1) + ' s');
+    W.tocca('#npTesto .r[data-i="4"]');
+    W.avanza(100);
+    ok(Math.abs(W.L.currentTime - 20) < 0.5 && accesa() === 4, 'un tocco sulla riga non porta la musica lì: ' + W.L.currentTime);
+    ok(W.archivio('am-testi', 'testi').has('s:2'), 'il testo del brano dopo non è sul telefono');
+    W.cadeMac();
+    W.tocca('#npNext');
+    ok(W.finche(() => W.id() === 'r2' && W.suona(), 1500) >= 0, 'Brezza (sul telefono) non suona con il Mac spento: ' + stato(W));
+    W.avanza(300);
+    ok(W.tutti('#npTesto .r').length === 3, 'con il Mac spento il testo salvato non arriva subito: «' + W.testo('#npTesto').slice(0, 80) + '»');
+    W.tocca('[data-a="testo-piu"]');
+    ok(W.A.testo.ritardo() === 0.1, 'sincronia del testo: ' + W.A.testo.ritardo());
+    // in tasca, con il testo aperto, il brano cambia: niente righe né fotogrammi finché non si guarda, poi il testo giusto
+    W.nascondi();
+    const scritte = W.scrittureNascoste.length;
+    W.schermata('nexttrack');
+    ok(W.finche(() => W.id() === 'r3' && W.suona(), 1500) >= 0, 'avanti in tasca (Cielo, sul telefono): ' + stato(W));
+    W.avanza(3000);
+    ok(W.rafNascosti === 0 && W.scrittureNascoste.length === scritte, 'testo disegnato in tasca: ' + W.rafNascosti + ' fotogrammi, ' +
+      W.scrittureNascoste.slice(scritte, scritte + 5).join(', '));
+    W.mostra();
+    W.avanza(100);
+    ok(!W.tutti('#npTesto .r').length && /Carico il testo|non si può caricare/.test(W.testo('#npTesto')), 'al ritorno il testo è ancora quello di prima: «' +
+      W.testo('#npTesto').slice(0, 80) + '»');
+    W.avanza(26000);   // il Mac non risponde e sul telefono non c'è: lo dice, non resta su «Carico…»
+    ok(/non si può caricare/.test(W.testo('#npTesto')), 'il testo che non arriva: «' + W.testo('#npTesto').slice(0, 80) + '»');
+    pulito(W);
+  });
+
+  prova('chiusa da iOS mentre suonava: riapre lo stesso brano dallo stesso punto, con un tocco', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    W.avanza(1300);
+    apriBrani(W);
+    W.tocca(W.riga('r2'));
+    W.avanza(12500);
+    ok(W.suona() && W.id() === 'r2', 'non suona: ' + stato(W));
+    const W2 = nuovo({memoria: W.memoria}).carica();
+    W2.avanza(2000);
+    ok(W2.id() === 'r2', 'la coda di prima non c\'è: ' + stato(W2));
+    ok(W2.diario('chiusura improvvisa').length === 1, 'la chiusura improvvisa non è nel diario');
+    ok(!W2.$('tocca').hidden, 'manca «tocca per riprendere»: ' + stato(W2));
+    W2.tocca('#tocca');
+    ok(W2.finche(() => W2.suona(), 1500) >= 0, 'il tocco non fa ripartire la musica: ' + stato(W2));
+    ok(W2.L.currentTime > 8 && W2.L.currentTime < 14, 'riparte da ' + W2.L.currentTime.toFixed(1) + ' s invece che da circa 12');
+    pulito(W2);
+  });
+
+  prova('un pezzo che si rompe non ferma l\'app (playlist rotte, interfaccia rotta)', () => {
+    const W = nuovo({ls: NON_TUTTO, primaDellAvvio: G => { G.A.liste.avvia = () => { throw new Error('rotte per prova'); }; }}).carica();
+    W.avanza(1300);
+    ok(W.diario('errore all\'avvio').some(v => v.passo === 'playlist'), 'il passo rotto non è nel diario');
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    ok(W.finche(() => W.suona(), 1500) >= 0, 'con le playlist rotte non suona: ' + stato(W));
+    pulito(W, [{e: 'errore all\'avvio', passo: 'playlist'}]);
+    const W2 = nuovo({ls: NON_TUTTO, primaDellAvvio: G => { G.A.ui.avvia = () => { throw new Error('rotta per prova'); }; }}).carica();
+    W2.avanza(1300);
+    W2.tocca(W2.D.body);   // il primo tocco sblocca i lettori
+    W2.manda1({azione: 'suona', coda: ['3', '4']});
+    ok(W2.finche(() => W2.suona() && W2.id() === 'r3', 2000) >= 0, 'con l\'interfaccia rotta non suona da lontano: ' + stato(W2));
+    W2.schermata('nexttrack');
+    ok(W2.finche(() => W2.suona() && W2.id() === 'r4', 2000) >= 0, 'con l\'interfaccia rotta la schermata bloccata non va: ' + stato(W2));
+    pulito(W2, [{e: 'errore all\'avvio', passo: 'interfaccia'}]);
+  });
+
+  prova('quello che arriva da fuori (titoli, testi, nomi dei dispositivi) non diventa codice nella pagina', () => {
+    const CATTIVO = {id: 7, title: '<img src=x onerror=alert(1)>', artist: '"><svg onload=alert(2)>', album: '</b><script>alert(3)</script>',
+      albumArtist: "'><i onclick=alert(4)>", duration: 30, size: 1e6, added: 400, cover: '" onerror="alert(5)'};
+    const ALTRO = {id: 'x1', nome: '<img src=x onerror=alert(6)>', tipo: 'pc', fa: 1, stato: {brano: {sid: '7', titolo: '<b onmouseover=alert(7)>t</b>',
+      artista: '<i onclick=alert(8)>', copertina: 'javascript:alert(9)', durata: 30}, suona: true, t: 1, coda: ['7']}};
+    const W = nuovo({ls: NON_TUTTO, brani: BRANI.concat([CATTIVO]), altri: [ALTRO],
+      testi: {'7': {stato: 'ok', v: 1, righe: [{t: 1, testo: '<img src=x onerror=alert(10)>', parole: [{t: 1, testo: '<i onclick=alert(11)>'}]}],
+        traduzione: {stato: 'ok', righe: ['<img src=x onerror=alert(12)>']}}}}).carica();
+    W.avanza(1300);
+    sicura(W, 'Libreria');
+    apriBrani(W);
+    sicura(W, 'Brani');
+    W.tocca(W.riga('r7'));
+    W.avanza(1000);
+    sicura(W, 'lettore piccolo');
+    W.tocca(W.riga('r7').querySelector('.mo'));
+    sicura(W, 'scheda del brano');
+    W.voce('Vai all\'album');
+    W.avanza(100);
+    sicura(W, 'album');
+    W.tocca('#view .testa .di');
+    W.avanza(100);
+    sicura(W, 'artista');
+    W.tocca('#tabs button[data-t="cerca"]');
+    W.scrivi('#cIn', 'img');
+    W.avanza(400);
+    ok(W.tutti('#view .trk').length === 1, 'la ricerca non trova il brano: ' + W.testo('#cRis').slice(0, 80));
+    sicura(W, 'Cerca');
+    W.tocca('#mini .mtap');
+    W.tocca('#npBtTesto');
+    W.avanza(400);
+    ok(W.tutti('#npTesto .r').length === 1, 'il testo non si vede');
+    sicura(W, 'testo');
+    W.tocca('#npBtCoda');
+    sicura(W, 'coda');
+    W.tocca('#npBtDisp');
+    W.avanza(300);
+    sicura(W, 'dispositivi');
+    W.voce('alert(6)');   // l'altro dispositivo (anche «Questo iPhone» ha il titolo cattivo, nel brano che suona)
+    W.voce('Comanda');
+    W.avanza(300);
+    sicura(W, 'lettore che comanda l\'altro dispositivo');
+    ok(!W.uno('#npArt img'), 'la copertina javascript: è finita nel lettore');
+    W.tocca('#tabs button[data-t="altro"]');
+    W.tocca('#view [data-a="vai"][data-p="stato"]');
+    W.avanza(100);
+    sicura(W, 'stato dell\'app');
+    pulito(W);
+  });
+
+  prova('si aggiorna da sola solo quando la musica non serve', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    W.avanza(1300);
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    W.avanza(2000);
+    W.versione = 'Wed, 09 Dec 2026 21:00:00 GMT';
+    W.nascondi(); W.avanza(1000); W.mostra(); W.avanza(1000);
+    ok(W.ricaricata === 0, 'ricaricata mentre suonava');
+    ok(W.suona(), 'la musica si è fermata per l\'aggiornamento');
+    W.tocca('#miniPP');
+    W.avanza(6000);
+    ok(W.ricaricata === 1, 'in pausa non si è aggiornata');
+    const c = JSON.parse(W.memoria.ls.get('am-coda') || 'null');
+    ok(c && c.coda && c.coda.length === 6, 'la coda non è stata salvata prima di ricaricare');
+    pulito(W);
+  });
+
+  prova('coda, schede e tasto «indietro»: uno alla volta, senza tornare indietro di due pagine', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    W.avanza(1300);
+    apriBrani(W);
+    ok(W.storia.length === 1, 'pagina «Brani» senza la voce per «indietro»: ' + W.storia.length);
+    W.tocca(W.riga('r1'));
+    W.avanza(500);
+    W.tocca('#mini .mtap');
+    W.tocca('#npBtCoda');
+    ok(W.tutti('#npCoda .q').length === 5, 'brani dopo nella coda: ' + W.tutti('#npCoda .q').length);
+    W.tocca('#npCoda [data-a="coda-svuota"]');
+    W.avanza(100);
+    ok(W.m.stato().coda.length === 1 && W.tutti('#npCoda .q').length === 0, 'la coda non si svuota: ' + W.m.stato().coda.length);
+    ok(W.suona(), 'svuotando la coda la musica si è fermata');
+    W.indietro();
+    W.avanza(100);
+    ok(!W.$('np').classList.contains('on'), '«indietro» non chiude il lettore');
+    ok(/Brani/.test(W.testo('#view h1')), '«indietro» ha cambiato pagina invece di chiudere il lettore');
+    W.tocca(W.riga('r2').querySelector('.mo'));
+    W.avanza(400);
+    ok(!W.$('sheet').hidden, 'la scheda del brano non si apre');
+    W.indietro();
+    W.avanza(400);
+    ok(W.$('sheet').hidden && /Brani/.test(W.testo('#view h1')), '«indietro» con la scheda aperta');
+    W.indietro();
+    W.avanza(100);
+    ok(W.testo('#view h1') === 'Libreria', '«indietro» non torna alla Libreria: ' + W.testo('#view h1'));
+    ok(W.storia.length === 0, 'resta una voce in più nella cronologia: ' + W.storia.length);
+    pulito(W);
+  });
+
+  prova('scarica tutta la musica sul telefono (acceso di serie), un brano alla volta', () => {
+    const W = nuovo({}).carica();
+    W.avanza(3000);
+    ok(W.A.lib.saved.size === 6, 'brani sul telefono: ' + W.A.lib.saved.size);
+    ok(W.archivio('atlante-musica', 'files').size === 6, 'file nell\'archivio: ' + W.archivio('atlante-musica', 'files').size);
+    W.tocca('#view [data-a="vai"][data-p="scaricati"]');
+    W.avanza(100);
+    ok(W.tutti('#view .trk').length === 6 && /6 brani: suonano anche senza rete/.test(W.testo('#view')), '«Sul telefono»: ' + W.testo('#view').slice(0, 120));
+    W.cadeMac();
+    W.tocca(W.riga('r5'));
+    ok(W.finche(() => W.suona() && W.id() === 'r5', 1000) >= 0 && /^blob:/.test(W.L.src), 'senza Mac il brano scaricato non suona: ' + stato(W));
+    pulito(W);
+  });
+
+  // per cercare un guasto: il secondo argomento sceglie le prove (un pezzo del nome), il terzo quante voci del diario
+  const filtro = argv[1] || '', voci = +argv[2] || 25;
+  const fatte = [];
+  for (const [nome, f] of prove) {
+    if (filtro && nome.indexOf(filtro) < 0) continue;
+    ultimo = null;
+    try { f(); fatte.push(nome); } catch (e) {
+      const W = ultimo;
+      let d = '';
+      try { d = W && W.A ? W.ultimeVoci(voci) : ''; } catch (x) { }
+      const ecc = W && W.eccezioni.length ? '\nECCEZIONI: ' + W.eccezioni.slice(0, 3).map(x => x.dove + ': ' + x.msg).join(' || ') : '';
+      const pila = e && e.name !== 'Prova' && e.stack ? '\n' + String(e.stack).split('\n').slice(0, 6).join('\n') : '';   // un guasto della prova o dell'app, non un controllo
+      return 'PROVA FALLITA: «' + nome + '»: ' + (e && e.message) + pila + ecc + '\nDIARIO: ' + d;
+    }
+  }
+  return 'OK ' + fatte.length + ' prove dell\'app intera (iPhone simulato): ' + fatte.map(n => n.split(':')[0]).join(' · ');
+}

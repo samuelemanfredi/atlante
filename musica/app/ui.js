@@ -245,6 +245,8 @@ PAG.home = r => {
   if (!tutti.length) {
     // i dati arrivano tra un attimo: l'archivio del telefono o la prima risposta del Mac
     if (!A.lib.letta() || A.mac.attesa) return h + '<div class="vuoto-pag"><p>Carico la libreria…</p></div>';
+    // l'archivio del telefono non si è aperto (iOS a volte lo blocca): la musica salvata qui c'è, ma non si legge ancora
+    if (!A.archivio.pronto()) return h + '<div class="vuoto-pag"><h3>La musica sul telefono non si apre</h3><p>iOS non ha ancora aperto l\'archivio dell\'app: se non arriva tra poco, chiudi Atlante e riaprilo. Con il Mac acceso i brani arrivano lo stesso.</p></div>';
     return h + '<div class="vuoto-pag"><h3>La libreria è vuota</h3><p>I brani arrivano dal Mac: apri l\'app con il Mac acceso (in casa o con Tailscale). Poi restano anche qui sul telefono.</p></div>';
   }
   // aggiunti di recente: gli album con il brano più nuovo

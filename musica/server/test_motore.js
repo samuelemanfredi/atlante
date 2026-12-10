@@ -40,7 +40,8 @@ function creaIPhone(o) {
     if (tipo === 'ended') I.inEnded = true;
     try { (el._asc[tipo] || []).slice().forEach(f => { f({type: tipo, target: el}); drena(); }); } finally { I.inEnded = false; }
   }
-  function compito(el, tipo) { I.compiti.push(() => manda(el, tipo)); }
+  // come nella specifica HTML: l'evento e poi, nello stesso compito, le promesse di play() (prima «playing», poi il then)
+  function compito(el, tipo, poi) { I.compiti.push(() => { if (tipo) manda(el, tipo); if (poi) poi(); }); }
   function giraCompiti() {
     let n = 0;
     while (I.compiti.length && !I.sospesa) { if (++n > 20000) throw new Error('compiti senza fine'); I.compiti.shift()(); drena(); }
@@ -79,7 +80,7 @@ function creaIPhone(o) {
       if (el._seek != null) { el._t = Math.min(el._seek, r.durata); el._seek = null; }
       compito(el, 'loadedmetadata');
       el.readyState = 4; compito(el, 'canplay');
-      if (!el.paused) { compito(el, 'playing'); const a = el._attese; el._attese = []; a.forEach(pr => pr.ok()); }
+      if (!el.paused) { const a = el._attese; el._attese = []; compito(el, 'playing', () => a.forEach(pr => pr.ok())); }
     }, r.latenza);
   }
   function sistemaPausa(x) { x.paused = true; compito(x, 'pause'); const a = x._attese; x._attese = []; a.forEach(pr => pr.no(err('AbortError'))); }
@@ -92,8 +93,9 @@ function creaIPhone(o) {
     if (I.inGesto) el._sbloccato = true;
     if (I.unoSolo) elementi.forEach(x => { if (x !== el && !x.paused) sistemaPausa(x); });
     if (el.ended) { el._t = 0; el.ended = false; }
+    const eraFermo = el.paused;
     if (el.paused) { el.paused = false; compito(el, 'play'); }
-    if (el.readyState >= 3) { compito(el, 'playing'); pr.ok(); } else el._attese.push(pr);
+    if (el.readyState >= 3) compito(el, eraFermo ? 'playing' : null, () => pr.ok()); else el._attese.push(pr);
     return pr.p;
   }
   function elemento(nome) {
@@ -179,7 +181,11 @@ function creaIPhone(o) {
       dopo(() => cb(l), 5);
     },
     rilascia(f) { if (f && f.fonte === 'tel') I.rilasciati++; },
-    fallita(id, f) { if (f && (f.fonte === 'mac' || f.fonte === 'cloud')) I.giuFino[f.fonte] = I.ora + 30000; },
+    fallita(id, f) {
+      if (f && (f.fonte === 'mac' || f.fonte === 'cloud')) I.giuFino[f.fonte] = I.ora + 30000;
+      // come nell'app: la libreria segna il Mac spento e lo annuncia subito, e l'annuncio torna al motore (fonteGiu)
+      if (o.annuncia && f) I.m.fonteGiu(f.fonte);
+    },
     sulTelefono: id => I.telefono.has(id),
     raggiungibile: id => I.telefono.has(id) || (I.giuFino.mac <= I.ora) || (I.cloudHa.has(id) && I.giuFino.cloud <= I.ora),
     diario(e, d) { I.diario.push(Object.assign({e, ora: I.ora}, d)); if (I.diario.length > 4000) I.diario.splice(0, 2000); },
@@ -307,6 +313,35 @@ function run(argv) {
     ok(I.sospensioni === 0, 'app sospesa');
     I.avanza(80000);
     ok(I.suonati.join() === 'a,b', 'brani suonati: ' + I.suonati.join());
+  });
+
+  prova('il Mac risulta spento mentre il brano aspetta i suoi dati: si passa subito al cloud', () => {
+    const c = ids(2), I = ultimo = nuovo({durate: durate(c, 60), cloud: c});
+    I.rete.mac = 'giu';
+    avvia(I, c);
+    I.avanza(3000);
+    ok(!I.suona() && I.m.stato().fonte === 'mac', 'prima: ' + JSON.stringify(I.m.stato()).slice(0, 160));
+    I.m.fonteGiu('mac');
+    const ms = I.finche(() => I.m.stato().fonte === 'cloud' && I.suona(), 2000);
+    ok(ms >= 0, 'non è passato subito al cloud: ' + JSON.stringify(I.m.stato()).slice(0, 200));
+    // un brano che suona già non si tocca: dal Mac arriva ancora, e se si ferma ci pensa il guardiano
+    const J = ultimo = nuovo({durate: durate(c, 60), cloud: c});
+    avvia(J, c);
+    J.avanza(3000);
+    ok(J.suona() && J.m.stato().fonte === 'mac', 'il Mac non suona: ' + JSON.stringify(J.m.stato()).slice(0, 160));
+    J.m.fonteGiu('mac');
+    J.avanza(1000);
+    ok(J.suona() && J.m.stato().fonte === 'mac', 'cambiata la fonte di un brano che suonava');
+    // l'avviso «Mac spento» che torna indietro mentre il motore sta già cambiando fonte non fa ripartire il cambio
+    // (prima: ricorsione fino a esaurire la pila e poi centinaia di «salto» uno dopo l'altro)
+    const K = ultimo = nuovo({durate: durate(c, 60), cloud: c, annuncia: true});
+    K.rete.mac = 'giu';
+    avvia(K, c);
+    K.avanza(3000);
+    K.m.fonteGiu('mac');
+    ok(K.finche(() => K.m.stato().fonte === 'cloud' && K.suona(), 2000) >= 0, 'con l\'avviso che torna non passa al cloud: ' + JSON.stringify(K.m.stato()).slice(0, 200));
+    const fallite = K.diario.filter(v => v.e === 'fonte fallita').length, salti = K.diario.filter(v => v.e === 'salto').length;
+    ok(fallite === 1 && salti === 0, 'fonte fallita ' + fallite + ' volte, ' + salti + ' salti');
   });
 
   prova('Mac spento e cloud senza il brano: si passa al prossimo scaricato, senza farsi sospendere', () => {

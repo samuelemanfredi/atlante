@@ -57,9 +57,9 @@ A.macRisponde = () => {
   if (!prima) A.emetti('mac', true);
 };
 A.macTace = perche => {   // una richiesta al Mac andata male: perso solo dopo 30 s di silenzio, richiamandolo ogni 5 s
-  const ora = Date.now();
+  const ora = Date.now(), cercavo = MAC.attesa;
   MAC.attesa = false;
-  if (!MAC.su) { A.emetti('mac', false); return; }
+  if (!MAC.su) { if (cercavo) A.emetti('mac', false); return; }   // si annuncia solo quando lo si scopre, non a ogni richiesta
   if (!MAC.ko) { MAC.ko = ora; A.diario('il Mac non risponde: lo richiamo', {perche: perche || ''}); }
   if (ora - MAC.ko >= SRV_TOLLERA) {
     MAC.su = false; clearTimeout(MAC.richiama); MAC.richiama = 0;
