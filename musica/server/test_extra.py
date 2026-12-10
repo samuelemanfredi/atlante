@@ -424,6 +424,9 @@ class Server:
         # il lavoro sui BPM e sui generi è acceso di serie: nelle prove solo dove una prova lo chiede (--tematiche),
         # così nessun server di prova chiede niente al MusicBrainz vero
         env.setdefault("ATLANTE_TEMATICHE", "0")
+        # anche la pulizia audio è accesa di serie: nelle prove mai (cambierebbe i brani finti delle altre prove); le sue
+        # prove stanno in test_pulizia.py
+        env.setdefault("ATLANTE_PULIZIA", "0")
         # i server di prova non toccano ~/Atlante/aggiorna.sh del Mac (le prove girano prima di installare la versione)
         env.setdefault("ATLANTE_AGGIORNA_INSTALLA", "0")
         # mai il Worker vero di Cloudflare dalle prove: la musica nel cloud si accende solo dove una prova lo chiede
@@ -9349,6 +9352,36 @@ class TestTestiApp(unittest.TestCase):
         self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
 
+class TestPuliziaServer(unittest.TestCase):
+    """Gestione → Pulizia audio dal server: spenta nelle prove (ATLANTE_PULIZIA=0), lo stato si legge e le richieste
+    sbagliate non toccano niente. Il lavoro vero (con ffmpeg) è provato in test_pulizia.py."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = tempfile.mkdtemp(prefix="atlante-pulizia-srv-")
+        cls.c = prepara_cartelle(cls.base)
+        cls.s = Server(cls.base, cls.c).avvia()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.ferma()
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    def test_stato_e_richieste(self):
+        j = self.s.json("GET", "/api/extra/gestione/pulizia-audio")
+        self.assertIs(j["acceso"], False)
+        self.assertEqual(j["obiettivo"], -14.0)
+        self.assertEqual(j["conti"]["migliorati"], 0)
+        for corpo in ({}, {"acceso": "si"}):
+            self.s.json("POST", "/api/extra/gestione/pulizia-audio", corpo, codice=400)
+        self.s.json("POST", "/api/extra/gestione/pulizia-audio/ripristina", {"id": "zz"}, codice=400)
+        self.s.json("POST", "/api/extra/gestione/pulizia-audio/ripristina", {"id": "0123456789abcdef"}, codice=409)
+        self.s.json("POST", "/api/extra/gestione/pulizia-audio/ripristina-tutto", {}, codice=400)
+        self.s.json("GET", "/api/extra/gestione/pulizia-audio/altro", codice=404)
+        self.assertEqual(self.s.json("POST", "/api/extra/gestione/pulizia-audio/riprova", {}), {"ok": True})
+        self.assertIs(self.s.json("GET", "/api/extra/gestione/pulizia-audio")["acceso"], False)   # sempre spenta
+
+
 class TestStessoMac(unittest.TestCase):
     """L'app aperta sul Mac mini stesso (la musica è già sul suo disco): api/extra/io lo dice, così l'app non si copia
     tutta la libreria sul disco interno (il 27/10 lo ha riempito in pochi minuti). Gli indirizzi del Mac li legge il
@@ -14780,6 +14813,20 @@ class TestCloudMusica(unittest.TestCase):
         self.assertEqual(c.inventario()["brani"].keys(), {"x1", "x2"})
         self.assertEqual(w["inventari"][-1], "8")
 
+    def test_7_brano_cambiato_al_posto_del_vecchio(self):
+        """Un brano cambiato sul Mac (pulito dalla Pulizia audio: firma nuova) prende il posto della sua copia nel cloud
+        anche a cloud pieno: il Worker toglie la vecchia al primo pezzo, quindi il suo posto conta come libero. La Pulizia
+        comincia dai brani che sono nel cloud (l'ultimo inventario)."""
+        m, w, c = self._worker_a_parte("posto")
+        margine = m.CLOUD_MARGINE
+        self.assertFalse(m.Cloud.sta(margine + 100, 0, 200))     # un brano nuovo non sta
+        self.assertTrue(m.Cloud.sta(margine + 100, 150, 200))    # al posto di una copia da 150 byte sì
+        self.assertTrue(m.Cloud.sta(margine + 200, 0, 200))
+        self.assertEqual(c.nel_cloud(), set())                   # nessun inventario ancora
+        w["brani"] = {"x1": {"byte": 10, "firma": "f", "tipo": "audio/mp4", "di": 1, "pezzi": {0: b"z"}}}
+        c.inventario()
+        self.assertEqual(c.nel_cloud(), {"x1"})
+
     def test_6_cloud_in_pausa_fino_a_mezzanotte(self):
         """Finiti i limiti gratuiti del giorno, il Worker risponde 503 con l'ora di ripresa (mezzanotte UTC): il Mac
         aspetta fino ad allora (più qualche minuto a caso), senza riprovare ogni 10 minuti né chiedere un nuovo
@@ -14861,6 +14908,21 @@ def _prove_auto():
 
 for _n, _c in list(vars(_prove_auto()).items()):
     if _n.startswith("TestAuto") and isinstance(_c, type) and issubclass(_c, unittest.TestCase):
+        globals()[_n] = _c
+
+
+# ---------- Pulizia audio (pulizia_audio.py): le prove stanno in test_pulizia.py e girano qui, per lo stesso motivo:
+# se non passano la versione nuova non si installa e nessun brano della libreria si tocca ----------
+def _prove_pulizia():
+    spec = importlib.util.spec_from_file_location("test_pulizia", os.path.join(QUI, "test_pulizia.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+for _n, _c in list(vars(_prove_pulizia()).items()):
+    if _n.startswith("TestPulizia") and _n != "TestPuliziaServer" and isinstance(_c, type) and \
+            issubclass(_c, unittest.TestCase):
         globals()[_n] = _c
 
 
