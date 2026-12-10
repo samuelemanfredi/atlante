@@ -127,6 +127,9 @@ async function tieniCopia(b, blob) {
    La pagina deve arrivare (evento «load» del riquadro): se dopo 8 s non è arrivata, un avviso con «Riprova» invece di un
    riquadro vuoto. Chiuso, il riquadro tiene la sua pagina: riaperto, il modulo è com'era (il Navigatore, un podcast). */
 const X = {cur:'', tm:0, legato:false};
+// un modulo si apre solo con un tocco o con un indirizzo che lo chiede: mai da solo all'avvio. La vecchia app riapriva
+// da «am-x» l'ultimo usato, e con «Studio e idee» ogni apertura della musica finiva su Atlante UCI
+ls.del('am-x');
 function trova(k) { for (const g of visibili()) for (const x of g.m) if (x.k === k) return x; return null; }
 function apri(k, q) {
   if (!trova(k)) return false;
@@ -137,7 +140,7 @@ function apri(k, q) {
   X.cur = k;
   const src = 'x/' + k + '.html' + (q || '');
   if (f.getAttribute('src') !== src) { attesa(f); f.setAttribute('src', src); }
-  p.hidden = false; ls.set('am-x', k);
+  p.hidden = false;
   D.body.classList.toggle('xnav', k === 'naviga');
   A.emetti('modulo', k);
   return true;
@@ -158,7 +161,7 @@ function chiudi() {
   const era = X.cur;
   D.body.classList.remove('xnav');
   const p = $('xp'); if (p) p.hidden = true;
-  X.cur = ''; ls.set('am-x', '');
+  X.cur = '';
   A.emetti('modulo', '');
   if (era === 'gestione') ioCarica();   // i numeri del riquadro Gestione dopo averla usata
 }

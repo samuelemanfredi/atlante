@@ -147,7 +147,8 @@ function titoloInAlto() {   // il titolo piccolo nella barra compare quando quel
 
 /* ---------- navigazione: tre schede, ognuna con la sua pila di pagine ---------- */
 const NOMI = {libreria: 'Libreria', cerca: 'Cerca', altro: 'Altro'};
-const NAV = {tab: NOMI[ls.get('am-tab-2', 'libreria')] ? ls.get('am-tab-2', 'libreria') : 'libreria',
+// all'avvio una scheda della musica: «Altro» (Studio con Atlante UCI, la chat, la posizione…) non si riapre da sola
+const NAV = {tab: ['libreria', 'cerca'].indexOf(ls.get('am-tab-2', 'libreria')) >= 0 ? ls.get('am-tab-2', 'libreria') : 'libreria',
   pile: {libreria: [{p: 'home'}], cerca: [{p: 'cerca', q: ''}], altro: [{p: 'altro'}]}};
 const pagina = () => { const p = NAV.pile[NAV.tab]; return p[p.length - 1]; };
 function tab(t) {

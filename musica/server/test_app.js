@@ -1256,6 +1256,33 @@ function run(argv) {
     pulito(W2);
   });
 
+  // 10/12/2026, Samuele: «Non aprire l'app Atlante d'exam quando apri l'app Atlante musica». La vecchia app all'avvio
+  // riapriva l'ultimo modulo («am-x») se l'ultima scheda era «Altro»: con «Studio e idee» ogni apertura della musica finiva
+  // su Atlante UCI, l'app d'esame
+  prova('aprendo la musica si vede la musica: nessun modulo (Atlante UCI, l\'app d\'esame) si riapre da solo', () => {
+    // il telefono com'era: l'ultima scheda «Altro» e «Studio e idee» aperto, per la vecchia app e per la nuova
+    const W = nuovo({ls: Object.assign({'am-tab': 'altro', 'am-x': 'studio', 'am-tab-2': 'altro'}, NON_TUTTO)}).carica();
+    W.avanza(1500);
+    ok(W.$('xp').hidden && !W.$('xf').getAttribute('src'), 'all\'avvio si è aperto un modulo: ' + W.$('xf').getAttribute('src'));
+    ok(W.testo('#view h1') === 'Libreria' && W.uno('#tabs button[data-t="libreria"]').classList.contains('on'), 'all\'avvio non c\'è la Libreria: «' +
+      W.testo('#view').slice(0, 60) + '»');
+    ok(!W.memoria.ls.has('am-x'), 'il modulo ricordato dalla vecchia app è rimasto');
+    // Samuele apre «Studio e idee», poi iOS chiude l'app (o la riapre lui): riparte sulla musica, non sul modulo
+    W.tocca('#tabs button[data-t="altro"]'); W.avanza(100);
+    W.tocca('#view [data-k="studio"]'); W.avanza(100);
+    ok(!W.$('xp').hidden && /^x\/studio\.html/.test(W.$('xf').getAttribute('src') || ''), '«Studio e idee» non si apre: ' + W.$('xf').getAttribute('src'));
+    const W2 = nuovo({memoria: W.memoria}).carica();
+    W2.avanza(1500);
+    ok(W2.$('xp').hidden && !W2.$('xf').getAttribute('src'), 'riaperta, l\'app torna sul modulo: ' + W2.$('xf').getAttribute('src'));
+    ok(W2.testo('#view h1') === 'Libreria', 'riaperta, l\'app non è sulla Libreria: «' + W2.testo('#view').slice(0, 60) + '»');
+    pulito(W2);
+    // solo un indirizzo che lo chiede apre un modulo (Condividi, Comandi Rapidi, le notifiche della chat)
+    const W3 = nuovo({ls: NON_TUTTO, search: '?x=idee'}).carica();
+    W3.avanza(1500);
+    ok(!W3.$('xp').hidden && /^x\/idee\.html/.test(W3.$('xf').getAttribute('src') || ''), 'l\'indirizzo con ?x=idee non apre il modulo: ' + W3.$('xf').getAttribute('src'));
+    pulito(W3);
+  });
+
   prova('un pezzo che si rompe non ferma l\'app (playlist rotte, interfaccia rotta)', () => {
     const W = nuovo({ls: NON_TUTTO, primaDellAvvio: G => { G.A.liste.avvia = () => { throw new Error('rotte per prova'); }; }}).carica();
     W.avanza(1300);
