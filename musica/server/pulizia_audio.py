@@ -825,15 +825,17 @@ class Pulizia:
     brani(): [(id, voce del catalogo, percorso, cartella della libreria)] dei brani da pulire (disco principale).
     sostituito(id, percorso, firma vecchia, firma nuova): chiamata dopo ogni file cambiato (pulito o ripristinato).
     esegui(args, tempo, fermo): lancia ffmpeg/ffprobe; programma(nome): il percorso di un programma.
-    pronta(): la libreria ha finito la prima lettura; occupato(id): un altro lavoro sta usando quel brano adesso."""
+    pronta(): la libreria ha finito la prima lettura; occupato(id): un altro lavoro sta usando quel brano adesso;
+    priorita(): gli id da pulire per primi (i brani già nel cloud di Cloudflare: le loro copie si rifanno pulite)."""
 
     def __init__(self, cartella, brani, sostituito=None, leggi_tag=None, esegui=None, programma=None,
-                 acceso_di_serie=True, spazio_min=None, pronta=None, occupato=None, log=None, spazio_cache=None):
+                 acceso_di_serie=True, spazio_min=None, pronta=None, occupato=None, log=None, spazio_cache=None,
+                 priorita=None):
         self.dir, self.tmp = cartella, os.path.join(cartella, "tmp")
         os.makedirs(self.tmp, exist_ok=True)
         self.brani, self.sostituito, self.leggi_tag = brani, sostituito, leggi_tag
         self._esegui, self.programma = esegui, programma or shutil.which
-        self.pronta, self.occupato = pronta, occupato
+        self.pronta, self.occupato, self.priorita = pronta, occupato, priorita
         self.log = log or (lambda x: print("Pulizia audio: " + x, flush=True))
         self.spazio_min = SPAZIO_MIN if spazio_min is None else int(spazio_min)
         self.spazio_cache = SPAZIO_CACHE if spazio_cache is None else int(spazio_cache)
@@ -1011,7 +1013,11 @@ class Pulizia:
 
     def _prossimi(self, n):
         voci, ora = self._voci(), time.time()
-        voci.sort(key=lambda x: -(x[1].get("added") or 0))   # i brani nuovi per primi
+        try:
+            prima = set(self.priorita() or ()) if self.priorita else set()
+        except Exception:   # noqa: BLE001 — senza priorità si va avanti lo stesso
+            prima = set()
+        voci.sort(key=lambda x: (x[0] not in prima, -(x[1].get("added") or 0)))   # quelli nel cloud, poi i più nuovi
         with self.blocco:
             return [x for x in voci if self._da_fare(x[1], self.registro.get(x[0]), ora)][:n]
 

@@ -257,11 +257,11 @@ function equalizzatore(src) {
   class Nodo { constructor(tipo) { this.tipo = tipo; this.uscite = []; this.gain = new Par(1); this.frequency = new Par(350); this.Q = new Par(1); this.type = ''; } connect(n) { this.uscite.push(n); return n; } }
   let creati = 0;
   class Ctx { constructor() { creati++; this.state = 'running'; this.currentTime = 0; this.destination = new Nodo('casse'); this.sorgenti = []; }
-    createGain() { return new Nodo('gain'); } createBiquadFilter() { return new Nodo('filtro'); }
+    createGain() { return new Nodo('gain'); } createBiquadFilter() { return new Nodo('filtro'); } createAnalyser() { const n = new Nodo('misuratore'); n.fftSize = 2048; return n; }
     createMediaElementSource(el) { const n = new Nodo('sorgente'); n.el = el; this.sorgenti.push(n); return n; } resume() { return {catch() {}}; } addEventListener() {} }
   const ls = memoria(), log = {toast:[], chiusa:0};
   const env = {ls, MIX:{ctx:null, gains:new Map(), norm:new Map(), on:true}, NEEDS_MIXER:false, IOS_PRIMA_27:false, userVol:0.5, AudioContext:Ctx, window:{AudioContext:Ctx},
-    navigator:{}, DECKS:[{}, {}], au:{paused:true}, AUX:{}, diario() {}, document:{hidden:false}, Math, esc:x => x, ic:n => '<' + n + '>', cancel:'',
+    navigator:{}, DECKS:[{}, {}], au:{paused:true}, AUX:{}, DIRETTO:{}, diario() {}, document:{hidden:false}, Math, esc:x => x, ic:n => '<' + n + '>', cancel:'',
     applyVol() {}, toast:m => log.toast.push(m), closeSheet:() => log.chiusa++, openSheet:h => { log.foglio = h; }};
   const F = carica(src, ['eqValori', 'eqNome', 'eqPre', 'eqCostruisci', 'eqLivello', 'eqApplica', 'eqDisponibile', 'eqScegli', 'eqSheet', 'mixerInit'],
     ['const EQ_BANDE = ', 'const EQ = ', 'const eqImposta = '], env);
@@ -280,10 +280,13 @@ function equalizzatore(src) {
   // catena: sorgente → dissolvenza → volume uniforme → preamp → 10 filtri → casse
   const pre = ctx.sorgenti[0].uscite[0].uscite[0].uscite[0];
   vero(pre && pre === ctx.sorgenti[1].uscite[0].uscite[0].uscite[0], 'i due lettori passano dallo stesso equalizzatore');
-  let n = pre.uscite[0], tipi = [], freq = [];
-  while (n && n.tipo === 'filtro') { tipi.push(n.type); freq.push(n.frequency.value); n = n.uscite[0]; }
+  let n = pre.uscite[0], tipi = [], freq = [], ultimo = null;
+  while (n && n.tipo === 'filtro') { tipi.push(n.type); freq.push(n.frequency.value); ultimo = n; n = n.uscite[0]; }
   uguale(freq, [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000], 'le 10 bande');
   vero(tipi[0] === 'lowshelf' && tipi[9] === 'highshelf' && tipi.slice(1, 9).every(t => t === 'peaking') && n === ctx.destination, 'filtri giusti, poi le casse');
+  // 16/11: il misuratore del suono che esce (lo legge la guardia); 17/11: di lato, fuori dalla strada del suono verso le casse
+  const metro = ultimo.uscite[1];
+  vero(ultimo.uscite.length === 2 && metro && metro.tipo === 'misuratore' && !metro.uscite.length && env.MIX.metro === metro, 'il misuratore di lato, non sulla strada del suono');
   const rock = P.find(p => p[0] === 'rock')[2];
   let f = pre.uscite[0], g = []; while (f.tipo === 'filtro') { g.push(f.gain.value); f = f.uscite[0]; }
   uguale(g, rock, 'valori del preset Rock');
@@ -292,11 +295,31 @@ function equalizzatore(src) {
   F.eqScegli('no'); f = pre.uscite[0]; while (f.tipo === 'filtro') { vero(f.gain.value === 0, 'No: tutte le bande a 0'); f = f.uscite[0]; }
   vero(/Equalizzatore spento/.test(log.toast.pop()), 'spento');
   vero(F.eqScegli('inventato') === false, 'preset che non c\'è');
-  // iPhone: il volume resta ai tasti (preamp senza userVol); prima di iOS 27 niente equalizzatore
-  env.NEEDS_MIXER = true; env.userVol = 0.3; F.eqScegli('bassi-su'); vicino(pre.gain.value, F.eqPre(P.find(p => p[0] === 'bassi-su')[2]), 1e-9, 'iPhone: volume dei tasti');
-  env.IOS_PRIMA_27 = true; vero(!F.eqDisponibile() && F.eqScegli('rock') === false, 'prima di iOS 27: non disponibile');
-  F.eqSheet(); vero(/serve iOS 27/.test(log.foglio) && !/data-a="eq"/.test(log.foglio), 'il foglio lo dice');
-  env.IOS_PRIMA_27 = false; F.eqSheet(); vero(/data-a="eq" data-k="bassi-su" aria-pressed="true"><span class="l">Aumento bassi<\/span><check>/.test(log.foglio), 'il preset scelto è segnato');
+  // iPhone e iPad (21/11/2026): niente equalizzatore: vorrebbe la musica nel mixer, e iOS la fermava uscendo dall'app
+  env.NEEDS_MIXER = true; env.userVol = 0.3;
+  vero(!F.eqDisponibile() && F.eqScegli('bassi-su') === false, 'iPhone: equalizzatore non disponibile');
+  F.eqSheet(); vero(/Su iPhone e iPad non c'è/.test(log.foglio) && /bloccando il telefono/.test(log.foglio) && !/data-a="eq"/.test(log.foglio), 'il foglio lo dice: ' + log.foglio.slice(0, 300));
+  env.NEEDS_MIXER = false; F.eqScegli('bassi-su'); F.eqSheet();
+  vero(/data-a="eq" data-k="bassi-su" aria-pressed="true"><span class="l">Aumento bassi<\/span><check>/.test(log.foglio), 'il preset scelto è segnato');
+  // iPhone: nel mixer solo DISSOLVI (la coda del brano che finisce), mai i lettori della musica; solo con il mix acceso
+  const DISSOLVI = {nome:'auF'};
+  const envI = Object.assign({}, env, {ls:memoria(), MIX:{ctx:null, gains:new Map(), norm:new Map(), on:false}, NEEDS_MIXER:true, DISSOLVI,
+    navigator:{audioSession:{type:'auto'}}});
+  const FI = carica(src, ['eqValori', 'eqNome', 'eqPre', 'eqCostruisci', 'eqLivello', 'eqApplica', 'eqDisponibile', 'eqScegli', 'mixerInit'],
+    ['const EQ_BANDE = ', 'const EQ = ', 'const eqImposta = '], envI);
+  envI.EQ_PRESET = P;
+  const prima = creati; FI.mixerInit(); vero(creati === prima && !envI.MIX.ctx, 'iPhone con il mix spento: niente mixer');
+  envI.MIX.on = true; FI.mixerInit(true);
+  const ci = envI.MIX.ctx;
+  vero(ci && creati === prima + 1 && envI.navigator.audioSession.type === 'playback', 'iPhone: mixer acceso con la sessione «playback»');
+  vero(ci.sorgenti.length === 1 && ci.sorgenti[0].el === DISSOLVI && envI.MIX.gains.size === 0, 'iPhone: nel mixer solo DISSOLVI, nessun lettore della musica');
+  vero(envI.MIX.dissolvi && envI.MIX.dissolvi.gain.value === 0 && ci.sorgenti[0].uscite[0] === envI.MIX.dissolvi && envI.MIX.dissolvi.uscite[0] === ci.destination, 'iPhone: DISSOLVI muto finché non serve, poi le casse');
+  // la ripartenza dopo una chiamata non aspetta il mixer fermo dell'iPhone (la musica non passa da lì)
+  const si = new Function('env', 'with (env) { ' + src.split('\n').find(l => l.indexOf('const sessioneInterrotta = ') === 0) + ' return sessioneInterrotta; }');
+  const deck = {}, mixerFermo = {state:'interrupted'};
+  vero(si({navigator:{audioSession:{state:'active'}}, MIX:{ctx:mixerFermo, gains:new Map()}, au:deck})() === false, 'iPhone: il mixer fermo non è un\'interruzione');
+  vero(si({navigator:{audioSession:{state:'active'}}, MIX:{ctx:mixerFermo, gains:new Map([[deck, {}]])}, au:deck})() === true, 'Mac: con la musica nel mixer sì');
+  vero(si({navigator:{audioSession:{state:'interrupted'}}, MIX:{ctx:null, gains:new Map()}, au:deck})() === true, 'la sessione audio interrotta (chiamata) sì');
   vero(/'<button data-a="m-eq"><span class="l">Equalizzatore: ' \+ esc\(eqNome\(EQ\.id\)\)/.test(src) && /case 'eq': eqScegli\(d\.k\); break;/.test(src), 'nel menu del brano in riproduzione');
   vero(/n\.connect\(uscita\)/.test(src) && /if \(MIX\.gains\.has\(el\)\) \{ el\.volume = 1; eqLivello\(\); return; \}/.test(src), 'collegamenti del mixer e del volume');
 }

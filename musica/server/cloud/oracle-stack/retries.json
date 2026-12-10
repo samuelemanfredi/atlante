@@ -1,0 +1,5 @@
+{
+  "max_attempts": 0,
+  "500": {"first_retry_sleep_duration": 30},
+  "429": {"first_retry_sleep_duration": 30}
+}

@@ -15,6 +15,7 @@ function run(argv) {
     proveTraduzione(leggi(argv[0] || '../index.html'), fatte);
     proveSincronia(leggi(argv[0] || '../index.html'), fatte);
     if (argv[1]) proveGestione(leggi(argv[1]), fatte);   // la pagina Gestione (x/gestione.html), se data
+    proveTelefono(leggi((argv[0] || '../index.html').replace(/index\.html$/, 'x/canta.js')), fatte);
     return 'OK ' + fatte.length + ' prove: ' + fatte.join(', ');
   } catch (e) {
     return 'PROVA FALLITA: ' + ((e && e.message) || e) + (fatte.length ? ' (dopo: ' + fatte.join(', ') + ')' : '');
@@ -312,4 +313,33 @@ function proveSincronia(src, fatte) {
   E.RC = {id:'x', dev:{}}; eq(T.testoTempo(), 42, 'altro dispositivo: la sua posizione');
   if (!/data-a="testo-sinc"/.test(src) || !/am-testo-ritardo/.test(src)) throw new Error('manca la regolazione della sincronia (per dispositivo)');
   fatte.push('sincronia');
+}
+
+// 14/11: sull'iPhone e sull'iPad niente Whisper dentro l'app (modello, motore e brano decodificato: centinaia di MB, e iOS
+// chiudeva la pagina). Il testo lo trascrive il Mac mini dal vivo. Sul Mac e sui computer resta.
+function proveTelefono(canta, fatte) {
+  const vero = (c, m) => { if (!c) throw new Error(m); };
+  const eq = (a, b, m) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(m + ': ' + x + ' invece di ' + y); };
+  const src = canta.replace('window.telScegli = function (j) {', '\nfunction telScegli(j) {');
+  const prova = (aRichiesta, si, prepara) => {
+    const avviati = [];
+    const env = {window:{TEL_A_RICHIESTA:aRichiesta}, TESTO:{b:{k:'k1'}}, RC:{id:null}, curId:'r1', T:new Map([['r1', {id:'r1'}]]),
+      TEL:{testi:new Map(), lavoro:null, errore:'', scarico:'', si:si || ''}, telInizia:(b, id) => avviati.push(id), telFerma:() => {}};
+    if (prepara) prepara(env);
+    const F = carica(src, ['telScegli'], ['const senzaTesto = '], env);
+    return {r:F.telScegli({stato:'nessuno'}), avviati};
+  };
+  // 20/11/2026: sull'iPhone (TEL_A_RICHIESTA) Whisper solo con il tasto «Trascrivi su questo iPhone»: partiva da solo con il
+  // Mac spento, e iOS può chiudere la pagina che consuma così (e con lei la musica)
+  let x = prova(true);
+  eq([x.r.stato, x.avviati], ['chiedi-telefono', []], 'iPhone: senza testo dal Mac, il tasto per trascrivere, niente Whisper da solo');
+  x = prova(true, 'k1');
+  eq([x.r.stato, x.avviati], ['trascrivo', ['r1']], 'iPhone: toccato il tasto, si trascrive questo brano');
+  x = prova(true, '', e => { e.TEL.testi.set('k1', {stato:'ok', righe:[{testo:'ciao'}]}); });
+  eq([x.r.stato, x.avviati], ['ok', []], 'iPhone: un testo già trascritto resta');
+  x = prova(false);
+  eq([x.r.stato, x.avviati], ['trascrivo', ['r1']], 'Mac e computer: da solo, come prima');
+  vero(/telDavanti\(lav\)/.test(canta) && /visibilitychange', \(\) => \{ if \(document\.hidden\) telChiudi/.test(canta), 'Whisper solo con l\'app davanti, chiuso in secondo piano');
+  vero(!/decodeAudioData\(await f\.arrayBuffer\(\)\)\);\n  if \(ab\.duration > 900\)/.test(canta) && /f\.slice\(a, b\)\.arrayBuffer\(\)/.test(canta), 'l\'audio a pezzi, non il brano intero');
+  fatte.push('testo trascritto sull\'iPhone, a pezzi');
 }

@@ -47,6 +47,14 @@ Playlist di Atlante (playlist tematiche per tutti), «Per ritmo» e «Crea con l
 generi (MusicBrainz), BPM ed energia (dall'audio) di ogni brano, acceso di serie (ATLANTE_TEMATICHE=0 lo spegne). Le
 regole delle playlist sono in playlist-atlante.json; le proprie modifiche in <cache>/tematiche/regole.json.
 
+La musica con il Mac spento (Cloudflare, gratis): il Mac si abbina da solo al Worker di Atlante (atlante-server,
+src/musica_cloud.js) e gli manda catalogo, copertine e i brani più importanti; l'app, a Mac spento, li suona da lì (vedi
+«Atlante Musica nel cloud» e api/extra/cloud).
+
+Nel cloud gratuito, con il Mac mini spento (server/cloud/LEGGIMI.md): `--cloud <cartella>` è il servizio sulla macchina di
+Oracle Cloud. Prima copia dal Mac (api/extra/trasloco, nella rete Tailscale) stato e musica negli stessi percorsi, poi
+prende il nome del Mac nella rete Tailscale e parte con le sue stesse opzioni: l'app non cambia indirizzo.
+
 Testi e karaoke (api/extra/testi, vedi x/CONTRATTO.md): il testo a tempo del brano che suona, dal file o da LRCLIB.
 Il lavoro su tutta la libreria (i testi di tutti i brani e, con Whisper, le parole a tempo dalla voce) parte solo da
 Gestione → Testi e karaoke, a bassa priorità e un brano alla volta; da lì si mette anche in pausa.
@@ -79,6 +87,7 @@ import mimetypes
 import operator
 import os
 import platform
+import plistlib
 import queue
 import re
 import secrets
@@ -695,6 +704,8 @@ class Libreria:
             self.brani, self.percorsi, self.compilation = nuovi, percorsi, comp
             self.vecchie = {v["_p"]: v for v in indice}
             self.ultima = time.time()
+        if riletti:
+            _sveglia_tematiche()   # brani nuovi o cambiati: BPM e mood subito
         if uguale:
             return len(nuovi)
         self._sporco = True   # finché l'indice non è salvato davvero (disco pieno?): la prossima lettura ci riprova
@@ -1238,7 +1249,16 @@ def _aggiungi_brano(lib, percorso):
             lib.brani, lib.percorsi, lib.compilation = brani, percorsi, comp
         lib.vecchie[p] = voce
         lib._sporco = True   # la prossima lettura salva l'indice anche se per lei non è cambiato niente
+        _sveglia_tematiche()
         return voce["id"]
+
+
+def _sveglia_tematiche():
+    """Brani nuovi nel catalogo: il lavoro delle playlist di Atlante (BPM, mood, generi) li prende subito, senza
+    aspettare il suo giro di TEM_RIPOSO secondi. Se il lavoro non c'è non fa niente."""
+    t = TEM
+    if t is not None:
+        t.sveglia.set()
 
 
 # ----- due dischi: il principale e il backup, senza doppioni -----
@@ -2400,6 +2420,12 @@ def _proxy_ytdlp():
 # La ricerca fa la stessa richiesta delle pagine web di YouTube Music e YouTube (youtubei/v1/search): risponde in un
 # secondo con titolo, artisti, album, durata, copertina e «E» degli explicit (yt-dlp `ytsearch` impiega 14 secondi e
 # da YouTube Music dà solo i titoli). Se YouTube cambia formato o non risponde si ripiega su yt-dlp.
+# YOUTUBE MUSIC SENZA «BRANI» (18/11/2026, «non funziona più la ricerca da YouTube»): a chi non ha fatto l'accesso
+# YouTube Music non dà più i brani: il filtro «Brani» risponde «Nessun risultato» e la ricerca senza filtro ha solo
+# video, artisti e podcast (uguale dal web, da Android e da iOS, in Italia e negli Stati Uniti). Prima si ripiegava su
+# yt-dlp, che impiega decine di secondi e spesso non risponde in tempo: la ricerca «non funzionava». Ora, se non arriva
+# nessun brano: il primo risultato di YouTube Music (il riquadro in alto: titolo e artista puliti, durata) e i suoi
+# video ufficiali, poi i video di YouTube (con la durata). yt-dlp resta l'ultima riserva.
 # Ascolto e scaricamento usano lo stesso audio originale (m4a), preparato una volta sola nella cache degli ascolti;
 # il brano scaricato diventa un MP3 alla qualità massima (come quelli del Cloud) con tag, copertina quadrata e
 # indirizzo d'origine (purl), nella cartella della musica scaricata, che fa parte della libreria.
@@ -2415,6 +2441,8 @@ CENSURATA = re.compile(r"[(\[\-–—][^()\[\]]{0,100}?\b(clean|censored|censura
 # primo, non da ognuno (con tanti spazi di seguito la ricerca costerebbe il loro quadrato e terrebbe fermo il server)
 RUMORE = re.compile(r"(?<!\s)\s*[(\[][^()\[\]]*\b(official|video|audio|lyrics?|testo|visuali[sz]er|videoclip|ufficiale|hd|"
                     r"4k|mv)\b[^()\[\]]*[)\]]", re.I)
+# i video non hanno la «E» degli explicit: la si riconosce dal titolo («(Explicit)», «(Dirty Version)»)
+EXPLICIT_TITOLO = re.compile(r"[(\[][^()\[\]]{0,60}?\b(explicit|dirty)\b[^()\[\]]{0,60}[)\]]", re.I)
 HOST_COPERTINE = ("googleusercontent.com", "ggpht.com", "ytimg.com", "sndcdn.com", "bcbits.com")
 MAX_COPERTINA = 5 * 1024 * 1024
 ASCOLTI_MAX = 40       # brani pronti per l'ascolto tenuti nella cache (i più vecchi si cancellano)
@@ -2448,8 +2476,10 @@ def _corse(runs):
     return "".join(r.get("text", "") for r in runs or [] if isinstance(r, dict))
 
 
-def _youtubei(fonte, q):
+def _youtubei(fonte, q, filtro=True):
     base, client, params = YOUTUBEI[fonte]
+    if not filtro:
+        params = None
     base = os.environ.get("ATLANTE_YOUTUBEI") or base   # le prove usano un YouTube finto
     corpo = {"context": {"client": dict(client, hl="it", gl="IT")}, "query": q}
     if params:
@@ -2458,6 +2488,32 @@ def _youtubei(fonte, q):
                                headers={"Content-Type": "application/json", "Origin": base, "User-Agent": BROWSER})
     with urllib.request.urlopen(r, timeout=15) as f:
         return json.loads(f.read(16 * 1024 * 1024).decode("utf-8"))
+
+
+# parti del sottotitolo che non sono né artista né album: le visualizzazioni e gli ascoltatori
+VISTE_YT = re.compile(r"\b(visualizzazion\w*|views?|riproduzion\w*|plays?|ascoltator\w*|listeners?)\b", re.I)
+ETICHETTE_YTM = ("Brano", "Song", "Video", "Episodio", "Episode", "Puntata")
+
+
+def _parti_ytm(runs):
+    """(parti, durata) di un sottotitolo di YouTube Music («Brano • artisti • album • 4:51», «Video • artista •
+    2,1 Mld visualizzazioni • 6:00»): senza l'etichetta del tipo, la durata e le visualizzazioni."""
+    parti, pezzo = [], []
+    for r in runs or []:
+        if not isinstance(r, dict):
+            continue
+        if r.get("text", "").strip() == "•":
+            parti.append(pezzo)
+            pezzo = []
+        else:
+            pezzo.append(r.get("text", ""))
+    parti = [x for x in ("".join(p).strip() for p in parti + [pezzo]) if x]
+    if parti and parti[0] in ETICHETTE_YTM:
+        parti = parti[1:]
+    durata = _secondi(parti[-1]) if parti else 0
+    if durata:
+        parti = parti[:-1]
+    return [x for x in parti if not VISTE_YT.search(x)], durata
 
 
 def _brano_ytm(it):
@@ -2469,19 +2525,7 @@ def _brano_ytm(it):
     vid = next(_trova(cols[0], "videoId"), None) or next(_trova(it.get("overlay"), "videoId"), None)
     if not isinstance(vid, str) or not ID_YT.match(vid):
         return None
-    parti, pezzo = [], []
-    for r in (cols[1] if len(cols) > 1 else []):
-        if r.get("text", "").strip() == "•":
-            parti.append(pezzo)
-            pezzo = []
-        else:
-            pezzo.append(r.get("text", ""))
-    parti = [x for x in ("".join(p).strip() for p in parti + [pezzo]) if x]
-    if parti and parti[0] in ("Brano", "Song", "Video", "Episodio", "Episode"):
-        parti = parti[1:]
-    durata = _secondi(parti[-1]) if parti else 0
-    if durata:
-        parti = parti[:-1]
+    parti, durata = _parti_ytm(cols[1] if len(cols) > 1 else [])
     miniature = next(_trova(it.get("thumbnail"), "thumbnails"), None) or []
     copertina = (miniature[-1].get("url") or "") if miniature and isinstance(miniature[-1], dict) else ""
     return {"id": vid, "titolo": _corse(cols[0]).strip(), "artista": parti[0] if parti else "",
@@ -2491,11 +2535,12 @@ def _brano_ytm(it):
 
 
 def _da_titolo_video(titolo, canale):
-    """(artista, titolo) dal titolo di un video («Artista - Titolo (Official Video)») e dal nome del canale."""
+    """(artista, titolo) dal titolo di un video («Artista - Titolo (Official Video)», anche con il trattino lungo
+    «Artista – Titolo») e dal nome del canale."""
     t = RUMORE.sub("", titolo or "").strip()
-    if " - " in t:
-        a, t = t.split(" - ", 1)
-        return a.strip(), t.strip()
+    m = re.search(r" [-–—] ", t)
+    if m:
+        return t[:m.start()].strip(), t[m.end():].strip()
     canale = re.sub(r"(?<!\s)\s*(?:- Topic|VEVO)$", "", canale or "").strip()
     return canale, t
 
@@ -2508,7 +2553,7 @@ def _brano_yt(v):
     artista, titolo = _da_titolo_video(_corse((v.get("title") or {}).get("runs")), canale)
     return {"id": vid, "titolo": titolo, "artista": artista, "album": "",
             "durata": _secondi((v.get("lengthText") or {}).get("simpleText")),
-            "copertina": "https://i.ytimg.com/vi/%s/mqdefault.jpg" % vid, "explicit": False}
+            "copertina": "https://i.ytimg.com/vi/%s/mqdefault.jpg" % vid, "explicit": bool(EXPLICIT_TITOLO.search(titolo))}
 
 
 def _cerca_ytdlp(q):
@@ -2525,6 +2570,49 @@ def _cerca_ytdlp(q):
             fuori.append({"id": e["id"], "titolo": titolo, "artista": artista, "album": "", "durata": int(e["duration"]),
                           "copertina": "https://i.ytimg.com/vi/%s/mqdefault.jpg" % e["id"], "explicit": False})
     return fuori
+
+
+def _ytm_ufficiali(d):
+    """Dalla ricerca di YouTube Music senza filtro (vedi «YouTube Music senza brani»): il primo risultato (il
+    riquadro in alto) e i brani e video ufficiali dell'elenco. Niente video caricati da altri, artisti, podcast."""
+    fuori = []
+    for card in _trova(d, "musicCardShelfRenderer"):
+        if not isinstance(card, dict):
+            continue
+        tit = (card.get("title") or {}).get("runs") or []
+        vid = next(_trova(tit, "videoId"), None)
+        tipo = next(_trova(tit, "musicVideoType"), "")
+        if not isinstance(vid, str) or not ID_YT.match(vid) or tipo not in ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV"):
+            continue
+        parti, durata = _parti_ytm((card.get("subtitle") or {}).get("runs"))
+        fuori.append({"id": vid, "titolo": RUMORE.sub("", _corse(tit)).strip(), "artista": parti[0] if parti else "",
+                      "album": parti[1] if len(parti) > 1 and tipo == "MUSIC_VIDEO_TYPE_ATV" else "", "durata": durata,
+                      "copertina": "https://i.ytimg.com/vi/%s/mqdefault.jpg" % vid,
+                      "explicit": bool(EXPLICIT_TITOLO.search(_corse(tit)))})
+    for it in _trova(d, "musicResponsiveListItemRenderer"):
+        if not isinstance(it, dict) or next(_trova(it, "musicVideoType"), "") not in ("MUSIC_VIDEO_TYPE_ATV", "MUSIC_VIDEO_TYPE_OMV"):
+            continue
+        b = _brano_ytm(it)
+        if b:
+            b["titolo"] = RUMORE.sub("", b["titolo"]).strip()
+            b["copertina"] = "https://i.ytimg.com/vi/%s/mqdefault.jpg" % b["id"]
+            b["explicit"] = b["explicit"] or bool(EXPLICIT_TITOLO.search(b["titolo"]))
+            fuori.append(b)
+    return fuori
+
+
+def _ytm_senza_brani(q):
+    """YouTube Music non ha dato brani: i suoi risultati ufficiali (senza filtro), poi i video di YouTube."""
+    risultati, errori = [], []
+    for fonte, filtro in (("ytm", False), ("yt", True)):
+        try:
+            d = _youtubei(fonte, q, filtro)
+        except (OSError, ValueError) as e:
+            errori.append(str(e))
+            continue
+        risultati += _ytm_ufficiali(d) if fonte == "ytm" else \
+            [b for b in (_brano_yt(x) for x in _trova(d, "videoRenderer") if isinstance(x, dict)) if b]
+    return risultati, "; ".join(errori)
 
 
 def _ordina(risultati):
@@ -2551,6 +2639,10 @@ def cerca_musica(q, fonte):
         risultati = [b for b in ((_brano_ytm if fonte == "ytm" else _brano_yt)(x) for x in voci if isinstance(x, dict)) if b]
     except (OSError, ValueError) as e:   # anche urllib.error.URLError e HTTPError
         errore = str(e)
+    if fonte == "ytm" and not risultati:   # YouTube Music senza brani (vedi sopra): i suoi ufficiali, poi YouTube
+        risultati, e2 = _ytm_senza_brani(q)
+        voci = risultati or voci
+        errore = errore or e2
     if not voci:   # nessuna risposta o formato cambiato (una ricerca senza risultati ha comunque la sua struttura)
         risultati = _cerca_ytdlp(q)
         if not risultati and errore:
@@ -3123,6 +3215,17 @@ class Dispositivi:
                     del self.d[v]
             return self._prendi(x, ora)
 
+    def suonano(self):
+        """Quanti dispositivi (di tutti) stanno suonando, o vogliono suonare e aspettano (il Mac che torna, un brano che
+        arriva), con musica che ha bisogno del Mac: aggiorna.sh non riavvia il server finché è più di zero (13/11).
+        18/11/2026: chi suona dal telefono (dalMac falso: i brani scaricati) non conta, il riavvio non lo tocca; le app
+        di prima, senza dalMac, contano come prima."""
+        ora = time.time()
+        with self.cond:
+            return sum(1 for x in self.d.values() if self._vivo(x, ora)
+                       and ((x.get("stato") or {}).get("suona") is True or (x.get("stato") or {}).get("vuole") is True)
+                       and (x.get("stato") or {}).get("dalMac") is not False)
+
     def chi_suona(self, di="p", tipo=""):
         """Il dispositivo della persona con il brano che sta ascoltando adesso (★ dalla schermata di blocco): prima uno
         che suona, poi uno del tipo chiesto (il comando rapido dell'iPhone dice «iphone»), poi quello sentito per
@@ -3246,6 +3349,364 @@ def _preferito_ora(h, corpo):
     return {"ok": True, "preferito": dopo, "prima": prima,
             "brano": {"id": id_brano, "titolo": b.get("titolo", ""), "artista": b.get("artista", ""), "album": b.get("album", "")},
             "dispositivo": {"id": did, "nome": nome, "tipo": tipo_disp}, "testo": testo}
+
+
+# ----- la libreria delle app del dispositivo: Musica dell'iPhone, del Mac, e le altre app -----
+#
+# Da ricordare: «LA PAGINA NON VEDE, IL COMANDO RAPIDO SÌ».
+# Safari non può leggere la libreria di Musica dell'iPhone; un comando rapido sì (Trova brani musicali). L'app chiede al
+# Mac un codice (vale LIBAPP_CODICE_DURATA, per l'account di chi lo chiede) e apre il comando rapido «Libreria per Atlante»
+# passandogli l'indirizzo d'invio con il codice. Il comando rapido manda al Mac una riga per brano, «titolo⇥artista⇥album».
+# Il codice nell'indirizzo è la sua chiave: così funziona anche da Internet (Funnel), dove al comando rapido mancherebbe
+# il biscotto dell'app. Poi l'app riprende l'elenco, trova i brani che Atlante ha già (li mette in una playlist) e lascia
+# gli altri da cercare con «Cerca e scarica». Il comando rapido lo prepara e lo firma il Mac (shortcuts sign).
+#
+#   POST   libreria-app/codice {id, nome, tipo}  → {codice, invio, scade, comando}   (un account: Samuele o un invitato)
+#   POST   libreria-app/invio/<codice>   testo, una riga per brano «titolo⇥artista⇥album» → testo per il comando rapido
+#   GET    libreria-app                  → {librerie:[{id, nome, tipo, ricevuta, n}], comando}
+#   GET    libreria-app/<id>             → {id, nome, tipo, ricevuta, brani:[[titolo, artista, album]]}
+#   DELETE libreria-app/<id>
+#   GET    libreria-app/comando-rapido   il comando rapido firmato
+#   POST   libreria-app/mac              la libreria di Musica del Mac stesso (osascript): solo Samuele
+
+LIBAPP = None                     # LibreriaApp, preparata da main()
+LIBAPP_CODICE_DURATA = 30 * 60
+LIBAPP_CODICI_MAX = 50            # codici aperti in tutto
+LIBAPP_BRANI_MAX = 50000
+LIBAPP_CORPO_MAX = 8 * 1024 * 1024   # 50 000 righe da 160 caratteri
+LIBAPP_DISP_MAX = 8               # librerie ricordate per account (una per dispositivo)
+LIBAPP_CAMPO_MAX = 300
+LIBAPP_NOME_MAX = 60
+LIBAPP_COMANDO = "Libreria per Atlante"
+LIBAPP_MAC = "mac-musica"         # l'id della libreria di Musica del Mac stesso
+ID_LIBAPP = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+CODICE_LIBAPP = re.compile(r"^[A-Za-z0-9_-]{24,64}$")
+_CONTROLLO = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _libapp_righe(testo):
+    """Le righe arrivate dal comando rapido (o da Musica del Mac): [[titolo, artista, album]], senza doppioni e righe
+    vuote, al più LIBAPP_BRANI_MAX."""
+    out, visti = [], set()
+    for r in testo.splitlines():
+        c = [" ".join(_CONTROLLO.sub("", x).split())[:LIBAPP_CAMPO_MAX] for x in r.split("\t")]
+        if not c or not c[0]:
+            continue
+        b = (c + ["", ""])[:3]
+        k = tuple(x.casefold() for x in b)
+        if k in visti:
+            continue
+        visti.add(k)
+        out.append(b)
+        if len(out) >= LIBAPP_BRANI_MAX:
+            break
+    return out
+
+
+def _libapp_testo(dati):
+    if dati[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return dati.decode("utf-16", "replace")
+    return dati.decode("utf-8", "replace").lstrip("﻿")
+
+
+class LibreriaApp:
+    """Le librerie delle app arrivate dai dispositivi, una per dispositivo, nell'account di chi le manda
+    (<cache>/libreria-app/<account>.json), e i codici d'invio aperti (solo in memoria)."""
+
+    def __init__(self, cartella):
+        self.cartella = cartella
+        self.blocco = threading.Lock()
+        self.codici = {}
+
+    def _file(self, conto):
+        return os.path.join(self.cartella, conto + ".json")
+
+    def _librerie(self, conto):
+        d = _leggi_json(self._file(conto), {})
+        L = d.get("librerie")
+        return L if isinstance(L, dict) else {}
+
+    def codice(self, conto, id_, nome, tipo):
+        ora = time.time()
+        with self.blocco:
+            for k in [k for k, v in self.codici.items() if v["scade"] <= ora]:
+                del self.codici[k]
+            while len(self.codici) >= LIBAPP_CODICI_MAX:
+                del self.codici[min(self.codici, key=lambda k: self.codici[k]["scade"])]
+            c = secrets.token_urlsafe(24)
+            self.codici[c] = {"conto": conto, "id": id_, "nome": nome, "tipo": tipo, "scade": ora + LIBAPP_CODICE_DURATA}
+            return c, self.codici[c]["scade"]
+
+    def salva(self, conto, id_, nome, tipo, brani):
+        with self.blocco:
+            L = self._librerie(conto)
+            L[id_] = {"nome": nome, "tipo": tipo, "ricevuta": int(time.time() * 1000), "brani": brani}
+            while len(L) > LIBAPP_DISP_MAX:
+                del L[min(L, key=lambda k: L[k].get("ricevuta", 0) if isinstance(L[k], dict) else 0)]
+            _scrivi_json(self._file(conto), {"librerie": L})
+
+    def valido(self, codice):
+        with self.blocco:
+            v = self.codici.get(codice)
+            return bool(v and v["scade"] > time.time())
+
+    def ricevi(self, codice, testo):
+        with self.blocco:
+            v = self.codici.get(codice)
+            if not v or v["scade"] <= time.time():
+                raise ErroreExtra(403, "Codice scaduto: apri Atlante Musica e tocca di nuovo «Leggi la libreria di Musica»")
+            v = dict(v)
+        brani = _libapp_righe(testo)
+        if not brani:
+            raise ErroreExtra(400, "Nessun brano: la libreria di Musica è vuota, o il comando rapido non ha potuto leggerla")
+        self.salva(v["conto"], v["id"], v["nome"], v["tipo"], brani)
+        return v, len(brani)
+
+    def elenco(self, conto):
+        with self.blocco:
+            L = self._librerie(conto)
+        return sorted(({"id": k, "nome": v.get("nome", ""), "tipo": v.get("tipo", ""), "ricevuta": v.get("ricevuta", 0),
+                        "n": len(v.get("brani") or [])} for k, v in L.items() if isinstance(v, dict)),
+                      key=lambda x: -x["ricevuta"])
+
+    def una(self, conto, id_):
+        with self.blocco:
+            v = self._librerie(conto).get(id_)
+        if not isinstance(v, dict):
+            raise ErroreExtra(404, "Libreria non trovata")
+        return {"id": id_, "nome": v.get("nome", ""), "tipo": v.get("tipo", ""), "ricevuta": v.get("ricevuta", 0),
+                "brani": v.get("brani") or []}
+
+    def togli(self, conto, id_):
+        with self.blocco:
+            L = self._librerie(conto)
+            if id_ not in L:
+                raise ErroreExtra(404, "Libreria non trovata")
+            del L[id_]
+            _scrivi_json(self._file(conto), {"librerie": L})
+
+
+def _libapp_invio_libero(h, p):
+    """La richiesta con cui il comando rapido manda la libreria: entra senza biscotto, la sua chiave è il codice. Solo
+    POST e solo quella rotta, decisa come la decide l'instradamento. None: non è quella rotta; False: lo è, ma il codice
+    non c'è o è scaduto (si risponde subito, senza leggere il corpo); True: entra."""
+    if h.command != "POST":
+        return None
+    m = EXTRA.match(p)
+    parti = _parti_extra(m) if m else None
+    if not (parti and len(parti) == 3 and parti[:2] == ["libreria-app", "invio"] and CODICE_LIBAPP.match(parti[2])):
+        return None
+    return LIBAPP is not None and LIBAPP.valido(parti[2])
+
+
+# --- il comando rapido «Libreria per Atlante» (plist di Comandi Rapidi), firmato dal Mac ---
+def _cr_uuid(nome):   # sempre gli stessi: lo stesso comando rapido ha gli stessi byte (e la firma si rifà solo se cambia)
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "atlante-libreria/" + nome)).upper()
+
+
+def _cr_uscita(azione, nome):
+    return {"Value": {"OutputUUID": _cr_uuid(azione), "OutputName": nome, "Type": "ActionOutput"},
+            "WFSerializationType": "WFTextTokenAttachment"}
+
+
+def _cr_testo(testo, variabili):
+    """Un testo con variabili: ogni ￼ è la variabile successiva di `variabili`."""
+    pos = [i for i, c in enumerate(testo) if c == "￼"]
+    return {"Value": {"string": testo, "attachmentsByRange": {"{%d, 1}" % i: v for i, v in zip(pos, variabili)}},
+            "WFSerializationType": "WFTextTokenString"}
+
+
+def _cr_azione(ident, uid, **parametri):
+    d = {"UUID": _cr_uuid(uid)}
+    d.update(parametri)
+    return {"WFWorkflowActionIdentifier": "is.workflow.actions." + ident, "WFWorkflowActionParameters": d}
+
+
+def _libapp_plist():
+    """Il comando rapido: 1. l'indirizzo d'invio è il suo ingresso (l'app glielo passa; senza ingresso: gli appunti,
+    dove l'app lo copia); 2. Trova brani musicali (tutta la libreria); 3. per ognuno titolo, artista e album in una riga;
+    4. le righe vanno al Mac (POST, il testo come corpo); 5. mostra la risposta del Mac."""
+    dettaglio = lambda uid, prop: _cr_azione(   # noqa: E731
+        "properties.music", uid, WFContentItemPropertyName=prop,
+        WFInput={"Value": {"Type": "Variable", "VariableName": "Repeat Item"}, "WFSerializationType": "WFTextTokenAttachment"})
+    gruppo = _cr_uuid("ripeti-gruppo")
+    azioni = [
+        _cr_azione("comment", "nota", WFCommentActionText="Atlante Musica: legge titolo, artista e album dei brani della "
+                   "libreria di Musica e li manda al Mac di Atlante (all'indirizzo che l'app passa a questo comando rapido)."),
+        _cr_azione("url", "indirizzo", **{"WFURLActionURL": _cr_testo("￼", [{"Type": "ExtensionInput"}])}),
+        _cr_azione("filter.music", "trova", WFContentItemFilter={
+            "Value": {"WFActionParameterFilterPrefix": 1, "WFContentPredicateBoundedDate": False,
+                      "WFActionParameterFilterTemplates": []},
+            "WFSerializationType": "WFContentPredicateTableTemplate"}),
+        _cr_azione("repeat.each", "ripeti", GroupingIdentifier=gruppo, WFControlFlowMode=0,
+                   WFInput=_cr_uscita("trova", "Music")),
+        dettaglio("titolo", "Title"),
+        dettaglio("artista", "Artist"),
+        dettaglio("album", "Album"),
+        _cr_azione("gettext", "riga", WFTextActionText=_cr_testo("￼\t￼\t￼", [
+            dict(_cr_uscita("titolo", "Title")["Value"]), dict(_cr_uscita("artista", "Artist")["Value"]),
+            dict(_cr_uscita("album", "Album")["Value"])])),
+        _cr_azione("repeat.each", "ripeti-fine", GroupingIdentifier=gruppo, WFControlFlowMode=2),
+        _cr_azione("text.combine", "righe", WFTextSeparator="New Lines", text=_cr_uscita("ripeti-fine", "Repeat Results")),
+        _cr_azione("downloadurl", "invia", Advanced=True, ShowHeaders=True, WFHTTPMethod="POST", WFHTTPBodyType="File",
+                   WFURL=_cr_uscita("indirizzo", "URL"), WFRequestVariable=_cr_uscita("righe", "Combined Text"),
+                   WFFormValues={"Value": {"WFDictionaryFieldValueItems": []}, "WFSerializationType": "WFDictionaryFieldValue"},
+                   WFHTTPHeaders={"Value": {"WFDictionaryFieldValueItems": [{
+                       "WFItemType": 0, "WFKey": _cr_testo("Content-Type", []),
+                       "WFValue": _cr_testo("text/plain; charset=utf-8", [])}]},
+                       "WFSerializationType": "WFDictionaryFieldValue"}),
+        _cr_azione("showresult", "risposta", Text=_cr_testo("￼", [dict(_cr_uscita("invia", "Contents of URL")["Value"])])),
+    ]
+    return {
+        "WFWorkflowActions": azioni,
+        "WFWorkflowClientVersion": "2302.0.4",
+        "WFWorkflowMinimumClientVersion": 900,
+        "WFWorkflowMinimumClientVersionString": "900",
+        "WFWorkflowIcon": {"WFWorkflowIconStartColor": 4282071867, "WFWorkflowIconGlyphNumber": 59477},
+        "WFWorkflowInputContentItemClasses": ["WFStringContentItem", "WFURLContentItem"],
+        "WFWorkflowNoInputBehavior": {"Name": "WFWorkflowNoInputBehaviorGetClipboard", "Parameters": {}},
+        "WFWorkflowHasShortcutInputVariables": True,
+        "WFWorkflowOutputContentItemClasses": [],
+        "WFWorkflowHasOutputFallback": False,
+        "WFWorkflowImportQuestions": [],
+        "WFWorkflowTypes": [],
+        "WFQuickActionSurfaces": [],
+    }
+
+
+_LIBAPP_FIRMA = threading.Lock()
+
+
+def _libapp_comando_firmato():
+    """Il percorso del comando rapido firmato (<cache>/comandi-rapidi/), fatto se manca: `shortcuts sign` vuole il Mac
+    con macOS 12 o dopo e l'Apple ID; la firma «anyone» lo fa aprire su ogni iPhone."""
+    dati = plistlib.dumps(_libapp_plist(), fmt=plistlib.FMT_BINARY, sort_keys=True)
+    cart = os.path.join(_cart("cache"), "comandi-rapidi")
+    dest = os.path.join(cart, "libreria-%s.shortcut" % hashlib.sha1(dati).hexdigest()[:12])
+    if os.path.isfile(dest):
+        return dest
+    prog = _programma("shortcuts")
+    if not prog:
+        raise ErroreExtra(503, "Su questo Mac manca «shortcuts» (serve macOS 12 o dopo): crea il comando rapido a mano")
+    with _LIBAPP_FIRMA:
+        if os.path.isfile(dest):
+            return dest
+        os.makedirs(cart, exist_ok=True)
+        grezzo, tmp = dest + ".da-firmare", dest + ".%d.tmp" % threading.get_ident()
+        try:
+            with open(grezzo, "wb") as f:
+                f.write(dati)
+            r = subprocess.run([prog, "sign", "--mode", "anyone", "--input", grezzo, "--output", tmp],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180,
+                               env=_ambiente())
+            if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) < 100:
+                perche = (r.stderr or r.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+                raise ErroreExtra(503, "Il Mac non è riuscito a firmare il comando rapido%s: crealo a mano" % (
+                    " (" + perche[-1][:200] + ")" if perche else ""))
+            os.replace(tmp, dest)
+            return dest
+        except (OSError, subprocess.SubprocessError) as e:
+            raise ErroreExtra(503, "Il Mac non è riuscito a firmare il comando rapido (%s): crealo a mano" % e)
+        finally:
+            _cancella(tmp)
+            _cancella(grezzo)
+
+
+# --- la libreria di Musica del Mac stesso: la legge osascript (la prima volta macOS chiede il permesso) ---
+LIBAPP_JXA = """function run() {
+  var t = Application('Music').libraryPlaylists[0].tracks;
+  return JSON.stringify([t.name(), t.artist(), t.album()]);
+}"""
+
+
+def _libapp_mac():
+    prog = _programma("osascript")
+    if not prog:
+        raise ErroreExtra(503, "Qui non c'è Musica del Mac (osascript manca)")
+    try:
+        r = subprocess.run([prog, "-l", "JavaScript", "-e", LIBAPP_JXA], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, env=_ambiente())
+    except subprocess.TimeoutExpired:
+        raise ErroreExtra(504, "Musica del Mac non ha risposto in tempo: riprova")
+    except OSError as e:
+        raise ErroreExtra(503, "Musica del Mac non si legge: %s" % e)
+    err = r.stderr.decode("utf-8", "replace")
+    if r.returncode != 0:
+        if "-1743" in err or "Not authorized" in err or "autorizzat" in err:
+            raise ErroreExtra(403, "Il Mac chiede il permesso: in Impostazioni di Sistema › Privacy e sicurezza › "
+                                   "Automazione consenti ad Atlante di usare «Musica», poi riprova")
+        raise ErroreExtra(502, "Musica del Mac non si legge: %s" % (err.strip().splitlines() or ["errore"])[-1][:200])
+    try:
+        nomi, artisti, album = json.loads(r.stdout.decode("utf-8", "replace"))
+        righe = "\n".join("%s\t%s\t%s" % (n or "", a or "", al or "") for n, a, al in zip(nomi, artisti, album))
+    except (ValueError, TypeError):
+        raise ErroreExtra(502, "Musica del Mac ha risposto in un modo che non capisco")
+    return _libapp_righe(righe)
+
+
+def _libreria_app(h, metodo, resto, corpo):
+    """Le rotte libreria-app (vedi sopra)."""
+    def solo(*metodi):
+        if metodo not in metodi:
+            raise ErroreExtra(405, "Metodo %s non permesso qui" % metodo)
+    if LIBAPP is None:
+        raise ErroreExtra(503, "Libreria delle app non disponibile")
+    if len(resto) == 2 and resto[0] == "invio":   # dal comando rapido: risponde sempre con un testo da mostrare
+        solo("POST")
+        try:
+            v, n = LIBAPP.ricevi(resto[1], _libapp_testo(getattr(h, "_grezzo", b"") or b""))
+        except ErroreExtra as e:
+            _risposta_testo(h, "⚠️ " + e.testo, e.codice)
+            return
+        _risposta_testo(h, "✓ Libreria di Musica letta: %d bran%s inviat%s ad Atlante. Torna in Atlante Musica: lì vedi "
+                           "quali ci sono già e cerchi gli altri." % (n, "o" if n == 1 else "i", "o" if n == 1 else "i"))
+        return
+    conto = _conto_liste(h)   # un account (Samuele o un invitato): le librerie stanno lì
+    if resto == ["codice"]:
+        solo("POST")
+        id_ = corpo.get("id")
+        if not isinstance(id_, str) or not ID_LIBAPP.match(id_) or id_ == LIBAPP_MAC:
+            raise ErroreExtra(400, "Dispositivo non valido")
+        nome = " ".join(str(corpo.get("nome") or "").split())[:LIBAPP_NOME_MAX] or "Dispositivo"
+        tipo = corpo.get("tipo") if corpo.get("tipo") in TIPI_DISP else ""
+        c, scade = LIBAPP.codice(conto, id_, nome, tipo)
+        _json(h, {"codice": c, "invio": "api/extra/libreria-app/invio/" + c, "scade": int(scade * 1000),
+                  "comando": LIBAPP_COMANDO})
+    elif resto == ["comando-rapido"]:
+        solo("GET")
+        p = _libapp_comando_firmato()
+        with open(p, "rb") as f:
+            dati = f.read()
+        h._musica_risposto = True
+        h.send_response(200)
+        h.send_header("Content-Type", "application/octet-stream")
+        h.send_header("Content-Disposition", 'attachment; filename="%s.shortcut"' % LIBAPP_COMANDO)
+        h.send_header("Content-Length", str(len(dati)))
+        h.send_header("Cache-Control", "no-store")
+        h.end_headers()
+        if h.command != "HEAD":
+            h.wfile.write(dati)
+    elif resto == ["mac"]:
+        solo("POST")
+        if _chi_e(h)["ruolo"] != "proprietario":
+            raise ErroreExtra(403, "Solo per Samuele")
+        brani = _libapp_mac()
+        if not brani:
+            raise ErroreExtra(404, "La libreria di Musica del Mac è vuota")
+        LIBAPP.salva(conto, LIBAPP_MAC, "Mac mini", "mac", brani)
+        _json(h, {"ok": True, "id": LIBAPP_MAC, "n": len(brani)})
+    elif not resto:
+        solo("GET")
+        _json(h, {"librerie": LIBAPP.elenco(conto), "comando": LIBAPP_COMANDO})
+    elif len(resto) == 1 and ID_LIBAPP.match(resto[0]):
+        solo("GET", "DELETE")
+        if metodo == "GET":
+            _json(h, LIBAPP.una(conto, resto[0]))
+        else:
+            LIBAPP.togli(conto, resto[0])
+            _json(h, {"ok": True})
+    else:
+        raise ErroreExtra(404, "Richiesta sconosciuta")
 
 
 # ----- scatola nera: il diario audio di ogni dispositivo, sul disco -----
@@ -12480,6 +12941,9 @@ def _chiedi_ia(corpo):
 # giorno per persona. La playlist resta di chi la crea (salvata sul telefono come le altre).
 
 TEM_VERSIONE = 1          # versione delle schede: quelle più vecchie si rifanno
+# versione della misura dell'audio: una misura più vecchia si rifà (solo l'audio, non MusicBrainz), dopo i brani mai
+# misurati. 2: ballate e brani veloci all'ottava giusta (ottava_giusta)
+TEM_AUDIO_V = 2
 TEM_FINESTRA = 30.0       # secondi di audio per ogni misura (come il mix a tempo dell'app)
 TEM_RIPOSO = 120          # secondi di pausa quando non c'è niente da fare
 TEM_RIPROVA = 6 * 3600    # brano non riuscito per un motivo passeggero (rete, IA spenta, ffmpeg mancante): si riprova dopo
@@ -12495,6 +12959,9 @@ MB_CONTATTO = "https://github.com/samuelemanfredi/atlante"   # ATLANTE_CONTATTO 
 IA_ATTESA = 90            # secondi che una richiesta aspetta il suo turno con l'IA
 IA_AL_GIORNO = 20
 CONDIVISE_MAX, CONDIVISE_PERSONA, CONDIVISA_BRANI = 300, 30, 1000
+# «Mood» nella Home dell'app: queste playlist di Atlante, in quest'ordine (i nomi sono quelli delle regole)
+UMORI_APP = ("umore-focus", "umore-rilassamento", "umore-attivazione", "umore-buonumore", "umore-malinconia",
+             "umore-grinta", "attivita-sonno")
 REGOLE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "playlist-atlante.json")
 # i generi delle schede: gli stessi id di "generi" in playlist-atlante.json
 GENERI = ("pop", "rap", "trap", "rock", "alternative", "indie", "punk", "metal", "dance", "house", "techno", "edm",
@@ -12604,36 +13071,46 @@ def _moduli(fin, k):
     return [abs((a + b) * 0.5 - 0.5j * w * (a - b)) for a, b, w in zip(z, zc, _FFT_POST)]
 
 
-def griglia_battiti(x, sr):
-    """Come beatGrid dell'app: flusso spettrale (FFT 1024, passo 128), autocorrelazione con le armoniche e preferenza
-    per i tempi tra 90 e 160, poi la fase del primo battito. In più: flusso medio per canale e volume (dB),
-    che servono all'energia. None con meno di 8 s di audio."""
-    passo = 128
-    fps = sr / passo
-    nf = (len(x) - FFTN) // passo
-    if nf < fps * 8:
-        return None
-    k = min(FFTN // 2, int(round(5000 / (sr / FFTN))))
-    prec, on, log1p, pot = [0.0] * k, [0.0] * nf, math.log1p, [0.0] * k
-    for f in range(nf):
-        o = f * passo
-        mag = _moduli([a * w for a, w in zip(x[o:o + FFTN], _HANN)], k)
-        pot = [a + v * v for a, v in zip(pot, mag)]   # spettro di potenza di tutto il pezzo: serve alla tonalità
-        l = [log1p(100 * m) for m in mag]
-        s = 0.0
-        for a, b in zip(l[1:], prec[1:]):
-            if a > b:
-                s += a - b
-        prec = l
-        on[f] = s if f else 0.0
-    # via la tendenza lenta (media mobile di ~1 s), restano i colpi
-    w = int(round(fps))
+BANDA_BASSI, BANDA_MEDI = (30, 160), (160, 1000)   # Hz: la cassa e il corpo del rullante (per rullante_dopo)
+
+
+def _togli_tendenza(on, w):
+    """Via la tendenza lenta (media mobile di w istanti, ~1 s): restano i colpi."""
+    nf = len(on)
     env, acc = [0.0] * nf, 0.0
     for f in range(nf):
         acc += on[f]
         if f >= w:
             acc -= on[f - w]
         env[f] = max(0.0, on[f] - acc / min(f + 1, w))
+    return env
+
+
+def griglia_battiti(x, sr):
+    """Come beatGrid dell'app: flusso spettrale (FFT 1024, passo 128), autocorrelazione con le armoniche e preferenza
+    per i tempi tra 90 e 160, poi la fase del primo battito. In più: flusso medio per canale e volume (dB),
+    che servono all'energia, e i colpi dei bassi e dei medi (bande, per rullante_dopo). None con meno di 8 s di audio."""
+    passo = 128
+    fps = sr / passo
+    nf = (len(x) - FFTN) // passo
+    if nf < fps * 8:
+        return None
+    k = min(FFTN // 2, int(round(5000 / (sr / FFTN))))
+    b0, b1, b2 = (min(k, int(round(hz / (sr / FFTN)))) for hz in (BANDA_BASSI[0], BANDA_BASSI[1], BANDA_MEDI[1]))
+    prec, on, log1p, pot = [0.0] * k, [0.0] * nf, math.log1p, [0.0] * k
+    bassi, medi = [0.0] * nf, [0.0] * nf
+    for f in range(nf):
+        o = f * passo
+        mag = _moduli([a * w for a, w in zip(x[o:o + FFTN], _HANN)], k)
+        pot = [a + v * v for a, v in zip(pot, mag)]   # spettro di potenza di tutto il pezzo: serve alla tonalità
+        l = [log1p(100 * m) for m in mag]
+        d = [a - b if a > b else 0.0 for a, b in zip(l, prec)]   # quanto sale ogni canale
+        prec = l
+        if f:
+            on[f] = sum(d[1:])
+            bassi[f], medi[f] = sum(d[b0:b1]), sum(d[b1:b2])
+    w = int(round(fps))
+    env = _togli_tendenza(on, w)
     max_lag = int(math.ceil(4 * 60 * fps / 70)) + 2
     ac = [sum(a * b for a, b in zip(env[lag:], env)) / (nf - lag) for lag in range(max_lag + 1)]
     if not ac[0] > 0:
@@ -12670,7 +13147,51 @@ def griglia_battiti(x, sr):
         p += 0.25
     rms = math.sqrt(sum(v * v for v in x) / len(x))
     return {"bpm": round(best, 1), "b0": (fase * passo + FFTN / 2) / sr, "c": round(bs / (tot / 1201), 2),
-            "flusso": sum(on) / nf / k, "db": 20 * math.log10(max(rms, 1e-9)), "spettro": pot}
+            "flusso": sum(on) / nf / k, "db": 20 * math.log10(max(rms, 1e-9)), "spettro": pot,
+            "bande": (_togli_tendenza(bassi, w), _togli_tendenza(medi, w)), "fps": fps}
+
+
+def _incrocio(a, b, lag):
+    """Quanto i colpi di a tornano in b dopo lag istanti (anche frazionario o negativo), in media per istante."""
+    n, l0 = len(a), int(math.floor(lag))
+    fr = lag - l0
+    da, fino = max(0, -l0), min(n, n - l0 - 1)
+    if fino <= da:
+        return 0.0
+    return sum(a[f] * (b[f + l0] * (1 - fr) + b[f + l0 + 1] * fr) for f in range(da, fino)) / (fino - da)
+
+
+def rullante_dopo(bande, fps, veloce):
+    """Al tempo «veloce» il rullante (medi) arriva un battito dopo la cassa (bassi), come nel rock a quel tempo, o due,
+    come a metà tempo (hip hop, ballate)? Più di 1: un battito; meno di 1: due. Non serve sapere dove cade il battito:
+    va bene anche con un batterista che accelera un poco."""
+    bassi, medi = bande
+    lag = 60.0 * fps / veloce
+    uno = _incrocio(bassi, medi, lag) + _incrocio(bassi, medi, -lag)
+    due = _incrocio(bassi, medi, 2 * lag) + _incrocio(bassi, medi, -2 * lag)
+    if due > 0:
+        return uno / due
+    return 10.0 if uno > 0 else 1.0   # mai due battiti dopo: è un battito (silenzio: nessun parere)
+
+
+# Il tempo che si batte col piede tra il misurato, la metà e il doppio. La misura sceglie spesso il doppio nelle ballate
+# (conta le crome del pianoforte: Someone Like You 67 → 134) e la metà nei brani veloci (Blinding Lights 171 → 85,5).
+# Provato su 136 brani dal tempo noto (anteprime di 30 s): da 113 a 125 giusti, nessuno peggiorato.
+OTTAVA_BALLATA = (118, 160)   # qui un battito vago (c basso) è una ballata: si dimezza
+OTTAVA_VELOCE = (74, 94)      # qui il rullante un battito dopo la cassa al doppio è un brano veloce: si raddoppia
+
+
+def ottava_giusta(bpm, c, energia, rullante):
+    """(bpm, perché): bpm misurato, c quanto il battito spicca (1 = per niente), energia 0–1, rullante = rullante_dopo
+    al doppio di bpm (None se non misurato). Perché: «ballata», «veloce» o "" se il tempo resta quello."""
+    if bpm is None:
+        return None, ""
+    if OTTAVA_BALLATA[0] <= bpm <= OTTAVA_BALLATA[1] and c is not None and \
+            (c < 1.75 or (c < 2.2 and energia is not None and energia < 0.7)):
+        return bpm / 2, "ballata"
+    if OTTAVA_VELOCE[0] <= bpm <= OTTAVA_VELOCE[1] and rullante is not None and rullante > 1.15:
+        return bpm * 2, "veloce"
+    return bpm, ""
 
 
 # profili di Krumhansl e Kessler: quanto pesa ogni grado della scala in un brano in modo maggiore e minore
@@ -12744,7 +13265,8 @@ def misura_audio(percorso, durata):
         g = griglia_battiti(_campioni_wav(wav), PEZZO_HZ)
         if g:
             misure.append(g)
-    o = {"bpm": None, "energia": None, "regolarita": None, "db": None, "modo": 0, "tonalita": "", "pezzi": len(misure)}
+    o = {"bpm": None, "energia": None, "regolarita": None, "db": None, "modo": 0, "tonalita": "", "pezzi": len(misure),
+         "ottava": ""}
     if not misure:
         return o
     o["modo"], o["tonalita"] = tonalita([sum(v) for v in zip(*(g["spettro"] for g in misure))], PEZZO_HZ)
@@ -12760,7 +13282,8 @@ def misura_audio(percorso, durata):
         battiti.append(v)
     bpm = med(battiti)
     # regolarità: un battito netto (c: quanto il tempo migliore spicca sugli altri) e lo stesso in tutti i pezzi
-    forza = min(1.0, max(0.0, (med([g["c"] for g in misure]) - 1.2) / 1.3))
+    c = med([g["c"] for g in misure])
+    forza = min(1.0, max(0.0, (c - 1.2) / 1.3))
     if len(battiti) > 1:
         scarto = (max(battiti) - min(battiti)) / bpm
         accordo = min(1.0, max(0.0, 1 - (scarto - 0.015) / 0.06)) * (0.8 if piegati else 1.0)
@@ -12771,8 +13294,12 @@ def misura_audio(percorso, durata):
     # energia: quanto cambia lo spettro da un istante all'altro (colpi, chitarre, voce piena) e quanto è forte
     flusso = min(1.0, max(0.0, (med([g["flusso"] for g in misure]) - 0.06) / 0.14))
     forte = min(1.0, max(0.0, (db + 30) / 20))
-    o.update(bpm=round(bpm, 1), energia=round(0.5 * flusso + 0.5 * forte, 2), regolarita=round(regolarita, 2),
-             db=round(db, 1))
+    energia = round(0.5 * flusso + 0.5 * forte, 2)
+    rullante = None
+    if OTTAVA_VELOCE[0] <= bpm <= OTTAVA_VELOCE[1]:
+        rullante = med([rullante_dopo(g["bande"], g["fps"], 2 * bpm) for g in misure])
+    bpm, perche = ottava_giusta(bpm, c, energia, rullante)
+    o.update(bpm=round(bpm, 1), energia=energia, regolarita=round(regolarita, 2), db=round(db, 1), ottava=perche)
     return o
 
 
@@ -13539,13 +14066,20 @@ class Tematiche:
         return dict(ris["info"][pid], brani=ris["brani"][pid])
 
     def ritmi(self):
-        """Per «Per ritmo», «Mettimi di buonumore» e il volume uniforme nell'app, che li tiene anche per quando non c'è
-        rete: BPM, regolarità, energia, modo e volume (dB RMS dei pezzi misurati) di ogni brano misurato; i brani di
-        «Buonumore» ed «Energia» (con energia almeno media) con il loro peso: il modo maggiore conta di più, il minore
-        meno (la misura del modo è una stima)."""
+        """Per «Per ritmo», «Mood», «Mettimi di buonumore» e il volume uniforme nell'app, che li tiene anche per quando
+        non c'è rete: BPM, regolarità, energia, modo, volume (dB RMS dei pezzi misurati) e mood di ogni brano; i brani
+        di «Buonumore» ed «Energia» (con energia almeno media) con il loro peso: il modo maggiore conta di più, il minore
+        meno (la misura del modo è una stima). Mood: un numero per brano, un bit per ogni playlist di «umori» (nel loro
+        ordine); un brano con un mood ma senza BPM (etichette di MusicBrainz, audio non ancora misurato) ha bpm null."""
         ris = self._calcola()
+        umori = [u for u in UMORI_APP if u in ris["info"]]   # le vuote (o nascoste in regole.json) non ci sono
+        maschera = collections.defaultdict(int)
+        for k, u in enumerate(umori):
+            for i in ris["brani"][u]:
+                maschera[i] |= 1 << k
         ritmi = {d["id"]: [d["bpm"], d["regolarita"], d["energia"], d["modo"],
-                           None if d.get("db") is None else round(d["db"], 1)] for d in ris["dati"] if d["bpm"] is not None}
+                           None if d.get("db") is None else round(d["db"], 1), maschera.get(d["id"], 0)]
+                 for d in ris["dati"] if d["bpm"] is not None or maschera.get(d["id"])}
         allegri = set(ris["brani"].get("umore-buonumore", ())) | set(ris["brani"].get("umore-energia", ()))
         buonumore = [[d["id"], 2 if d["modo"] == 1 else 0.5 if d["modo"] == -1 else 1] for d in ris["dati"]
                      if d["id"] in allegri and (d["energia"] is None or d["energia"] >= 0.45)]
@@ -13553,7 +14087,7 @@ class Tematiche:
         with self.blocco:
             misurati = sum(1 for d in ris["dati"] if (self.schede.get(d["id"]) or {}).get("audio") in ("fatto", "errore"))
         return {"ritmi": ritmi, "buonumore": buonumore, "misurati": misurati, "totale": len(ris["dati"]),
-                "attivo": self.attivo}
+                "attivo": self.attivo, "umori": [{"id": u, "nome": ris["info"][u]["nome"]} for u in umori]}
 
     # --- il lavoro in sottofondo ---
 
@@ -13589,7 +14123,8 @@ class Tematiche:
                           "fonte": "musicbrainz" if s.get("generi") else "ia" if s.get("generi_ia") else
                           "tag del file" if d["generi"] else "", "etichette": (s.get("etichette") or [])[:8],
                           "bpm": s.get("bpm"), "energia": s.get("energia"), "regolarita": s.get("regolarita"),
-                          "tonalita": s.get("tonalita") or "", "playlist": dove.get(i, [])})
+                          "ottava": s.get("ottava") or "", "tonalita": s.get("tonalita") or "",
+                          "playlist": dove.get(i, [])})
         return righe[:1000]
 
     def stato(self):
@@ -13628,6 +14163,7 @@ class Tematiche:
             p.append("ia")
         # audio non letto (disco scollegato a metà?) o ffmpeg mancante: si riprova dopo qualche ora, al più tre volte
         if s.get("f") != b.get("_f") or s.get("audio") not in ("fatto", "errore", "attesa") or \
+                (s.get("audio") == "fatto" and s.get("av", 1) != TEM_AUDIO_V) or \
                 (s.get("audio") == "attesa" and ora - s.get("audio_q", 0) >= TEM_RIPROVA) or \
                 (s.get("audio") == "errore" and s.get("audio_n", 0) < 3 and ora - s.get("audio_q", 0) >= TEM_RIPROVA):
             p.append("audio")
@@ -13650,18 +14186,23 @@ class Tematiche:
         return lotto[0] if lotto else None
 
     def _prossimi(self, n):
-        """Fino a n brani con qualcosa da fare: i brani nuovi (classifiche, caricamenti) per primi."""
+        """Fino a n brani con qualcosa da fare: i brani nuovi (classifiche, caricamenti) per primi, e quelli mai misurati
+        prima di quelli da rimisurare con una misura più nuova (un file scaricato può avere una data vecchia)."""
         voci = self._voci()
         voci.sort(key=lambda x: -(x[1].get("added") or 0))
-        ora, lotto = time.time(), []
+        ora, nuovi, altri = time.time(), [], []
         with self.blocco:
             for i, b in voci:
-                p = self._passi(self.schede.get(i), b, ora)
+                s = self.schede.get(i)
+                visto = s and s.get("f") == b.get("_f") and s.get("audio") in ("fatto", "errore", "attesa")
+                if visto and len(altri) >= n:
+                    continue   # già abbastanza da rifare: si cercano solo i mai misurati (con 50 000 brani è un attimo)
+                p = self._passi(s, b, ora)
                 if p:
-                    lotto.append((i, b, p))
-                    if len(lotto) >= n:
+                    (altri if visto else nuovi).append((i, b, p))
+                    if len(nuovi) >= n:
                         break
-        return lotto
+        return (nuovi + altri)[:n]
 
     def _lavora(self):
         while LIB is None or not LIB.ultima:   # si aspetta la prima lettura del disco
@@ -13757,7 +14298,7 @@ class Tematiche:
                 else:
                     s.update(audio="fatto", audio_q=ora, f=b.get("_f"), bpm=m.get("bpm"), energia=m.get("energia"),
                              regolarita=m.get("regolarita"), db=m.get("db"), modo=m.get("modo") or 0,
-                             tonalita=m.get("tonalita") or "", audio_n=0)
+                             tonalita=m.get("tonalita") or "", audio_n=0, av=TEM_AUDIO_V, ottava=m.get("ottava") or "")
         with self.blocco:
             self.schede[i] = s
             self.versione += 1
@@ -15839,7 +16380,14 @@ def _corpo_permesso(h, metodo, parti):
         return MAX_CORPO
     if metodo == "POST" and parti == ["audiolibro"] and _chi_e(h)["ruolo"] in ("proprietario", "casa"):
         return MAX_CORPO
+    if metodo == "POST" and _corpo_testo(parti):
+        return LIBAPP_CORPO_MAX
     return MAX_JSON
+
+
+def _corpo_testo(parti):
+    """Le rotte il cui corpo è testo e non JSON: le righe della libreria mandate dal comando rapido."""
+    return len(parti) == 3 and parti[:2] == ["libreria-app", "invio"]
 
 
 def _da_json(dati):
@@ -16131,6 +16679,10 @@ def _instrada(h, metodo, parti, corpo):
         _ascoltati(h, metodo, resto, corpo)
     elif cosa == "gestione":
         _gestione(h, metodo, resto, corpo)
+    elif cosa == "trasloco":   # il trasloco nel cloud: solo Samuele, dalla rete Tailscale (vedi la sua sezione)
+        _trasloco_rotte(h, metodo, resto, corpo)
+    elif cosa == "cloud":   # Atlante Musica nel cloud (Cloudflare): conferma, gettone per l'app, stato
+        _cloud_rotte(h, metodo, resto, corpo)
     elif cosa == "classifiche" and not resto:   # le classifiche come playlist, per tutti (anche gli invitati)
         solo("GET")
         _json(h, CL.classifiche_app() if CL else {"classifiche": []})
@@ -16221,6 +16773,13 @@ def _instrada(h, metodo, parti, corpo):
             _risposta_testo(h, r["testo"])
         else:
             _json(h, r)
+    elif cosa == "suona" and not resto:   # per aggiorna.sh: c'è musica che suona? (allora il server non si riavvia)
+        solo("GET")
+        if _chi_e(h)["ruolo"] not in ("proprietario", "casa"):
+            raise ErroreExtra(403, "Solo per Samuele")
+        _json(h, {"suonano": DISP.suonano()})
+    elif cosa == "libreria-app":   # la libreria di Musica dell'iPhone (comando rapido), del Mac, delle altre app
+        _libreria_app(h, metodo, resto, corpo)
     elif cosa == "preferito" and resto == ["comando-rapido"]:   # il comando rapido firmato, preparato dal Mac
         solo("GET")
         if _chi_e(h)["ruolo"] != "proprietario":
@@ -16300,8 +16859,9 @@ def gestisci_extra(h, metodo=None):
             raise ErroreExtra(404, "Richiesta sconosciuta: un indirizzo con due api/extra/")
         if metodo in ("POST", "DELETE", "PUT", "PATCH") and not _stessa_origine(h):
             raise ErroreExtra(403, "Richiesta da un altro sito: rifiutata")
+        _trasloco_controlla(metodo, parti)   # durante il passaggio al cloud (e dopo) il Mac non cambia più niente
         h._grezzo = dati   # PUT: i byte di un pezzo di file o di una copertina; POST: i pezzi cifrati della chat
-        corpo = _da_json(dati) if metodo == "POST" and not _byte_grezzi(h) else {}
+        corpo = _da_json(dati) if metodo == "POST" and not _byte_grezzi(h) and not _corpo_testo(parti) else {}
         _instrada(h, metodo, parti, corpo)
     except ErroreExtra as e:
         if not h._musica_risposto:
@@ -16358,6 +16918,111 @@ def _auto(h, metodo, resto, corpo):
     _json(h, dati, codice)
 
 
+# ----- aggiorna.sh, lo script che installa le versioni nuove sul Mac mini -----
+# Il LaunchAgent lancia ~/Atlante/aggiorna.sh, una copia a parte: cambiare server/aggiorna.sh nel repo non bastava. Il
+# server, all'avvio, mette al suo posto la versione nuova (13/11: aspettare che nessuno ascolti prima di riavviare il
+# server). Solo se quella installata è proprio aggiorna.sh di Atlante e più vecchia (riga «# aggiorna-versione: N»), se
+# la nuova supera `bash -n` e mai tornando indietro; la vecchia resta in aggiorna.sh.precedente.
+AGGIORNA_TESTA = "# Aggiornamento da remoto di Atlante Musica sul Mac mini."
+_AGGIORNA_VER = re.compile(r"^# aggiorna-versione: (\d+)$", re.M)
+
+
+def _installa_aggiorna(sorgente, dest):
+    """True se ha installato `sorgente` al posto di `dest` (vedi sopra)."""
+    try:
+        with open(sorgente, encoding="utf-8") as f:
+            nuovo = f.read()
+        with open(dest, encoding="utf-8") as f:
+            vecchio = f.read()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if nuovo == vecchio or AGGIORNA_TESTA not in vecchio.split("\n", 3)[1:3] or AGGIORNA_TESTA not in nuovo.split("\n", 3)[1:3]:
+        return False
+    ver = lambda t: int(_AGGIORNA_VER.search(t).group(1)) if _AGGIORNA_VER.search(t) else 1   # noqa: E731
+    if ver(nuovo) <= ver(vecchio):
+        return False
+    bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
+    try:
+        if not bash or subprocess.run([bash, "-n", sorgente], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, timeout=30).returncode != 0:
+            return False
+        shutil.copy2(dest, dest + ".precedente")
+        tmp = dest + ".nuovo"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(nuovo)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, dest)   # un aggiorna.sh che sta girando continua con la sua copia (bash tiene aperto il file vecchio)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    print("Atlante: aggiorna.sh aggiornato alla versione %d" % ver(nuovo), flush=True)
+    return True
+
+
+# ----- Lavori di una volta sul Mac mini (server/una_volta/*.sh) -----
+# Per cambiare sul Mac mini una cosa che non è nel repo (un altro programma, come Atlante Accessi) senza esserci davanti:
+# uno script in server/una_volta/ arriva con l'aggiornamento automatico e il server, all'avvio, lo lancia in sottofondo
+# (in una sessione sua: un riavvio del server non lo ferma). Riuscito (uscita 0) non riparte più (<stato>/<nome>.fatto);
+# andato male riprova ai prossimi avvii, al più UNA_VOLTA_TENTATIVI volte in tutto. Mentre gira c'è <nome>.in-corso e
+# non si lancia una seconda volta (un segno più vecchio di UNA_VOLTA_IN_CORSO_MAX è di un Mac spento a metà: si
+# riparte). Quello che scrive va in <stato>/<nome>.txt. Lo stato è in ~/Atlante/una_volta. Il primo (20/11/2026)
+# toglie il codice a 6 cifre dalla schermata di accesso di Atlante Accessi; il secondo riaccende il Remote Control di
+# Claude Code sul Mac mini e lo tiene acceso (sessioni sul Mac dall'app Claude, come prima del 7/11/2026).
+UNA_VOLTA_TENTATIVI = 3
+UNA_VOLTA_IN_CORSO_MAX = 6 * 3600
+# $1 bash, $2 lo script, $3 dove scrive, $4 il segno «in corso» (lo toglie alla fine), $5 il segno «fatto» (solo se riesce)
+_UNA_VOLTA_GIRO = 'trap \'rmdir "$4" 2>/dev/null\' EXIT; "$1" "$2" >"$3" 2>&1 </dev/null && : >"$5"'
+
+
+def avvia_una_volta(cartella, stato, aspetta=False):
+    """Lancia gli script *.sh di `cartella` (in ordine di nome) non ancora riusciti, lo stato in `stato` (vedi sopra).
+    Torna i nomi lanciati. `aspetta`: aspetta che finiscano (per le prove)."""
+    try:
+        nomi = sorted(n for n in os.listdir(cartella) if n.endswith(".sh") and not n.startswith("."))
+    except OSError:
+        return []
+    bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash")
+    if not nomi or not bash:
+        return []
+    try:
+        os.makedirs(stato, exist_ok=True)
+    except OSError:
+        return []
+    lanciati = []
+    for n in nomi:
+        base = os.path.join(stato, n[:-3])
+        if os.path.exists(base + ".fatto"):
+            continue
+        try:
+            if time.time() - os.path.getmtime(base + ".in-corso") < UNA_VOLTA_IN_CORSO_MAX:
+                continue   # sta ancora girando (lanciato da un avvio di prima)
+            os.rmdir(base + ".in-corso")
+        except OSError:
+            pass
+        try:
+            with open(base + ".tentativi", encoding="utf-8") as f:
+                tentativi = int(f.read().strip() or 0)
+        except (OSError, ValueError):
+            tentativi = 0
+        if tentativi >= UNA_VOLTA_TENTATIVI:
+            continue
+        try:
+            with open(base + ".tentativi", "w", encoding="utf-8") as f:
+                f.write(str(tentativi + 1))
+            os.mkdir(base + ".in-corso")
+            p = subprocess.Popen([bash, "-c", _UNA_VOLTA_GIRO, "atlante-una-volta", bash, os.path.join(cartella, n),
+                                  base + ".txt", base + ".in-corso", base + ".fatto"], cwd=stato, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except (OSError, subprocess.SubprocessError) as e:
+            print("Atlante: lavoro di una volta %s non lanciato: %s" % (n, e), flush=True)
+            continue
+        print("Atlante: lavoro di una volta %s lanciato (tentativo %d di %d)" % (n, tentativi + 1, UNA_VOLTA_TENTATIVI),
+              flush=True)
+        lanciati.append(n)
+        if aspetta:
+            p.wait()
+    return lanciati
+
+
 def avvia_auto():
     """All'avvio del server: se l'account Volkswagen è collegato, il collegamento riparte da solo (in un filo)."""
     try:
@@ -16375,6 +17040,8 @@ def avvia_auto():
 # Dopo ogni file cambiato la firma (dimensione:data) è nuova: il brano tiene il suo id, testi, parole di Whisper e
 # videoclip passano alla firma nuova (il tempo del brano non è cambiato: niente da rifare), le playlist di Atlante
 # rimisurano il volume (serve al «volume uniforme» dell'app) e l'iPhone riscarica la sua copia (cambia «added»).
+# Atlante Musica nel cloud (Cloudflare) riconosce i brani dalla firma: un brano pulito si ricarica da solo al posto della
+# copia vecchia (anche a cloud pieno, vedi Cloud.sta), e la pulizia comincia proprio dai brani che sono nel cloud.
 PULIZIA = None
 _PULIZIA_BLOCCO = threading.Lock()
 _PULIZIA_MOD = []
@@ -16484,7 +17151,8 @@ def avvia_pulizia():
                     acceso_di_serie=os.environ.get("ATLANTE_PULIZIA", "1") != "0",
                     spazio_min=_numero_ambiente("ATLANTE_PULIZIA_SPAZIO_MIN_GB", m.SPAZIO_MIN / 1024 ** 3) * 1024 ** 3,
                     pronta=lambda: LIB is not None and LIB.letture > 0,
-                    occupato=lambda i: TST is not None and TST.id_a == i)
+                    occupato=lambda i: TST is not None and TST.id_a == i,
+                    priorita=lambda: CLOUD.nel_cloud() if CLOUD is not None else set())
         PULIZIA.avvia()
     except Exception as e:   # noqa: BLE001 — la pulizia non deve fermare il resto di Atlante
         print("Atlante: pulizia audio non pronta: %s" % e, flush=True)
@@ -16903,6 +17571,11 @@ ACCESSO_FINESTRA = 15 * 60
 # e solo nella cartella principale dell'app: nessun altro indirizzo che finisca allo stesso modo (api/…/icon-1.png)
 LIBERI = re.compile(r"^/(accesso|accesso/invito/[A-Za-z0-9_-]{8,64}|manifest\.webmanifest|icon-(?:maskable-)?\d+\.png"
                     r"|apple-touch-icon(?:-precomposed)?\.png|favicon\.ico)$")
+# il server nuovo nel cloud (non ancora nella rete Tailscale, senza biscotto) manda al Mac le fasi dell'installazione e il
+# link per entrare nella rete: lì vale il segreto dell'abbinamento (vedi «trasloco nel cloud»)
+LIBERI = re.compile(LIBERI.pattern[:-2] + r"|api/extra/trasloco/collega)$")
+# il Worker di Cloudflare chiede la conferma dell'abbinamento (vedi «Atlante Musica nel cloud»): vale il nonce appena mandato
+LIBERI = re.compile(LIBERI.pattern[:-2] + r"|api/extra/cloud/conferma)$")
 RETI_TAILSCALE = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
 # persone invitate da Samuele: ognuna entra con il suo link (vedi Persone)
 PERS = None                       # Persone, preparato da main()
@@ -18061,6 +18734,14 @@ def controlla_accesso(h):
         return True
     if entrato or libero:
         return False
+    invio = _libapp_invio_libero(h, p)   # il comando rapido che manda la libreria: la chiave è il codice nell'indirizzo
+    if invio:
+        h._chi = {"ruolo": "codice", "persona": None, "chiave": None}
+        return False
+    if invio is False:
+        h.close_connection = True   # corpo non letto
+        _risposta_testo(h, "⚠️ Codice scaduto: apri Atlante Musica e tocca di nuovo «Leggi la libreria di Musica»", 403)
+        return True
     if h.command not in ("GET", "HEAD"):
         h.close_connection = True   # corpo non letto
     elif h.headers.get("Sec-Fetch-Mode") == "navigate" or p.endswith("/") or p.endswith(".html"):
@@ -18101,6 +18782,8 @@ PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern + r"|^/x/(?:canta|trasc
 # la chat (fase 5a): la pagina, la cifratura, il QR del codice di sicurezza e le sue rotte
 PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern + r"|^/x/(?:chat\.html|chat-cifra\.js|qrcode\.js)$"
                                r"|^(?:/.*)?/api/extra/chat(?:/[^/]+){1,4}$")
+# la libreria di Musica del loro iPhone (comando rapido): ognuno nel suo account
+PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern + r"|^(?:/.*)?/api/extra/libreria-app(?:/[^/]+){0,2}$")
 # le chiamate (fasi 5b e 5c): la pagina e il centralino
 PERMESSE_INVITATI = re.compile(PERMESSE_INVITATI.pattern + r"|^/x/chiamate\.html$"
                                r"|^(?:/.*)?/api/extra/chiamate(?:/[^/]+){0,2}$")
@@ -18167,6 +18850,9 @@ POST chat/allegati chat/allegati/*/* chat/blocchi chat/push
 DELETE chat/conversazioni/*/membri/* chat/blocchi/* chat/push/*
 GET chiamate/persone chiamate/ice chiamate/attendi
 POST chiamate chiamate/*/*
+GET libreria-app libreria-app/*
+POST libreria-app/codice libreria-app/invio/*
+DELETE libreria-app/*
 """
 ROTTE_INVITATI = frozenset((m, tuple(r.split("/"))) for riga in _ROTTE_INVITATI.strip().splitlines()
                            for m in riga.split() if m.isupper() for r in riga.split() if not r.isupper())
@@ -18562,9 +19248,1478 @@ def _imposta_password(file):
     return 0
 
 
+# ---------- trasloco nel cloud ----------
+#
+# 27/11/2026: Atlante gira anche su una macchina Linux gratuita nel cloud (Oracle Cloud Always Free: 2 processori Arm,
+# 12 GB di memoria, 200 GB di disco, 10 TB di traffico al mese; vedi server/cloud/LEGGIMI.md), così il Mac mini si può
+# spegnere. La macchina nuova entra nella rete Tailscale di Samuele e copia dal Mac, con le rotte qui sotto, quello che
+# serve: lo stato (la cartella della cache: indice, copertine, account, playlist, testi, BPM, chat…), la musica e il
+# resto, negli STESSI percorsi assoluti del Mac (anche /Users/… e /Volumes/…). Così gli id dei brani, che vengono dal
+# percorso del file, restano gli stessi: preferiti, playlist e brani salvati sull'iPhone non cambiano.
+# Quando la copia è completa e nessuno ascolta, il passaggio: il Mac si ferma per le modifiche («blocca»), il cloud copia
+# le ultime cose, il Mac cede il suo nome nella rete Tailscale (mac-mini-di-samuele → mac-mini-di-samuele-casa, «cedi»)
+# e il cloud lo prende. L'indirizzo dell'app resta lo stesso (anche l'icona sulla schermata Home dell'iPhone) e da lì in
+# poi risponde il cloud. Se un passo non riesce si torna indietro (il Mac riprende il suo nome e riparte, «annulla») e il
+# cloud riprova più tardi; se il cloud sparisce a metà, il Mac fa lo stesso da solo dopo TRASLOCO_BLOCCO_MAX secondi.
+#
+#   GET  api/extra/trasloco/elenco          le aree da copiare con i loro file, le opzioni del server, la cartella di
+#                                           casa, gli indirizzi di Tailscale (serve e funnel) e quanti ascoltano
+#   GET  api/extra/trasloco/file?a=&r=      un file (a: la radice dell'area, r: il percorso dentro), con Range
+#   POST api/extra/trasloco/passa {fase}    blocca | cedi | annulla | fatto | avanza (vedi _trasloco_passa)
+#   GET  api/extra/trasloco/stato           a che punto è il trasloco
+# Solo Samuele e solo dalla rete Tailscale o dal Mac stesso: da Internet no, nemmeno con il biscotto.
+# Un file dell'elenco è [percorso relativo, byte, data in ns] e, per un collegamento simbolico (le playlist del Mac sono
+# cartelle di collegamenti ai brani), [percorso relativo, -1, 0, dove punta]: sul cloud si rifà uguale.
+
+TRASLOCO_V = 1
+TRASLOCO_MARGINE_GB = 8                 # spazio che la copia lascia sempre libero sul disco del cloud
+TRASLOCO_ATTESA = 600                   # secondi tra un giro e l'altro quando non c'è niente di nuovo o il Mac tace
+TRASLOCO_SILENZIO_MAX = 7200            # il passaggio aspetta che nessuno ascolti dal Mac, al più 2 ore
+TRASLOCO_BLOCCO_MAX = 900               # il Mac fermo per il passaggio: al più 15 minuti, poi riparte da solo
+TRASLOCO_PORTE = (443, 8448, 10000)     # dove il cloud cerca Atlante sul Mac, dentro la rete Tailscale
+TRASLOCO_NOME_CLOUD = "atlante-cloud"   # il nome del cloud nella rete Tailscale fino al passaggio
+TRASLOCO_SUFFISSO_MAC = "-casa"         # il nome che il Mac prende al passaggio: <il suo nome>-casa
+# Il server nuovo si crea dal telefono, senza comandi: «Crea il server su Oracle» nella Gestione apre Oracle Resource
+# Manager con lo stack di server/cloud/oracle-stack.zip (dal ramo main su GitHub) e, già scritti, il segreto
+# dell'abbinamento e l'indirizzo pubblico del Mac. Al primo avvio la macchina nuova, che non è ancora nella rete
+# Tailscale, manda al Mac da Internet (POST api/extra/trasloco/collega, con il segreto) le fasi dell'installazione e il
+# link per entrare nella rete Tailscale: la Gestione lo mostra e Samuele lo tocca.
+TRASLOCO_STACK = "https://github.com/samuelemanfredi/atlante/raw/main/musica/server/cloud/oracle-stack.zip"
+TRASLOCO_ORACLE = "https://cloud.oracle.com/resourcemanager/stacks/create"
+TRASLOCO_ISCRIZIONE = "https://signup.cloud.oracle.com/"
+TRASLOCO_AVVISI_MINUTO = 120            # avvisi dal cloud al più in un minuto (anche quelli con il segreto sbagliato)
+_TRASLOCO_FASI_CLOUD = ("installazione", "collega", "approva", "funnel", "collegato", "errore")
+_TRASLOCO_LINK = {   # il solo link che ogni fase può portare (la Gestione ne fa un tasto)
+    "collega": re.compile(r"^https://login\.tailscale\.com/a/[A-Za-z0-9]{4,80}$"),
+    "approva": re.compile(r"^https://login\.tailscale\.com/admin/machines$"),
+    "funnel": re.compile(r"^https://login\.tailscale\.com/f/funnel\?node=[A-Za-z0-9]{2,80}$"),
+    "collegato": re.compile(r"^https://[a-z0-9-]{1,63}\.[a-z0-9-]{1,63}\.ts\.net/$"),
+}
+# file che non si copiano mai: lavori a metà e file temporanei; e, dalla cache, i file temporanei dei moduli, l'audio
+# ascoltato prima di scaricarlo e gli ambienti Python del modulo dell'auto (programmi per Mac: il cloud li rifà da solo)
+_TRASLOCO_SALTA = re.compile(r"(?:^|/)(?:__pycache__|\.DS_Store)(?:/|$)|\.(?:tmp|part|trasloco-parte)$")
+_TRASLOCO_SALTA_STATO = re.compile(r"^(?:extra/tmp|extra/ascolta|auto/python|auto/pythons|auto/strumenti)(?:/|$)"
+                                   r"|^trasloco(?:-abbinamento)?\.json$|^cloud(?:/|$)")   # del Mac, non del cloud
+# opzioni del server del Mac che sul cloud non valgono (l'app, i certificati, il disco di backup) e variabili d'ambiente
+# che restano quelle del cloud (ascolta solo su 127.0.0.1: davanti c'è tailscale serve)
+_TRASLOCO_OPZIONI_NO = {"--app": 1, "--cert": 1, "--chiave": 1, "--backup-dir": 1, "--cloud": 1,
+                        "--imposta-password": 0, "--idee-nuove": 0}
+_TRASLOCO_AMBIENTE_NO = ("ATLANTE_ASCOLTO", "ATLANTE_BACKUP_DIR", "ATLANTE_IP_MAC", "ATLANTE_REPO", "ATLANTE_APP",
+                         "ATLANTE_SERVIZIO", "ATLANTE_RAMO", "ATLANTE_PORTA", "ATLANTE_CLOUD", "ATLANTE_TRASLOCO_DA")
+_TRASLOCO = {"bloccato": 0.0, "ceduto": None, "porta": 8790, "argv": [], "avanza": None, "visto": 0.0,
+             "cloud": None, "ritmo": [0.0, 0], "blocco": threading.RLock()}
+
+
+class ErroreTrasloco(Exception):
+    pass
+
+
+def _trasloco_file_stato():
+    return os.path.join(_cart("cache"), "trasloco.json")
+
+
+def _trasloco_carica():
+    """All'avvio del server del Mac: se il nome è già passato al cloud, il Mac resta fermo per le modifiche. Sul cloud
+    (ATLANTE_CLOUD) mai: lì il server è quello vero."""
+    if os.environ.get("ATLANTE_CLOUD"):
+        return
+    try:
+        with open(_trasloco_file_stato(), encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return
+    if isinstance(d, dict) and d.get("fatto") and d.get("vecchio") and d.get("nuovo"):
+        _TRASLOCO["ceduto"] = d
+
+
+def _trasloco_aree():
+    """Le aree da copiare, in ordine: lo stato (la cache), la musica, il resto, i film per ultimi (sono i più grandi):
+    [{"nome", "radice"}] e, per i file sciolti, {"nome", "radice", "solo": [nomi dei file]}. Una radice già in elenco
+    non si ripete; un file sciolto che sta già in un'area non si ripete."""
+    voci = [("stato", _cart("cache"), None)]
+    for r in (getattr(LIB, "cartelle", None) or []):
+        voci.append(("musica", r, None))
+    for k in ("libri_dir", "video_dir", "controllo_dir", "tolti_dir"):
+        if CONF.get(k):
+            voci.append(("altro", _cart(k), None))
+    if CLIP is not None:
+        voci.append(("altro", CLIP.dir, None))
+        if CLIP.file_piano:
+            voci.append(("altro", os.path.dirname(os.path.abspath(CLIP.file_piano)), os.path.basename(CLIP.file_piano)))
+    if PLAYLIST_MAC is not None:
+        if PLAYLIST_MAC.cartella:
+            voci.append(("altro", PLAYLIST_MAC.cartella, None))
+        if PLAYLIST_MAC.radio:
+            voci.append(("altro", os.path.dirname(PLAYLIST_MAC.radio), os.path.basename(PLAYLIST_MAC.radio)))
+    if CONF.get("film_dir"):
+        voci.append(("film", _cart("film_dir"), None))
+    aree = []
+    for nome, radice, solo in voci:
+        radice = os.path.abspath(os.path.expanduser(radice))
+        intere = [a["radice"] for a in aree if "solo" not in a]
+        if solo is None:
+            if radice not in intere:
+                aree.append({"nome": nome, "radice": radice})
+            continue
+        if any(radice == r or _dentro(radice, r) for r in intere):
+            continue
+        a = next((a for a in aree if a.get("solo") is not None and a["radice"] == radice), None)
+        if a is None:
+            aree.append({"nome": nome, "radice": radice, "solo": [solo]})
+        elif solo not in a["solo"]:
+            a["solo"].append(solo)
+    return aree
+
+
+def _trasloco_voce(p, rel):
+    """[rel, byte, data in ns] di un file normale, [rel, -1, 0, dove punta] di un collegamento; None per il resto."""
+    try:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            return [rel, -1, 0, os.readlink(p)]
+    except OSError:
+        return None
+    return [rel, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
+
+
+def _trasloco_salta(area, rel):
+    return bool(_TRASLOCO_SALTA.search(rel) or (area["nome"] == "stato" and _TRASLOCO_SALTA_STATO.search(rel)))
+
+
+def _trasloco_file(area, radici):
+    """I file dell'area (vedi sopra). Le cartelle che sono la radice di un'altra area stanno solo in quella; fuori dallo
+    stato niente file e cartelle nascosti (come nella libreria)."""
+    radice, solo, stato_ = area["radice"], area.get("solo"), area["nome"] == "stato"
+    out = []
+    if not os.path.isdir(radice):
+        return out
+    if solo is not None:
+        for n in solo:
+            v = _trasloco_voce(os.path.join(radice, n), n)
+            if v and v[1] >= 0:
+                out.append(v)
+        return out
+    altre = {r for r in radici if r != radice}
+    for cart, sotto, files in os.walk(radice):
+        rel_c = os.path.relpath(cart, radice).replace(os.sep, "/")
+        rel_c = "" if rel_c == "." else rel_c + "/"
+        tieni = []
+        for s in sorted(sotto):
+            p = os.path.join(cart, s)
+            if p in altre or (not stato_ and s.startswith(".")) or _trasloco_salta(area, rel_c + s):
+                continue
+            if os.path.islink(p):   # una cartella collegata: si rifà il collegamento, dentro non si entra
+                v = _trasloco_voce(p, rel_c + s)
+                if v:
+                    out.append(v)
+                continue
+            tieni.append(s)
+        sotto[:] = tieni
+        for n in sorted(files):
+            rel = rel_c + n
+            if (not stato_ and n.startswith(".")) or _trasloco_salta(area, rel):
+                continue
+            v = _trasloco_voce(os.path.join(cart, n), rel)
+            if v:
+                out.append(v)
+    return out
+
+
+def _trasloco_mancante(radice, file):
+    """Un'area di musica che sul Mac adesso non c'è (disco scollegato, o montato male e vuoto) ma che la libreria conosce:
+    finché è così il passaggio non si fa e sul cloud non si cancella niente."""
+    if file:
+        return False
+    vecchie = getattr(LIB, "vecchie", None) or {}
+    return any(_dentro(p, radice) for p in vecchie)
+
+
+def _trasloco_elenco():
+    aree = _trasloco_aree()
+    radici = [a["radice"] for a in aree if "solo" not in a]
+    for a in aree:
+        a["file"] = _trasloco_file(a, radici)
+        a["esiste"] = os.path.isdir(a["radice"])
+        a["mancante"] = a["nome"] == "musica" and _trasloco_mancante(a["radice"], a["file"])
+    serve = []
+    if _tailscale_programma():
+        conf, _ = _tailscale_json(["funnel", "status", "--json"])
+        if conf is None:
+            conf, _ = _tailscale_json(["serve", "status", "--json"])
+        serve = _rete_serve(conf) if conf else []
+    return {"versione": TRASLOCO_V, "home": os.path.expanduser("~"), "argv": list(_TRASLOCO["argv"]),
+            "ambiente": {k: v for k, v in os.environ.items() if k.startswith("ATLANTE_") and k not in _TRASLOCO_AMBIENTE_NO},
+            "porta": _TRASLOCO["porta"], "nome": _nome_tailscale(), "serve": serve, "suonano": DISP.suonano(),
+            "sistema": sys.platform, "aree": aree, "ora": time.time()}
+
+
+def _trasloco_file_rotta(h):
+    q = parse_qs(urlsplit(h.path).query)
+    radice, rel = (q.get("a") or [""])[0], (q.get("r") or [""])[0]
+    area = next((a for a in _trasloco_aree() if a["radice"] == radice), None)
+    if area is None:
+        raise ErroreExtra(404, "Area sconosciuta")
+    parti = rel.split("/")
+    if not rel or "\x00" in rel or any(x in ("", ".", "..") for x in parti):
+        raise ErroreExtra(400, "Percorso non valido")
+    if area.get("solo") is not None and rel not in area["solo"]:
+        raise ErroreExtra(404, "File sconosciuto")
+    p = os.path.join(radice, *parti)
+    vero = os.path.realpath(p)
+    if not _dentro(vero, os.path.realpath(radice)):   # un collegamento verso fuori dall'area: no
+        raise ErroreExtra(404, "File sconosciuto")
+    try:
+        st = os.stat(vero)
+    except OSError:
+        raise ErroreExtra(404, "File sconosciuto")
+    if not stat.S_ISREG(st.st_mode):
+        raise ErroreExtra(404, "File sconosciuto")
+    _invia_file(h, vero, "application/octet-stream", {"X-Atlante-Mtime-Ns": str(st.st_mtime_ns)})
+
+
+def _trasloco_bloccato():
+    """"fatto" se il nome è già passato al cloud, "passaggio" se il Mac è fermo per il passaggio (da meno di
+    TRASLOCO_BLOCCO_MAX secondi), "" se no."""
+    c = _TRASLOCO["ceduto"]
+    if c and c.get("fatto"):
+        return "fatto"
+    b = _TRASLOCO["bloccato"]
+    return "passaggio" if b and time.time() - b < TRASLOCO_BLOCCO_MAX else ""
+
+
+def _trasloco_controlla(metodo, parti):
+    """Durante il passaggio (e dopo) il Mac non accetta modifiche: andrebbero perse. Le richieste che leggono passano."""
+    if metodo not in ("POST", "PUT", "DELETE", "PATCH") or parti[:1] == ["trasloco"]:
+        return
+    b = _trasloco_bloccato()
+    if b == "fatto":
+        raise ErroreExtra(503, "Atlante ora è nel cloud: questo è il Mac, che non cambia più niente")
+    if b:
+        raise ErroreExtra(503, "Atlante si sta trasferendo nel cloud: riprova tra un minuto")
+
+
+def _trasloco_nome_mio():
+    """(nome, dominio) del Mac nella rete Tailscale, letti adesso: ("mac-mini-di-samuele", "tail1b5bf3.ts.net")."""
+    st, _ = _tailscale_json(["status", "--json"])
+    dns = _nome_host(str(((st or {}).get("Self") or {}).get("DNSName") or ""))
+    nome, _, dominio = dns.partition(".")
+    return nome, dominio
+
+
+def _trasloco_cambia_nome(nome, aspetta=30.0, passo=1.0):
+    """`tailscale set --hostname=<nome>`, poi aspetta (al più `aspetta` secondi) che il nome nella rete sia proprio
+    quello. True se è successo; False se Tailscale dice di no o il nome resta un altro (scelto a mano nel pannello, o
+    ancora di un altro dispositivo: allora Tailscale dà «<nome>-1»)."""
+    if not _tailscale_programma():
+        return False
+    codice, _, _ = _tailscale(["set", "--hostname=" + nome], TEMPO_TAILSCALE_CAMBIO)
+    if codice != 0:
+        return False
+    fine = time.monotonic() + aspetta
+    while True:
+        if _trasloco_nome_mio()[0] == nome:
+            with _NOME_TS_BLOCCO:
+                _NOME_TS.update(letto=None)   # il nome nuovo vale subito (controlla_host)
+            return True
+        if time.monotonic() >= fine:
+            return False
+        time.sleep(passo)
+
+
+def _trasloco_salva():
+    c = _TRASLOCO["ceduto"]
+    p = _trasloco_file_stato()
+    try:
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(c or {}, f, ensure_ascii=False)
+        os.replace(p + ".tmp", p)
+    except OSError as e:
+        print("Atlante: trasloco non salvato: %s" % e, flush=True)
+
+
+def _trasloco_scadenza(c):
+    """Dopo «cedi» il Mac aspetta «fatto» al più TRASLOCO_BLOCCO_MAX secondi. Se non arriva: se il suo nome vecchio ora è
+    di un altro dispositivo, il cloud l'ha preso (e «fatto» si è perso per strada): il passaggio è fatto; se no riprende
+    il suo nome e riparte."""
+    fine = c["t"] + TRASLOCO_BLOCCO_MAX
+    while time.time() < fine:
+        if _TRASLOCO["ceduto"] is not c or c.get("fatto"):
+            return
+        time.sleep(min(5.0, max(0.1, fine - time.time())))
+    with _TRASLOCO["blocco"]:
+        if _TRASLOCO["ceduto"] is not c or c.get("fatto"):
+            return
+        st, _ = _tailscale_json(["status", "--json"])
+        altri = ((st or {}).get("Peer") or {}).values() if isinstance((st or {}).get("Peer"), dict) else []
+        if any(_nome_host(str(p.get("DNSName") or "")).split(".")[0] == c["vecchio"] for p in altri if isinstance(p, dict)):
+            c["fatto"] = True
+            _trasloco_salva()
+            print("Atlante: il nome %s è passato al cloud" % c["vecchio"], flush=True)
+            return
+        _trasloco_cambia_nome(c["vecchio"])
+        _TRASLOCO.update(ceduto=None, bloccato=0.0)
+        print("Atlante: passaggio al cloud non finito, il Mac riprende il nome %s" % c["vecchio"], flush=True)
+
+
+def _trasloco_passa(corpo):
+    """Le fasi del passaggio, chieste dal cloud:
+    blocca   il Mac non accetta più modifiche (al più TRASLOCO_BLOCCO_MAX secondi, poi riparte da solo);
+    cedi     il Mac prende il nome <il suo nome>-casa nella rete Tailscale e lascia il suo al cloud;
+    annulla  il Mac riprende il suo nome e riparte (il cloud ha avuto un problema);
+    fatto    il cloud ha preso il nome: il Mac resta fermo per le modifiche (anche dopo un riavvio);
+    avanza   il cloud dice a che punto è la copia (si vede in trasloco/stato)."""
+    fase = corpo.get("fase") if isinstance(corpo, dict) else None
+    with _TRASLOCO["blocco"]:
+        _TRASLOCO["visto"] = time.time()
+        c = _TRASLOCO["ceduto"]
+        if fase == "avanza":
+            a = corpo.get("stato")
+            _TRASLOCO["avanza"] = dict(a, t=time.time()) if isinstance(a, dict) else None
+            return {"ok": True}
+        if fase == "blocca":
+            if c:
+                raise ErroreExtra(409, "Il nome del Mac è già passato al cloud")
+            _TRASLOCO["bloccato"] = time.time()
+            return {"ok": True, "suonano": DISP.suonano()}
+        if fase == "cedi":
+            if c:
+                if c.get("fatto"):
+                    raise ErroreExtra(409, "Il nome del Mac è già passato al cloud")
+                return {"ok": True, "vecchio": c["vecchio"], "nuovo": c["nuovo"], "dominio": c["dominio"]}
+            if _trasloco_bloccato() != "passaggio":
+                raise ErroreExtra(409, "Prima il Mac va fermato per il passaggio (fase «blocca»)")
+            if not _tailscale_programma():
+                raise ErroreExtra(503, "Tailscale non è installato sul Mac mini")
+            vecchio, dominio = _trasloco_nome_mio()
+            if not vecchio or not dominio:
+                raise ErroreExtra(503, "Il nome del Mac nella rete Tailscale non si legge")
+            nuovo = (vecchio + TRASLOCO_SUFFISSO_MAC)[:63]
+            aspetta = _numero_ambiente("ATLANTE_TRASLOCO_ATTESA_NOME", 30)   # le prove la accorciano
+            if not _trasloco_cambia_nome(nuovo, aspetta=aspetta, passo=min(1.0, aspetta / 10)):
+                _trasloco_cambia_nome(vecchio, aspetta=min(10.0, aspetta), passo=min(1.0, aspetta / 10))
+                raise ErroreExtra(409, "Il Mac non ha cambiato nome nella rete Tailscale (forse il nome è stato scelto a "
+                                       "mano nel pannello di Tailscale)")
+            HOST_OK.add("%s.%s" % (nuovo, dominio))   # il cloud lo chiama con il nome nuovo per le fasi dopo
+            c = {"vecchio": vecchio, "nuovo": nuovo, "dominio": dominio, "t": time.time(), "fatto": False}
+            _TRASLOCO["ceduto"] = c
+            _TRASLOCO["bloccato"] = time.time()
+            threading.Thread(target=_trasloco_scadenza, args=(c,), daemon=True).start()
+            print("Atlante: il Mac ora è %s nella rete Tailscale (il nome %s va al cloud)" % (nuovo, vecchio), flush=True)
+            return {"ok": True, "vecchio": vecchio, "nuovo": nuovo, "dominio": dominio}
+        if fase == "annulla":
+            if c and c.get("fatto"):
+                raise ErroreExtra(409, "Il nome del Mac è già passato al cloud")
+            if c:
+                _trasloco_cambia_nome(c["vecchio"])
+            _TRASLOCO.update(ceduto=None, bloccato=0.0)
+            return {"ok": True}
+        if fase == "fatto":
+            if not c:
+                raise ErroreExtra(409, "Il nome del Mac non è passato al cloud")
+            c["fatto"] = True
+            c["cloud"] = str(corpo.get("cloud") or "")[:200]
+            c["quando"] = time.time()
+            _trasloco_salva()
+            print("Atlante: trasloco nel cloud finito: ora Atlante risponde da lì", flush=True)
+            return {"ok": True}
+    raise ErroreExtra(400, "Fase sconosciuta")
+
+
+def _trasloco_stato_qui():
+    """A che punto è il trasloco, visto da qui: dal Mac (fermo, nome ceduto, la copia come la racconta il cloud) o dal
+    server vero sul cloud (ATLANTE_CLOUD), dopo il passaggio."""
+    cloud = os.environ.get("ATLANTE_CLOUD")
+    if cloud:
+        try:
+            with open(os.path.join(cloud, "trasloco.fatto"), encoding="utf-8") as f:
+                fatto = json.load(f)
+        except (OSError, ValueError):
+            fatto = None
+        return {"luogo": "cloud", "fatto": fatto if isinstance(fatto, dict) else None}
+    c, cl = _TRASLOCO["ceduto"], _TRASLOCO["cloud"]
+    return {"luogo": "mac", "bloccato": _trasloco_bloccato(), "ceduto": dict(c) if c else None,
+            "copia": _TRASLOCO["avanza"], "visto": _TRASLOCO["visto"] or None, "cloud": dict(cl) if cl else None,
+            "abbinato": _trasloco_abbinamento() is not None}
+
+
+def _trasloco_abbinamento(crea=False):
+    """Il segreto dell'abbinamento con il server nuovo ({"segreto", "creato"}, in <cache>/trasloco-abbinamento.json, solo
+    per l'utente del Mac). Lo stesso finché c'è: rifare «Crea il server su Oracle» dà lo stesso link. None se non c'è
+    (e `crea` è falso)."""
+    p = os.path.join(_cart("cache"), "trasloco-abbinamento.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and re.fullmatch(r"[A-Za-z0-9_-]{20,100}", str(d.get("segreto") or "")):
+            return d
+    except (OSError, ValueError):
+        pass
+    if not crea:
+        return None
+    d = {"segreto": secrets.token_urlsafe(32), "creato": time.time()}
+    fd = os.open(p + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(p + ".tmp", p)
+    return d
+
+
+def _trasloco_pubblico():
+    """L'indirizzo di Atlante sul Mac da Internet (Funnel), per il server nuovo che non è ancora nella rete Tailscale:
+    quello di --pubblico, se no quello che Tailscale dice per Funnel verso questo server; "" se Funnel è spento. Sempre
+    la radice («https://nome:porta/»): lì risponde api/extra/trasloco/collega."""
+    if PUBBLICO:
+        u = urlsplit(PUBBLICO)
+        return "https://%s/" % u.netloc.lower() if u.scheme == "https" and u.netloc else ""
+    if not _tailscale_programma():
+        return ""
+    conf, _ = _tailscale_json(["funnel", "status", "--json"])
+    for v in (_rete_serve(conf) if conf else []):
+        if v.get("funnel") and _rete_porta_locale(str(v.get("destino") or "")) == _TRASLOCO["porta"]:
+            return "https://%s/" % urlsplit(v["indirizzo"]).netloc.lower()
+    return ""
+
+
+def _trasloco_oracle():
+    """Il link «Crea il server su Oracle»: Resource Manager con lo stack e, già scritti, segreto e indirizzo del Mac."""
+    pub = _trasloco_pubblico()
+    if not pub:
+        raise ErroreExtra(409, "Il Mac non si apre da Internet (Funnel spento): accendi «Accesso da Internet» in "
+                               "Gestione → Rete, poi riprova")
+    d = _trasloco_abbinamento(crea=True)
+    variabili = json.dumps({"segreto": d["segreto"], "mac": pub}, separators=(",", ":"))
+    return {"link": TRASLOCO_ORACLE + "?" + urlencode({"zipUrl": TRASLOCO_STACK, "zipUrlVariables": variabili}),
+            "iscrizione": TRASLOCO_ISCRIZIONE, "pubblico": pub}
+
+
+def _trasloco_collega(corpo):
+    """POST api/extra/trasloco/collega dal server nuovo nel cloud, da Internet e senza biscotto: vale solo il segreto
+    dell'abbinamento. {segreto, fase, testo?, url?}: la fase (vedi _TRASLOCO_FASI_CLOUD), le ultime righe di un errore e
+    il solo link che quella fase può portare (_TRASLOCO_LINK). Al più TRASLOCO_AVVISI_MINUTO avvisi al minuto."""
+    ora = time.time()
+    with _TRASLOCO["blocco"]:
+        r = _TRASLOCO["ritmo"]
+        if ora - r[0] > 60:
+            r[0], r[1] = ora, 0
+        r[1] += 1
+        if r[1] > TRASLOCO_AVVISI_MINUTO:
+            raise ErroreExtra(429, "Troppi avvisi: riprova tra un minuto")
+    d = _trasloco_abbinamento()
+    segreto = corpo.get("segreto") if isinstance(corpo, dict) else None
+    if not d or not isinstance(segreto, str) or not hmac.compare_digest(segreto.encode("utf-8"), d["segreto"].encode("utf-8")):
+        raise ErroreExtra(403, "Abbinamento non valido")
+    fase = corpo.get("fase")
+    if fase not in _TRASLOCO_FASI_CLOUD:
+        raise ErroreExtra(400, "Fase sconosciuta")
+    link = str(corpo.get("url") or "")
+    if link and not (fase in _TRASLOCO_LINK and _TRASLOCO_LINK[fase].match(link)):
+        raise ErroreExtra(400, "Link non valido per questa fase")
+    # le righe del registro arrivano con i colori del terminale: via quelli e gli altri caratteri di controllo
+    testo = re.sub(r"\x1b\[[0-9;]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]", "", str(corpo.get("testo") or ""))[-1500:]
+    with _TRASLOCO["blocco"]:
+        _TRASLOCO["cloud"] = {"fase": fase, "testo": testo.strip("\n"), "url": link, "t": ora}
+    print("Atlante: il server nel cloud dice: %s" % fase, flush=True)
+    return {"ok": True}
+
+
+def _json_compresso(h, dati):
+    """Come _json, compresso (gzip) se chi chiede lo accetta: l'elenco del trasloco con 50 000 file è di parecchi MB."""
+    corpo = json.dumps(dati, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    gz = _accetta_gzip(h.headers.get("Accept-Encoding"))
+    if gz:
+        corpo = gzip.compress(corpo, 6)
+    h._musica_risposto = True
+    h.send_response(200)
+    h.send_header("Content-Type", "application/json; charset=utf-8")
+    if gz:
+        h.send_header("Content-Encoding", "gzip")
+    h.send_header("Content-Length", str(len(corpo)))
+    h.send_header("Cache-Control", "no-store")
+    h.end_headers()
+    if h.command != "HEAD":
+        h.wfile.write(corpo)
+
+
+def _trasloco_rotte(h, metodo, resto, corpo):
+    """api/extra/trasloco/…: solo Samuele; elenco, file e passaggio solo dalla rete Tailscale o dal Mac stesso. «collega»
+    è del server nuovo nel cloud (da Internet, con il segreto dell'abbinamento)."""
+    if resto == ["collega"] and metodo == "POST":
+        return _json(h, _trasloco_collega(corpo))
+    if _chi_e(h)["ruolo"] != "proprietario":
+        raise ErroreExtra(403, "Solo per Samuele")
+    if resto == ["stato"] and metodo == "GET":   # a che punto è (Gestione): anche da Internet, non dice niente dei file
+        return _json(h, _trasloco_stato_qui())
+    if resto == ["oracle"] and metodo == "GET":   # il link «Crea il server su Oracle» (Gestione)
+        return _json(h, _trasloco_oracle())
+    if _via(h) not in ("tailscale", "casa"):
+        raise ErroreExtra(403, "Solo per Samuele, dalla rete Tailscale")
+    if resto == ["elenco"] and metodo == "GET":
+        with _TRASLOCO["blocco"]:
+            _TRASLOCO["visto"] = time.time()
+        return _json_compresso(h, _trasloco_elenco())
+    if resto == ["file"] and metodo == "GET":
+        return _trasloco_file_rotta(h)
+    if resto == ["passa"] and metodo == "POST":
+        return _json(h, _trasloco_passa(corpo))
+    raise ErroreExtra(404, "Richiesta sconosciuta")
+
+
+def _trasloco_argv(argv):
+    """Le opzioni del server del Mac che valgono anche sul cloud (vedi _TRASLOCO_OPZIONI_NO)."""
+    out, salta = [], 0
+    for x in argv:
+        if salta:
+            salta -= 1
+            continue
+        nome = str(x).split("=", 1)[0]
+        if nome in _TRASLOCO_OPZIONI_NO:
+            if "=" not in str(x):
+                salta = _TRASLOCO_OPZIONI_NO[nome]
+            continue
+        out.append(str(x))
+    return out
+
+
+class Trasloco:
+    """Sul cloud: la copia dal Mac e il passaggio del nome (vedi sopra). Gira nel modo «trasloco» del server
+    (`python3 musica_libreria.py --cloud <cartella>`, vedi _cloud): finché non ha finito il server vero non parte.
+    In <cartella>: avvio.json (le opzioni del server del Mac, per quando parte il server vero), trasloco.json (a che punto
+    è) e, alla fine, trasloco.fatto. `radice` solo nelle prove: i percorsi del Mac vanno sotto quella cartella."""
+
+    def __init__(self, cartella, da="auto", radice="", margine=None, pausa=5.0, aspetta_nome=20.0, margine_altro=None):
+        self.cartella = os.path.abspath(cartella)
+        self.aspetta_nome = aspetta_nome   # secondi per vedere il nome nuovo nella rete Tailscale
+        self.da = (da or "auto").strip()
+        self.radice = radice.rstrip("/") if radice else ""
+        self.margine = int(TRASLOCO_MARGINE_GB * 1024 ** 3) if margine is None else int(margine)
+        # il resto (audiolibri, video, film) solo se dopo restano almeno altri 20 GB: al server servono per lavorare
+        self.margine_altro = self.margine + 20 * 1024 ** 3 if margine_altro is None else int(margine_altro)
+        self.pausa = pausa
+        self.mac = None            # l'indirizzo di Atlante sul Mac, trovato nella rete Tailscale
+        self.elenco = None
+        self.pronto_da = None      # da quando la copia è completa (il passaggio aspetta che nessuno ascolti)
+        self.blocco = threading.Lock()
+        self.stato = {"luogo": "cloud", "fase": "avvio", "testo": "Il trasloco sta cominciando", "mac": "", "file": 0,
+                      "fatti": 0, "byte": 0, "byte_fatti": 0, "senza_spazio": 0, "errori": 0, "giri": 0, "ultimo": 0}
+        self._apri = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=ssl.create_default_context())).open
+        os.makedirs(self.cartella, exist_ok=True)
+
+    # ----- quello che vede chi guarda -----
+    def _fase(self, fase, testo, **altro):
+        with self.blocco:
+            self.stato.update(fase=fase, testo=testo, **altro)
+            copia = dict(self.stato)
+        try:
+            with open(os.path.join(self.cartella, "trasloco.json.tmp"), "w", encoding="utf-8") as f:
+                json.dump(copia, f, ensure_ascii=False)
+            os.replace(os.path.join(self.cartella, "trasloco.json.tmp"), os.path.join(self.cartella, "trasloco.json"))
+        except OSError:
+            pass
+
+    def vedi(self):
+        with self.blocco:
+            return dict(self.stato)
+
+    def qui(self, p):
+        """Dove sta qui un percorso del Mac: lo stesso (nelle prove sotto `radice`)."""
+        return self.radice + p if self.radice else p
+
+    # ----- il Mac -----
+    def _richiesta(self, percorso, metodo="GET", corpo=None, intest=None, tempo=120, base=None):
+        dati = None if corpo is None else json.dumps(corpo).encode("utf-8")
+        r = urllib.request.Request((base or self.mac) + percorso, data=dati, method=metodo,
+                                   headers=dict({"User-Agent": "Atlante cloud"}, **(intest or {})))
+        if dati is not None:
+            r.add_header("Content-Type", "application/json")
+        return self._apri(r, timeout=tempo)
+
+    def _json(self, percorso, metodo="GET", corpo=None, tempo=120, base=None):
+        try:
+            with self._richiesta(percorso, metodo, corpo, {"Accept-Encoding": "gzip"}, tempo=tempo, base=base) as r:
+                dati = r.read()
+                if (r.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    dati = gzip.decompress(dati)
+                return json.loads(dati.decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                testo = json.loads(e.read().decode("utf-8")).get("errore") or ""
+            except (ValueError, AttributeError, OSError):
+                testo = ""
+            raise ErroreTrasloco("il Mac risponde %d%s" % (e.code, ": " + testo if testo else ""))
+
+    def _candidati(self):
+        if self.da != "auto":
+            return [self.da if self.da.endswith("/") else self.da + "/"]
+        nomi = []
+        if _tailscale_programma():
+            st, _ = _tailscale_json(["status", "--json"])
+            pari = (st or {}).get("Peer") if isinstance(st, dict) else None
+            for p in (pari.values() if isinstance(pari, dict) else []):
+                if not isinstance(p, dict) or not p.get("Online"):
+                    continue
+                if str(p.get("OS") or "").lower() not in ("macos", "darwin"):
+                    continue
+                n = _nome_host(str(p.get("DNSName") or ""))
+                if n:
+                    nomi.append(n)
+        return ["https://%s%s/" % (n, "" if porta == 443 else ":%d" % porta) for n in nomi for porta in TRASLOCO_PORTE]
+
+    def _leggi_elenco(self, base):
+        el = self._json("api/extra/trasloco/elenco", tempo=300, base=base)
+        if not isinstance(el, dict) or not el.get("versione") or not isinstance(el.get("aree"), list):
+            raise ErroreTrasloco("risposta del Mac non leggibile")
+        return el
+
+    def trova_mac(self):
+        """L'elenco del Mac (e il suo indirizzo in self.mac); None se nessun Mac risponde."""
+        if self.mac:
+            try:
+                return self._leggi_elenco(self.mac)
+            except (OSError, ValueError, ErroreTrasloco):
+                self.mac = None
+        for base in self._candidati():
+            try:
+                el = self._leggi_elenco(base)
+            except (OSError, ValueError, ErroreTrasloco):
+                continue
+            self.mac = base
+            return el
+        return None
+
+    # ----- la copia -----
+    def _uguale(self, dest, voce):
+        try:
+            st = os.lstat(dest)
+        except OSError:
+            return False
+        if voce[1] < 0:
+            return stat.S_ISLNK(st.st_mode) and os.readlink(dest) == self._punta(voce[3])
+        return stat.S_ISREG(st.st_mode) and st.st_size == voce[1] and st.st_mtime_ns == voce[2]
+
+    def _punta(self, dove):
+        return self.qui(dove) if os.path.isabs(dove) else dove
+
+    def _spazio(self, dest, dim, margine=None):
+        d = os.path.dirname(dest)
+        while d and not os.path.isdir(d):
+            d = os.path.dirname(d)
+        try:
+            return shutil.disk_usage(d or "/").free - dim >= (self.margine if margine is None else margine)
+        except OSError:
+            return False
+
+    def _collega(self, dest, dove):
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.lexists(dest):
+            if os.path.isdir(dest) and not os.path.islink(dest):
+                shutil.rmtree(dest)
+            else:
+                os.unlink(dest)
+        os.symlink(self._punta(dove), dest)
+
+    def _copia(self, radice, rel, dest, dim, mt):
+        """Il file dal Mac in `dest`, con la sua data. Un pezzo già arrivato in un giro di prima (stesso file, stessa
+        data: «<dest>.<data>.trasloco-parte») si riprende da dove era. Se sul Mac il file è cambiato dopo l'elenco si
+        prende la versione di adesso (un file che cambia di continuo, come un registro, così arriva lo stesso); il pezzo
+        di una versione vecchia si butta. False solo in quel caso: al prossimo giro da capo."""
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        parte = "%s.%d.trasloco-parte" % (dest, mt)
+        fatto = os.path.getsize(parte) if os.path.isfile(parte) else 0
+        if fatto > dim:
+            os.unlink(parte)
+            fatto = 0
+        atteso = dim
+        if fatto < dim or dim == 0:
+            q = "api/extra/trasloco/file?" + urlencode({"a": radice, "r": rel})
+            with self._richiesta(q, intest={"Range": "bytes=%d-" % fatto} if fatto else None, tempo=60) as r:
+                mt_mac = int(r.headers.get("X-Atlante-Mtime-Ns") or mt)
+                parziale = bool(fatto) and r.status == 206
+                if mt_mac != mt:
+                    if parziale:
+                        os.unlink(parte)
+                        return False
+                    mt, fatto = mt_mac, 0
+                    parte = "%s.%d.trasloco-parte" % (dest, mt)
+                elif not parziale:
+                    fatto = 0   # il Mac ha mandato il file intero
+                try:
+                    atteso = fatto + int(r.headers["Content-Length"])
+                except (KeyError, TypeError, ValueError):
+                    atteso = dim if mt == mt_mac else None
+                with open(parte, "ab" if fatto else "wb") as f:
+                    while True:
+                        b = r.read(1024 * 1024)
+                        if not b:
+                            break
+                        f.write(b)
+                        with self.blocco:
+                            self.stato["byte_fatti"] += len(b)
+        n = os.path.getsize(parte)
+        if atteso is None or n != atteso:
+            if atteso is None or n > atteso:
+                os.unlink(parte)
+            raise ErroreTrasloco("copia incompleta di %s" % rel)
+        os.utime(parte, ns=(mt, mt))
+        os.replace(parte, dest)
+        return True
+
+    def _togli_vecchi(self, area, radici):
+        """I file qui che sul Mac non ci sono più (copia esatta). Mai se l'area sul Mac non c'è o è vuota mentre qui ha
+        file (disco scollegato o montato male)."""
+        if "solo" in area or not area.get("esiste") or area.get("mancante") or not area["file"]:
+            return 0
+        radice = self.qui(area["radice"])
+        voluti = set()
+        for v in area["file"]:
+            voluti.add(v[0])
+            if v[1] >= 0:
+                voluti.add("%s.%d.trasloco-parte" % (v[0], v[2]))
+        altre = {self.qui(r) for r in radici if r != area["radice"]}
+        tolti = 0
+        for cart, sotto, files in os.walk(radice):
+            rel_c = os.path.relpath(cart, radice).replace(os.sep, "/")
+            rel_c = "" if rel_c == "." else rel_c + "/"
+            tieni = []
+            for s in sotto:
+                p = os.path.join(cart, s)
+                if p in altre:
+                    continue
+                if os.path.islink(p):
+                    if rel_c + s not in voluti:
+                        os.unlink(p)
+                        tolti += 1
+                    continue
+                tieni.append(s)
+            sotto[:] = tieni
+            for n in files:
+                if rel_c + n not in voluti:
+                    try:
+                        os.unlink(os.path.join(cart, n))
+                        tolti += 1
+                    except OSError:
+                        pass
+        return tolti
+
+    def _scrivi_avvio(self, el):
+        avvio = {"home": str(el.get("home") or ""), "argv": _trasloco_argv(el.get("argv") or []),
+                 "ambiente": {k: str(v) for k, v in (el.get("ambiente") or {}).items()
+                              if str(k).startswith("ATLANTE_") and k not in _TRASLOCO_AMBIENTE_NO},
+                 "porta": int(el.get("porta") or 8790), "serve": el.get("serve") or [], "nome": str(el.get("nome") or ""),
+                 "mac": self.mac or ""}
+        p = os.path.join(self.cartella, "avvio.json")
+        try:
+            with open(p, encoding="utf-8") as f:
+                if json.load(f) == avvio:
+                    return
+        except (OSError, ValueError):
+            pass
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(avvio, f, ensure_ascii=False, indent=1)
+        os.replace(p + ".tmp", p)
+
+    def giro(self):
+        """Un giro di copia. True se tutto quello che c'è sul Mac nello stato e nella musica ora c'è anche qui (nelle
+        aree «altro» e «film» i file che non stanno sul disco restano fuori)."""
+        el = self.trova_mac()
+        if el is None:
+            self._fase("mac", "Il Mac non risponde nella rete Tailscale (spento?): riprovo tra poco", mac="")
+            return False
+        self.elenco = el
+        self._scrivi_avvio(el)
+        if el.get("home"):
+            os.makedirs(self.qui(el["home"]), exist_ok=True)
+        aree = el["aree"]
+        radici = [a["radice"] for a in aree if "solo" not in a]
+        n = sum(len(a["file"]) for a in aree)
+        byte = sum(max(0, v[1]) for a in aree for v in a["file"])
+        with self.blocco:
+            self.stato.update(mac=self.mac, file=n, byte=byte, fatti=0, byte_fatti=0, senza_spazio=0, errori=0)
+            self.stato["giri"] += 1
+        self._fase("copia", "Copia dal Mac in corso")
+        completo, fatti_prima = True, 0
+        for a in aree:
+            if a.get("mancante"):
+                completo = False   # il disco della musica sul Mac ora non c'è: si aspetta che torni
+            for v in a["file"]:
+                rel = v[0]
+                if not isinstance(rel, str) or rel.startswith("/") or ".." in rel.split("/"):
+                    continue
+                dest = self.qui(os.path.join(a["radice"], *rel.split("/")))
+                try:
+                    if self._uguale(dest, v):
+                        with self.blocco:
+                            self.stato["fatti"] += 1
+                            self.stato["byte_fatti"] += max(0, v[1])
+                        continue
+                    if v[1] < 0:
+                        self._collega(dest, v[3])
+                    elif not self._spazio(dest, v[1], self.margine if a["nome"] in ("stato", "musica") else self.margine_altro):
+                        with self.blocco:
+                            self.stato["senza_spazio"] += 1
+                        if a["nome"] in ("stato", "musica"):
+                            completo = False
+                        continue
+                    elif not self._copia(a["radice"], rel, dest, v[1], v[2]):
+                        completo = False
+                        continue
+                    fatti_prima += 1
+                    with self.blocco:
+                        self.stato["fatti"] += 1
+                except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException) as e:
+                    completo = False
+                    with self.blocco:
+                        self.stato["errori"] += 1
+                        self.stato["ultimo_errore"] = "%s: %s" % (rel, e)
+                    if isinstance(e, (urllib.error.URLError, ConnectionError, socket.timeout)) and not isinstance(
+                            e, urllib.error.HTTPError):
+                        self._fase("mac", "Il Mac non risponde più: riprovo tra poco")
+                        return False
+            self._togli_vecchi(a, radici)
+        with self.blocco:
+            self.stato["ultimo"] = time.time()
+            self.stato["nuovi"] = fatti_prima
+        if completo:
+            self._fase("completa", "Copia completa")
+        else:
+            st = self.vedi()
+            self._fase("copia", "Copia dal Mac: %d file su %d%s" % (st["fatti"], st["file"],
+                       ", %d non stanno sul disco" % st["senza_spazio"] if st["senza_spazio"] else ""))
+        self._avvisa_mac()
+        return completo
+
+    def _avvisa_mac(self):
+        if not self.mac:
+            return
+        st = self.vedi()
+        try:
+            self._json("api/extra/trasloco/passa", "POST", {"fase": "avanza", "stato": {
+                k: st.get(k) for k in ("fase", "testo", "file", "fatti", "byte", "byte_fatti", "senza_spazio", "errori")}},
+                tempo=20)
+        except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException):
+            pass
+
+    # ----- il passaggio -----
+    def _prendi_nome(self, nome):
+        """Il cloud prende il nome lasciato dal Mac. Se Tailscale dà «<nome>-1» (il nome era ancora del Mac) si ripassa da
+        quello di prima e si riprova."""
+        passo = min(1.0, self.pausa or 0.05)
+        for _ in range(6):
+            if _trasloco_cambia_nome(nome, aspetta=self.aspetta_nome, passo=passo):
+                return
+            _trasloco_cambia_nome(TRASLOCO_NOME_CLOUD, aspetta=min(10.0, self.aspetta_nome), passo=passo)
+            time.sleep(self.pausa)
+        raise ErroreTrasloco("il nome %s non è passato al cloud" % nome)
+
+    def _pubblica(self, el):
+        """Sul cloud gli stessi indirizzi che il Mac aveva per Atlante (tailscale serve e funnel, stesse porte), verso il
+        server di qui. Funnel (Internet) solo sulla porta 10000, mai sulle altre."""
+        porta = int(el.get("porta") or 8790)
+        voci = [v for v in el.get("serve") or [] if isinstance(v, dict) and _rete_porta_locale(str(v.get("destino") or "")) == porta]
+        if not voci:
+            voci = [{"porta": 443, "funnel": False}, {"porta": FUNNEL_PORTA, "funnel": True}]
+        codice, out, err = _tailscale(["serve", "reset"], TEMPO_TAILSCALE_CAMBIO)
+        if codice != 0:
+            raise ErroreTrasloco("tailscale serve reset: %s" % (err or out))
+        for v in sorted(voci, key=lambda x: int(x.get("porta") or 0)):
+            p, dest = int(v.get("porta") or 0), "http://127.0.0.1:%d" % porta
+            if p <= 0:
+                continue
+            funnel = bool(v.get("funnel")) and p == FUNNEL_PORTA
+            args = ["funnel" if funnel else "serve", "--bg", "--https=%d" % p, dest]
+            codice, out, err = _tailscale(args, TEMPO_TAILSCALE_CAMBIO)
+            if codice != 0:
+                raise ErroreTrasloco("tailscale %s: %s" % (" ".join(args[:3]), (err or out)[:300]))
+
+    def passaggio(self):
+        """Il passaggio (vedi sopra), con la copia già completa. True se il cloud ora ha il nome del Mac."""
+        el = self.elenco
+        if self.pronto_da is None:
+            self.pronto_da = time.time()
+        if el.get("suonano") and time.time() - self.pronto_da < TRASLOCO_SILENZIO_MAX:
+            self._fase("ascolto", "Copia completa: il passaggio aspetta che nessuno stia ascoltando dal Mac")
+            return False
+        self._fase("passaggio", "Passaggio al cloud: il Mac si ferma un momento")
+        mac, nuovo_mac, preso = self.mac, None, False
+        self._json("api/extra/trasloco/passa", "POST", {"fase": "blocca"}, tempo=30)
+        try:
+            if not self.giro():
+                raise ErroreTrasloco("l'ultima copia non è completa")
+            r = self._json("api/extra/trasloco/passa", "POST", {"fase": "cedi"}, tempo=120)
+            u = urlsplit(mac)
+            # trovato nella rete Tailscale: da qui in poi si chiama con il nome nuovo (un indirizzo scritto a mano resta)
+            nuovo_mac = ("https://%s.%s%s/" % (r["nuovo"], r["dominio"], ":%d" % u.port if u.port else "")
+                         if self.da == "auto" else mac)
+            self._fase("passaggio", "Passaggio al cloud: il nome %s passa qui" % r["vecchio"])
+            preso = True
+            self._prendi_nome(r["vecchio"])
+            self._pubblica(el)
+        except Exception as e:   # noqa: BLE001  si torna indietro, qualunque cosa sia successa
+            if preso:
+                _trasloco_cambia_nome(TRASLOCO_NOME_CLOUD, aspetta=self.aspetta_nome, passo=min(1.0, self.pausa or 0.05))
+            for base in [b for b in (nuovo_mac, mac) if b]:
+                try:
+                    self._json("api/extra/trasloco/passa", "POST", {"fase": "annulla"}, tempo=60, base=base)
+                    break
+                except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException):
+                    continue
+            self.mac = mac
+            self._fase("errore", "Passaggio non riuscito (riprovo più tardi): %s" % e)
+            return False
+        nome = r["vecchio"]
+        for _ in range(12):   # il nome nuovo del Mac può metterci un po' (DNS, certificato); se «fatto» non arriva
+            # proprio, il Mac se ne accorge da solo (vedi _trasloco_scadenza)
+            try:
+                self._json("api/extra/trasloco/passa", "POST", {"fase": "fatto", "cloud": nome}, tempo=30, base=nuovo_mac)
+                break
+            except (OSError, ValueError, ErroreTrasloco, http.client.HTTPException):
+                time.sleep(self.pausa)
+        with open(os.path.join(self.cartella, "trasloco.fatto"), "w", encoding="utf-8") as f:
+            json.dump({"quando": time.time(), "nome": nome, "mac": nuovo_mac}, f)
+        self._fase("fatto", "Atlante ora è nel cloud: il Mac si può spegnere")
+        return True
+
+    def lavora(self, ferma=None):
+        """Giri di copia finché il passaggio non è fatto (o `ferma` è acceso). True a passaggio fatto."""
+        ferma = ferma or threading.Event()
+        while not ferma.is_set():
+            try:
+                if self.giro() and self.passaggio():
+                    return True
+                st = self.vedi()
+                # il Mac non risponde (spento, o si sta aggiornando): si riprova presto; dopo un giro con file nuovi subito
+                attesa = 120 if st.get("fase") == "mac" else 5 if st.get("nuovi") else TRASLOCO_ATTESA
+            except Exception as e:   # noqa: BLE001  il trasloco non si ferma per un errore: riprova
+                self._fase("errore", "Errore nel trasloco (riprovo tra poco): %s" % e)
+                attesa = TRASLOCO_ATTESA
+            ferma.wait(attesa)
+        return False
+
+
+_PAGINA_TRASLOCO = """<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="30"><meta name="robots" content="noindex"><title>Atlante: trasloco nel cloud</title>
+<style>body{margin:0;font:17px/1.45 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Roboto,Arial,sans-serif;
+background:#fff;color:#000}main{max-width:420px;margin:0 auto;padding:48px 16px;text-align:center}h1{font-size:24px}
+.barra{height:10px;border-radius:5px;background:rgba(118,118,128,.16);overflow:hidden;margin:20px 0}
+.barra i{display:block;height:100%;background:#fa2d48}p{color:rgba(60,60,67,.75)}
+@media (prefers-color-scheme:dark){body{background:#000;color:#fff}p{color:rgba(235,235,245,.7)}}</style></head>
+<body><main><h1>Atlante si sta trasferendo nel cloud</h1><div class="barra"><i style="width:@P%"></i></div>
+<p>@T</p><p>@C</p></main></body></html>"""
+
+
+def _cloud_pagina(st):
+    pc = int(100 * st.get("byte_fatti", 0) / st["byte"]) if st.get("byte") else 0
+    gb = lambda b: ("%.1f" % (b / 1024 ** 3)).replace(".", ",")   # noqa: E731
+    copia = ("%s GB di %s GB copiati" % (gb(st.get("byte_fatti", 0)), gb(st["byte"]))) if st.get("byte") else ""
+    return (_PAGINA_TRASLOCO.replace("@P", str(max(0, min(100, pc)))).replace("@T", html.escape(st.get("testo") or ""))
+            .replace("@C", html.escape(copia)))
+
+
+def _modo_trasloco(cartella, porta=None, ferma=None):
+    """Il server del cloud finché il trasloco non è finito: copia dal Mac e, su 127.0.0.1, solo una pagina che dice a che
+    punto è (e api/extra/trasloco/stato). A passaggio fatto esce: systemd lo riavvia e parte il server vero."""
+    t = Trasloco(cartella, da=os.environ.get("ATLANTE_TRASLOCO_DA", "auto"))
+    porta = porta or int(os.environ.get("ATLANTE_PORTA") or 8790)
+
+    class H(SimpleHTTPRequestHandler):
+        def log_message(self, *x):
+            pass
+
+        def _manda(self, codice, tipo, corpo):
+            self.send_response(codice)
+            self.send_header("Content-Type", tipo)
+            self.send_header("Content-Length", str(len(corpo)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(corpo)
+
+        def do_GET(self):
+            p = urlsplit(self.path).path
+            if p.endswith("/api/extra/trasloco/stato"):
+                return self._manda(200, "application/json; charset=utf-8", json.dumps(t.vedi(), ensure_ascii=False).encode("utf-8"))
+            if p in ("/", "/index.html"):
+                return self._manda(200, "text/html; charset=utf-8", _cloud_pagina(t.vedi()).encode("utf-8"))
+            self._manda(503, "text/plain; charset=utf-8", "Atlante si sta trasferendo nel cloud: riprova più tardi.\n".encode("utf-8"))
+
+        do_HEAD = do_GET
+
+    srv = ThreadingHTTPServer(("127.0.0.1", porta), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    print("Atlante: trasloco nel cloud, pagina su http://127.0.0.1:%d/" % porta, flush=True)
+    try:
+        fatto = t.lavora(ferma)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    return 0 if fatto else 1
+
+
+def _cloud_comando(cartella, script=None):
+    """Il comando e l'ambiente del server vero sul cloud, dalle opzioni del Mac (avvio.json): stessi percorsi, stessa
+    cartella di casa, le variabili ATLANTE_ del Mac (tranne quelle di _TRASLOCO_AMBIENTE_NO)."""
+    with open(os.path.join(cartella, "avvio.json"), encoding="utf-8") as f:
+        avvio = json.load(f)
+    env = dict(os.environ)
+    for k in _TRASLOCO_AMBIENTE_NO:
+        if k != "ATLANTE_CLOUD":
+            env.pop(k, None)
+    env.update({str(k): str(v) for k, v in (avvio.get("ambiente") or {}).items()
+                if str(k).startswith("ATLANTE_") and k not in _TRASLOCO_AMBIENTE_NO})
+    if avvio.get("home"):
+        env["HOME"] = avvio["home"]
+    env.setdefault("ATLANTE_SPAZIO_MIN_GB", "10")   # i caricamenti sul Mac si fermano a 50 GB liberi: qui il disco è da 200
+    env["ATLANTE_CLOUD"] = os.path.abspath(cartella)
+    script = script or os.path.abspath(__file__)
+    return [sys.executable, "-I", script] + _trasloco_argv(avvio.get("argv") or []), env
+
+
+def _cloud(cartella):
+    """`python3 musica_libreria.py --cloud <cartella>` (il servizio systemd sul cloud, vedi server/cloud/): prima il
+    trasloco dal Mac, poi il server vero con le opzioni del Mac."""
+    cartella = os.path.abspath(os.path.expanduser(cartella))
+    os.makedirs(cartella, exist_ok=True)
+    if not os.path.exists(os.path.join(cartella, "trasloco.fatto")):
+        return _modo_trasloco(cartella)
+    args, env = _cloud_comando(cartella)
+    try:
+        os.chdir(env.get("HOME") or "/")
+    except OSError:
+        os.chdir("/")
+    os.execve(sys.executable, args, env)
+
+
+# ---------- Atlante Musica nel cloud (Cloudflare, gratis) ----------
+#
+# 06/12/2026: con il Mac mini spento la musica resta raggiungibile, gratis e senza passi a mano. Il Mac si abbina al
+# Worker di Cloudflare di Atlante (repo atlante-server, src/musica_cloud.js) e gli manda il catalogo, le copertine e i
+# brani più importanti, convertiti in AAC a CLOUD_KBPS, finché lo spazio gratuito basta (circa 6,8 GB: 3,8 nei Durable
+# Objects e 3 in 9 database D1; quanto ne resta lo dice inventario): prima quelli delle playlist e dei preferiti di ogni
+# account, poi i più ascoltati, poi i più recenti. L'app, quando il Mac non risponde, li prende da lì con il gettone che
+# il Mac le dà (api/extra/cloud/gettone).
+# Abbinamento: il Mac manda al Worker {chiave, nonce, mac: il suo indirizzo pubblico}; il Worker apre una connessione TLS
+# verso quell'indirizzo (Funnel, porta 10000) e chiede api/extra/cloud/conferma?n=<nonce>: qui si risponde con l'impronta
+# della chiave, solo per il nonce appena mandato. Poi le richieste al Worker sono firmate (HMAC-SHA256 con la chiave).
+# Mentre qualcuno ascolta musica dal Mac il caricamento aspetta (la linea di casa serve a lui). Parte da solo all'avvio
+# del server (ATLANTE_CLOUD_MUSICA=0 lo spegne: le prove lo spengono, mai il Worker vero dalle prove).
+#
+#   GET api/extra/cloud/conferma?n=   per il Worker (da Internet, senza biscotto): l'impronta della chiave
+#   GET api/extra/cloud/gettone       per l'app: {gettone, url, scade} (Samuele, chi è in casa, gli invitati)
+#   GET api/extra/cloud/stato         per Samuele: a che punto è
+
+CLOUD_URL = "https://cycling.rider-agent.workers.dev/atlante-cloud/"
+CLOUD_KBPS = 96                     # AAC a 96 kbit/s: buono in cuffia, circa 0,7 MB al minuto
+CLOUD_PEZZO = 1900000               # come PEZZO_MAX del Worker
+CLOUD_GIRO = 600                    # secondi tra un giro e l'altro
+CLOUD_RAPPORTO = 6 * 3600           # i numeri della libreria al Worker al più ogni 6 ore
+CLOUD_GETTONE_GIORNI = 400
+CLOUD_MARGINE = 30 * 1024 * 1024    # spazio che resta libero nel cloud
+CLOUD_NONCE_VALE = 600              # secondi per confermare un abbinamento
+
+
+class ErroreCloud(Exception):
+    """Il Worker non risponde o dice di no. pausa_fino: i limiti gratuiti del giorno di Cloudflare sono finiti (503), si
+    riprende a quest'ora (secondi, mezzanotte UTC)."""
+
+    def __init__(self, testo, pausa_fino=None):
+        super().__init__(testo)
+        self.pausa_fino = pausa_fino
+
+
+class Cloud:
+    """Il Mac verso Atlante Musica nel cloud (vedi sopra). Stato in <cartella>/stato.json (la chiave: solo per l'utente
+    del Mac). `url` e `mac` (l'indirizzo che il Worker richiama) solo nelle prove."""
+
+    def __init__(self, cartella, url=None, mac=None, pausa=None):
+        self.cartella = cartella
+        self.url = url or os.environ.get("ATLANTE_CLOUD_URL") or CLOUD_URL
+        self.mac = mac or os.environ.get("ATLANTE_CLOUD_MAC") or None   # nelle prove: il Mac di prova
+        self.pausa = CLOUD_GIRO if pausa is None else pausa
+        self.blocco = threading.RLock()
+        self.nonce, self.nonce_t, self.nonce_chiave = None, 0.0, None
+        self.stato = {"fase": "avvio", "testo": "", "caricati": 0, "byte": 0, "liberi": None, "giro": 0, "errore": ""}
+        self._inv = None   # (versione, brani) dell'ultimo inventario intero (vedi inventario)
+        self._apri = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=ssl.create_default_context())).open
+        os.makedirs(cartella, exist_ok=True)
+
+    # ----- lo stato sul disco -----
+    def _file(self):
+        return os.path.join(self.cartella, "stato.json")
+
+    def leggi(self):
+        try:
+            with open(self._file(), encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def scrivi(self, **campi):
+        with self.blocco:
+            d = self.leggi()
+            d.update(campi)
+            fd = os.open(self._file() + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            os.replace(self._file() + ".tmp", self._file())
+            return d
+
+    def chiave(self):
+        k = self.leggi().get("chiave")
+        return k if isinstance(k, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", k) else None
+
+    def _fase(self, fase, testo="", **altro):
+        with self.blocco:
+            self.stato.update(fase=fase, testo=testo, **altro)
+
+    def vedi(self):
+        with self.blocco:
+            st = dict(self.stato)
+        st["abbinato"] = self.chiave() is not None
+        return st
+
+    # ----- la conferma dell'abbinamento (la chiede il Worker) -----
+    def conferma(self, nonce):
+        with self.blocco:
+            if not self.nonce or not nonce or not hmac.compare_digest(str(nonce), self.nonce):
+                return None
+            if time.time() - self.nonce_t > CLOUD_NONCE_VALE:
+                return None
+            return hashlib.sha256(self.nonce_chiave.encode("ascii")).hexdigest()
+
+    # ----- il gettone per l'app -----
+    def gettone(self, chi):
+        k = self.chiave()
+        if not k:
+            raise ErroreExtra(503, "La musica nel cloud non è ancora pronta")
+        scade = int(time.time()) + CLOUD_GETTONE_GIORNI * 86400
+        pay = _b64u(json.dumps({"p": chi, "e": scade}, separators=(",", ":")).encode("utf-8"))
+        firma = _b64u(hmac.new(base64.urlsafe_b64decode(k + "="), pay.encode("ascii"), hashlib.sha256).digest())
+        return {"gettone": pay + "." + firma, "url": self.url, "scade": scade}
+
+    # ----- le richieste al Worker -----
+    def _richiesta(self, metodo, rel, corpo=None, firmata=True, tempo=120):
+        u = self.url + rel
+        dati = corpo if isinstance(corpo, (bytes, type(None))) else json.dumps(corpo).encode("utf-8")
+        intest = {"User-Agent": "Atlante Mac"}
+        if not isinstance(corpo, (bytes, type(None))):
+            intest["Content-Type"] = "application/json"
+        if firmata:
+            k = self.chiave()
+            if not k:
+                raise ErroreCloud("non abbinato")
+            p = urlsplit(u)
+            ts = str(int(time.time()))
+            testo = "%s\n%s%s\n%s\n%d" % (metodo, p.path, "?" + p.query if p.query else "", ts, len(dati or b""))
+            intest["X-Atlante-Firma"] = ts + "." + hmac.new(base64.urlsafe_b64decode(k + "="), testo.encode("utf-8"),
+                                                            hashlib.sha256).hexdigest()
+        r = urllib.request.Request(u, data=dati, method=metodo, headers=intest)
+        try:
+            with self._apri(r, timeout=tempo) as x:
+                return json.loads(x.read().decode("utf-8") or "{}")
+        except urllib.error.HTTPError as e:
+            try:
+                j = json.loads(e.read().decode("utf-8"))
+                testo, fino = j.get("errore") or "", j.get("pausa_fino")
+            except (ValueError, AttributeError, OSError):
+                testo, fino = "", None
+            if e.code == 503 and not isinstance(fino, (int, float)):
+                try:
+                    fino = time.time() + int(e.headers.get("Retry-After"))
+                except (TypeError, ValueError, AttributeError):
+                    fino = None
+            raise ErroreCloud("%d %s" % (e.code, testo), pausa_fino=fino if e.code == 503 and isinstance(fino, (int, float)) else None)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            raise ErroreCloud(str(e))
+
+    def abbina(self):
+        """Abbinamento con il Worker (vedi sopra). True se riuscito."""
+        pub = self.mac or _trasloco_pubblico()
+        if not pub:
+            self._fase("funnel", "Il Mac non si apre da Internet (Funnel spento): il cloud non può abbinarsi")
+            return False
+        chiave = _b64u(secrets.token_bytes(32))
+        with self.blocco:
+            self.nonce, self.nonce_t, self.nonce_chiave = _b64u(secrets.token_bytes(18)), time.time(), chiave
+            nonce = self.nonce
+        try:
+            self._richiesta("POST", "abbina", {"chiave": chiave, "nonce": nonce, "mac": pub}, firmata=False)
+        finally:
+            with self.blocco:
+                self.nonce = None
+        self.scrivi(chiave=chiave, abbinato=time.time())
+        print("Atlante: musica nel cloud abbinata", flush=True)
+        return True
+
+    # ----- che cosa mandare -----
+    @staticmethod
+    def sta(liberi, vecchio, byte):
+        """Un brano di `byte` sta nel cloud? `vecchio`: i byte della sua copia che c'è già (il Worker la toglie quando
+        arriva quella nuova); resta sempre libero CLOUD_MARGINE."""
+        return liberi + vecchio - byte >= CLOUD_MARGINE
+
+    def nel_cloud(self):
+        """Gli id dei brani che sono nel cloud secondo l'ultimo inventario (vuoto se non c'è ancora): la Pulizia audio
+        comincia da loro, così le copie nel cloud si rifanno pulite per prime."""
+        inv = self._inv
+        return set(inv[1]) if inv and isinstance(inv[1], dict) else set()
+
+    def scelta(self, brani):
+        """Gli id (del Mac) dei brani da mandare, in ordine: playlist e preferiti di ogni account, i più ascoltati, i più
+        recenti. Solo brani del catalogo."""
+        visti, ordine = set(), []
+
+        def metti(x):
+            x = str(x)
+            x = x[1:] if x.startswith("r") and x[1:] in brani else x
+            if x in brani and x not in visti:
+                visti.add(x)
+                ordine.append(x)
+        cart = getattr(LISTE, "dir", None)
+        try:
+            nomi = sorted(os.listdir(cart)) if cart else []
+        except OSError:
+            nomi = []
+        for n in sorted(nomi, key=lambda n: n != "p.json"):   # prima quelle di Samuele
+            if not n.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(cart, n), encoding="utf-8") as f:
+                    liste = (json.load(f) or {}).get("liste") or {}
+            except (OSError, ValueError, AttributeError):
+                continue
+            for l in sorted(liste.values(), key=lambda l: l.get("id") != "_preferiti") if isinstance(liste, dict) else []:
+                if isinstance(l, dict) and not l.get("deleted"):
+                    for x in l.get("ids") or []:
+                        metti(x)
+        volte = collections.Counter()
+        conti = getattr(ASCOLTATI, "conti", None) or {}
+        for giorni in list(conti.values()):
+            for per_brano in list((giorni or {}).values()):
+                for b, v in list((per_brano or {}).items()):
+                    if isinstance(v, (int, float)):
+                        volte[str(b)] += v
+        for b, _ in volte.most_common():
+            metti(b)
+        for b in sorted(brani, key=lambda i: -(brani[i].get("added") or 0)):
+            metti(b)
+        return ordine
+
+    def converti(self, percorso, dest):
+        """Il brano in AAC (m4a) a CLOUD_KBPS in `dest`: con ffmpeg o, senza, con afconvert del Mac."""
+        ff = _programma("ffmpeg")
+        if ff:
+            args = [ff, "-nostdin", "-v", "error", "-y", "-i", percorso, "-vn", "-map", "0:a:0", "-c:a", "aac",
+                    "-b:a", "%dk" % CLOUD_KBPS, "-movflags", "+faststart", "-f", "mp4", dest]
+        else:
+            af = _programma("afconvert")
+            if not af:
+                raise ErroreCloud("né ffmpeg né afconvert")
+            args = [af, "-f", "m4af", "-d", "aac", "-b", str(CLOUD_KBPS * 1000), percorso, dest]
+        # a bassa priorità: il Mac resta svelto per chi lo usa
+        r = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                           timeout=600, env=_ambiente(), preexec_fn=lambda: os.nice(15))
+        if r.returncode != 0 or not os.path.isfile(dest) or os.path.getsize(dest) < 1000:
+            raise ErroreCloud("conversione non riuscita: %s" % r.stderr.decode("utf-8", "replace")[-200:])
+
+    def carica_file(self, rel_base, percorso, extra):
+        """Il file a pezzi da CLOUD_PEZZO (PUT <rel_base>?n=&di=&…)."""
+        dim = os.path.getsize(percorso)
+        di = max(1, -(-dim // CLOUD_PEZZO))
+        with open(percorso, "rb") as f:
+            for n in range(di):
+                q = urlencode([("n", n), ("di", di)] + list(extra))
+                self._richiesta("PUT", rel_base + "?" + q, f.read(CLOUD_PEZZO))
+        return dim
+
+    def manda_catalogo(self, voce_etag, gz):
+        firma = re.sub(r"[^A-Za-z0-9_-]", "", voce_etag)[:80] or hashlib.sha1(gz).hexdigest()[:20]
+        di = max(1, -(-len(gz) // CLOUD_PEZZO))
+        for n in range(di):
+            self._richiesta("PUT", "catalogo?" + urlencode([("n", n), ("di", di), ("firma", firma)]),
+                            gz[n * CLOUD_PEZZO:(n + 1) * CLOUD_PEZZO])
+        self.scrivi(catalogo=voce_etag)
+
+    def manda_copertina(self, chiave_cop):
+        orig = os.path.join(_cart("cache"), "copertine", chiave_cop)
+        if not os.path.isfile(orig):
+            return False
+        p = _copertina_ridotta(orig, 640) or orig
+        if os.path.getsize(p) > CLOUD_PEZZO:
+            return False
+        with open(p, "rb") as f:
+            dati = f.read()
+        tipo = "image/png" if dati[:4] == b"\x89PNG" else "image/jpeg"
+        self._richiesta("PUT", "copertina/%s?%s" % (chiave_cop, urlencode([("tipo", tipo)])), dati)
+        return True
+
+    def inventario(self):
+        """I brani nel cloud e lo spazio. L'elenco intero costa al Worker una riga letta per brano (5 milioni al giorno sul
+        piano gratuito: il 7/12/2026 erano finite): il Mac manda la versione che ha già e, se non è cambiata, il Worker
+        risponde solo «uguale» e il Mac tiene il suo elenco."""
+        v = self._inv[0] if self._inv else None
+        inv = self._richiesta("GET", "inventario" + ("?v=%d" % v if v is not None else ""))
+        if inv.get("uguale") and self._inv:
+            inv["brani"] = self._inv[1]
+        else:
+            ver = inv.get("versione")
+            self._inv = (ver, inv.get("brani") or {}) if isinstance(ver, int) and not isinstance(ver, bool) else None
+        return inv
+
+    # ----- un giro -----
+    def giro(self, ferma=None):
+        """Abbina se serve, manda rapporto e catalogo, poi i brani che mancano (finché c'è spazio). False se il Worker non
+        risponde o non c'è niente da fare."""
+        ferma = ferma or threading.Event()
+        with self.blocco:
+            self.stato["giro"] += 1
+        if LIB is None:
+            return False
+        if not self.chiave():
+            self._fase("abbinamento", "Abbinamento con il cloud")
+            if not self.abbina():
+                return False
+        with LIB.blocco:
+            brani = {i: dict(v) for i, v in LIB.brani.items()}
+        d = self.leggi()
+        if time.time() - (d.get("rapporto") or 0) > CLOUD_RAPPORTO:
+            byte = sum(int(v.get("_f", "0:0").split(":")[0] or 0) for v in brani.values())
+            ore = sum(v.get("duration") or 0 for v in brani.values()) / 3600
+            est = collections.Counter(os.path.splitext(v.get("_p", ""))[1].lower() for v in brani.values())
+            self._richiesta("POST", "rapporto", {"brani": len(brani), "byte": byte, "ore": round(ore, 1),
+                                                 "formati": dict(est.most_common(8)), "sistema": sys.platform, "t": int(time.time())})
+            self.scrivi(rapporto=time.time())
+        corpo, gz, etag = _risposta_catalogo(LIB)
+        if etag != d.get("catalogo"):
+            self.manda_catalogo(etag, gz)
+        inv = self.inventario()
+        nel_cloud, liberi = inv.get("brani") or {}, int(inv.get("liberi") or 0)
+        self._fase("carica", "Carico i brani nel cloud", liberi=liberi,
+                   caricati=sum(1 for v in nel_cloud.values() if v.get("completo")),
+                   byte=sum(v.get("byte") or 0 for v in nel_cloud.values()))
+        coperte = set(d.get("copertine") or [])
+        tmp = os.path.join(self.cartella, "tmp")
+        os.makedirs(tmp, exist_ok=True)
+        fatti = 0
+        for sid in self.scelta(brani):
+            if ferma.is_set():
+                break
+            v = brani[sid]
+            firma = "%s-%d" % (v.get("_f", "0:0"), CLOUD_KBPS)
+            c = nel_cloud.get(sid)
+            if c and c.get("completo") and c.get("firma") == firma:
+                if v.get("cover") and v["cover"] not in coperte and self.manda_copertina(v["cover"]):
+                    coperte.add(v["cover"])
+                continue
+            stima = int((v.get("duration") or 240) * CLOUD_KBPS * 1000 / 8 * 1.05) + 65536
+            # un brano cambiato sul Mac (pulito dalla Pulizia audio, ritaggato) prende il posto della sua copia vecchia:
+            # il Worker la toglie al primo pezzo, quindi il suo posto conta come libero anche a cloud pieno
+            vecchio = int((c or {}).get("byte") or 0)
+            if not self.sta(liberi, vecchio, stima):
+                continue   # questo non sta: magari uno più corto sì
+            while DISP.suonano() > 0 and not ferma.is_set():   # qualcuno ascolta dal Mac: la linea serve a lui
+                self._fase("attesa", "Qualcuno sta ascoltando dal Mac: il caricamento aspetta")
+                ferma.wait(60)
+            dest = os.path.join(tmp, sid + ".m4a")
+            try:
+                self.converti(v["_p"], dest)
+                dim = os.path.getsize(dest)
+                if not self.sta(liberi, vecchio, dim):
+                    continue
+                self.carica_file("brano/" + sid, dest, [("byte", dim), ("tipo", "audio/mp4"), ("firma", firma)])
+                liberi += vecchio - dim
+                fatti += 1
+                with self.blocco:
+                    if not (c and c.get("completo")):
+                        self.stato["caricati"] += 1   # uno rimandato al posto del vecchio non è un brano in più
+                    self.stato["byte"] += dim - vecchio
+                    self.stato["liberi"] = liberi
+                if v.get("cover") and v["cover"] not in coperte and self.manda_copertina(v["cover"]):
+                    coperte.add(v["cover"])
+                if fatti % 20 == 0:
+                    self.scrivi(copertine=sorted(coperte))
+            except ErroreCloud as e:
+                if str(e).startswith("507"):   # lo spazio gratuito è finito
+                    break
+                with self.blocco:
+                    self.stato["errore"] = "%s: %s" % (v.get("title") or sid, e)
+                if "conversione" not in str(e):
+                    raise
+            finally:
+                _cancella(dest)
+        self.scrivi(copertine=sorted(coperte))
+        self._fase("pronto", "Nel cloud: %d brani" % self.stato["caricati"])
+        return fatti > 0
+
+    def lavora(self, ferma=None):
+        ferma = ferma or threading.Event()
+        while not ferma.is_set():
+            attesa = self.pausa
+            try:
+                if self.giro(ferma):
+                    attesa = min(attesa, 5)
+            except ErroreCloud as e:
+                if e.pausa_fino and e.pausa_fino > time.time():
+                    # limiti gratuiti del giorno finiti: si riprende dopo la mezzanotte UTC (qualche minuto a caso dopo,
+                    # non tutti insieme), senza riprovare prima
+                    attesa = min(e.pausa_fino - time.time() + 30 + secrets.randbelow(271), 86400)
+                    self._fase("pausa", "Cloud in pausa fino alle %s: finiti i limiti gratuiti di oggi"
+                               % time.strftime("%H:%M", time.localtime(e.pausa_fino)), errore=str(e), pausa_fino=e.pausa_fino)
+                    ferma.wait(attesa)
+                    continue
+                self._fase("errore", "Il cloud non risponde: riprovo più tardi", errore=str(e))
+                if str(e).startswith("403") and "Firma" in str(e):
+                    self.scrivi(chiave=None)   # la chiave non vale più (Worker azzerato?): ci si riabbina
+            except Exception as e:   # noqa: BLE001  il caricamento non ferma il server
+                self._fase("errore", "Errore nel caricamento nel cloud", errore=str(e))
+            ferma.wait(attesa)
+
+    def avvia(self):
+        threading.Thread(target=self.lavora, daemon=True, name="atlante-cloud").start()
+        return self
+
+
+CLOUD = None   # Cloud, preparato da main() (None con ATLANTE_CLOUD_MUSICA=0 e sul server di Oracle)
+
+
+def avvia_cloud(cache):
+    global CLOUD
+    if os.environ.get("ATLANTE_CLOUD_MUSICA", "1") == "0" or os.environ.get("ATLANTE_CLOUD"):
+        return None
+    CLOUD = Cloud(os.path.join(os.path.abspath(os.path.expanduser(cache)), "cloud")).avvia()
+    return CLOUD
+
+
+def _cloud_rotte(h, metodo, resto, corpo):
+    if resto == ["conferma"] and metodo == "GET":   # per il Worker, da Internet: vale solo il nonce appena mandato
+        n = (parse_qs(urlsplit(h.path).query).get("n") or [""])[0]
+        imp = CLOUD.conferma(n) if CLOUD else None
+        if not imp:
+            raise ErroreExtra(403, "Abbinamento sconosciuto")
+        return _json(h, {"ok": True, "impronta": imp})
+    chi = _chi_e(h)
+    if resto == ["gettone"] and metodo == "GET":
+        if CLOUD is None:
+            raise ErroreExtra(503, "La musica nel cloud non è attiva su questo server")
+        if chi["ruolo"] == "proprietario":
+            return _json(h, CLOUD.gettone("p"))
+        if chi["ruolo"] == "invitato" and chi.get("persona"):
+            return _json(h, CLOUD.gettone("o:" + str(chi["persona"])))
+        if chi["ruolo"] == "casa":
+            return _json(h, CLOUD.gettone("c"))
+        raise ErroreExtra(403, "Non disponibile")
+    if resto == ["stato"] and metodo == "GET":
+        if chi["ruolo"] != "proprietario":
+            raise ErroreExtra(403, "Solo per Samuele")
+        return _json(h, CLOUD.vedi() if CLOUD else {"attivo": False})
+    raise ErroreExtra(404, "Richiesta sconosciuta")
+
+
 def main():
     global ACC, CLIP, PERS, PROPRIETARI, PUBBLICO
-    global IDEE, CL_SPAZIO_MIN, LISTE
+    global IDEE, CL_SPAZIO_MIN, LISTE, LIBAPP
     ap = argparse.ArgumentParser(description="Serve la musica di una o più cartelle all'app Atlante Musica.")
     ap.add_argument("cartelle", nargs="*", help="cartelle con la musica, per esempio /Volumes/Backup/Musica")
     ap.add_argument("--porta", type=int, default=8790)
@@ -18637,6 +20792,7 @@ def main():
     ap.add_argument("--idee-nuove", action="store_true", help="scrive in testo semplice le idee nuove mandate dal riquadro "
                     "«Idee» (dalla cartella di --cache) e esce: così Claude le legge sul Mac mini e le sottopone a Samuele")
     a = ap.parse_args()
+    _TRASLOCO.update(argv=list(sys.argv[1:]), porta=a.porta)   # per il trasloco nel cloud (api/extra/trasloco/elenco)
     file_accesso = os.path.join(os.path.expanduser(a.cache), "accesso.json")
     if a.imposta_password:
         sys.exit(_imposta_password(file_accesso))
@@ -18648,6 +20804,7 @@ def main():
     PERS = Persone(os.path.join(os.path.expanduser(a.cache), "persone.json"))
     IDEE = Idee(os.path.join(os.path.expanduser(a.cache), "idee.json"))
     LISTE = Liste(os.path.join(os.path.expanduser(a.cache), "liste"))   # playlist di ogni account
+    LIBAPP = LibreriaApp(os.path.join(os.path.expanduser(a.cache), "libreria-app"))   # librerie delle app dei dispositivi
     avvia_ascoltati(a.cache)   # brani ascoltati: classifiche e consigli tra le persone
     # login Tailscale di Samuele: dalla rete Tailscale solo loro sono Samuele (vuoto: tutta la rete, come prima)
     PROPRIETARI = {x.strip().lower() for x in os.environ.get("ATLANTE_PROPRIETARI", "").split(",") if x.strip()}
@@ -18675,6 +20832,7 @@ def main():
     avvia_playlist_mac(a.playlist_dir.strip(), a.playlist_json.strip(), a.cache)
     avvia_extra(cache=a.cache, video_dir=a.video_dir, libri_dir=a.libri_dir, ia_modello=a.ia_modello.strip(),
                 ia_indirizzo=a.ia_indirizzo.strip(), musica_dir=a.musica_dir)
+    _trasloco_carica()   # il nome già passato al cloud: il Mac resta fermo per le modifiche
     # la chat pronta da subito (dopo avvia_extra, che sceglie la cartella della cache): le chiamate ne usano le
     # notifiche e i blocchi anche prima che qualcuno la apra
     try:
@@ -18683,6 +20841,12 @@ def main():
         print("Atlante: chat non pronta: %s" % e, flush=True)
     avvia_classifiche(a.cache, a.classifiche)
     avvia_auto()   # La mia Volkswagen: il collegamento con l'auto riparte se l'account è collegato
+    avvia_cloud(a.cache)   # Atlante Musica nel cloud: abbinamento e caricamento in sottofondo (vedi la sua sezione)
+    if sys.platform == "darwin" and os.environ.get("ATLANTE_AGGIORNA_INSTALLA", "1") != "0":
+        _installa_aggiorna(os.path.join(os.path.dirname(os.path.abspath(__file__)), "aggiorna.sh"),
+                           os.path.expanduser("~/Atlante/aggiorna.sh"))
+        avvia_una_volta(os.path.join(os.path.dirname(os.path.abspath(__file__)), "una_volta"),
+                        os.path.expanduser("~/Atlante/una_volta"))
     _tst().riprendi()   # il lavoro sui testi di tutta la libreria riparte solo se Samuele l'ha acceso da Gestione
     signal.signal(signal.SIGTERM, _alla_fine)   # launchctl kickstart -k (aggiornamento): prima si ferma Whisper
     if a.tematiche or a.tematiche_prova > 0:
@@ -18780,4 +20944,6 @@ def main():
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--misura-audio"]:   # misura dell'audio per le playlist di Atlante, in un processo a parte
         sys.exit(_misura_da_riga(sys.argv[2:]))
+    if sys.argv[1:2] == ["--cloud"]:   # il server nel cloud (systemd): prima il trasloco dal Mac, poi il server vero
+        sys.exit(_cloud(sys.argv[2] if len(sys.argv) > 2 else "/opt/atlante/stato"))
     main()

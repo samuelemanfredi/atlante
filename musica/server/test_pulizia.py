@@ -348,6 +348,11 @@ class TestPuliziaDischi(unittest.TestCase):
         json.dumps(s, allow_nan=False)                            # niente inf né nan per l'app
         p.registro["c" * 16]["q"] = ora - PA.RIPROVA_ERRORE - 1  # il giorno dopo l'errore si riprova
         self.assertEqual([x[0] for x in p._prossimi(10)], ["c" * 16, "d" * 16])
+        p.priorita = lambda: {"d" * 16}                          # prima i brani che sono nel cloud, anche se più vecchi
+        self.assertEqual([x[0] for x in p._prossimi(10)], ["d" * 16, "c" * 16])
+        p.priorita = lambda: 1 / 0                               # una priorità che non risponde non ferma niente
+        self.assertEqual([x[0] for x in p._prossimi(10)], ["c" * 16, "d" * 16])
+        p.priorita = None
         p.imposta(True)   # il lavoro parte (i file non ci sono: non tocca niente) e si ferma con chiudi
         p.chiudi()
         p.filo.join(15)

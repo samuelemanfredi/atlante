@@ -125,6 +125,8 @@ function prove(src, fatte) {
   prova('velocità a gradini', () => gradiniPuri(src));
   prova('mix a fine brano senza mixer', () => scenarioFineBrano(src, false));
   prova('mix a fine brano con il mixer', () => scenarioFineBrano(src, true));
+  prova('iPhone: musica fuori dal mixer, dissolvenza in uscita', () => dissolvenzaInUscita(src));
+  prova('iPhone in secondo piano: fine brano sullo stesso lettore', () => secondoPiano(src));
   prova('salto con il mixer: pochi cambi di velocità', () => scenarioSaltoCambi(src));
   prova('ritardo di partenza imparato', () => ritardoImparato(src));
   prova('▶︎ bloccato: si sblocca da sola', () => partenzaBloccata(src));
@@ -150,6 +152,11 @@ function collegamenti(src) {
   c(/P\.tR = tS - MIX\.RAMPA;/, 'la rampa a fine brano usa MIX.RAMPA');
   c(/const SALTO = \{MISURA:4, PRONTO:6, RAMPA:2\};/, 'rampa al salto di 2 s');
   c(/function gradini\(sec\) \{ return MIX\.gains\.size \? 1 : 0; \}/, 'con il mixer un gradino solo');
+  // iPhone (21/11/2026): nel mixer solo DISSOLVI, mai i lettori della musica; nel passaggio la coda del vecchio sfuma da lì
+  c(/if \(NEEDS_MIXER\) \{[^\n]*\n      const g = ctx\.createGain\(\); g\.gain\.value = 0;\n      ctx\.createMediaElementSource\(DISSOLVI\)\.connect\(g\); g\.connect\(ctx\.destination\);/, 'iPhone: nel mixer solo DISSOLVI');
+  c(/if \(dissolviAvvia\(out, P, W\)\) \{ xfEnd\(\); return; \}/, 'iPhone: il nuovo sul suo lettore, il vecchio sfuma da DISSOLVI');
+  c(/if \(MIX\.dissolvi && c >= P\.tS - DIS\.PREROLL\) dissolviPreroll\(au, P\);/, 'iPhone: DISSOLVI parte prima del passaggio, muto');
+  c(/if \(MIX\.dissolvi && !document\.hidden\) dissolviPrepara\(P\);/, 'iPhone: DISSOLVI si prepara con l\'app aperta');
   c(/else allineaMuto\(A, e, TBe\);/, 'con il mixer i battiti si sistemano spostando il brano nuovo');
   c(/pos = p\.pos \+ ritAvvio\(\);/, 'a fine brano il nuovo parte avanti del ritardo imparato');
   c(/saltoVia\(X, p\.pos \+ ritAvvio\(\)\)/, 'al salto il nuovo parte avanti del ritardo imparato');
@@ -242,18 +249,20 @@ function fattoreComePrima(src) {
 
 // grid() con un punto qualsiasi: il pezzo giusto (dal file o dal Mac) e b0 in secondi del brano; non resta in memoria
 function pezziGrid(src) {
-  const SR = 11025, log = {url:[], put:[], bg:[]};
+  const SR = 11025, log = {url:[], put:[], bg:[], letti:[]};
   const tutto = new Float32Array(200 * SR); for (let i = 0; i < tutto.length; i++) tutto[i] = i;
   const env = {
     Promise:SP, setTimeout:f => f(), BPMC:new Map(), SRV:true, API:'api/musica/', bpmPut:(k, v) => log.put.push(k),
     T:new Map([['rS', {id:'rS', remote:true, sid:'S', duration:200}], ['rL', {id:'rL', remote:true, sid:'L', duration:200}]]),
-    getFile:id => SP.resolve(id === 'rL' ? {size:1000, arrayBuffer:() => SP.resolve('buf')} : null),
-    decodeMono:() => SP.resolve({x:tutto, sr:SR, dur:200}),
+    // il file di rL: 1000 byte al secondo; si legge solo il pezzo (slice) e si decodifica solo quello (14/11)
+    getFile:id => SP.resolve(id === 'rL' ? {size:200000, slice:(a, b) => ({arrayBuffer:() => { log.letti.push(b - a); return SP.resolve({a, b}); }}),
+      arrayBuffer:() => { throw new Error('il file intero non si legge più'); }} : null),
+    decodeMono:buf => SP.resolve({x:tutto.subarray(Math.floor(buf.a / 1000 * SR), Math.floor(buf.b / 1000 * SR)), sr:SR, dur:(buf.b - buf.a) / 1000}),
     fetchT:url => { log.url.push(url); return SP.resolve({ok:true, arrayBuffer:() => SP.resolve('wav')}); },
     wavPCM:() => ({x:new Float32Array(20 * SR), sr:SR}),
     beatGrid:(x, sr) => { log.bg.push([x.length, x[0]]); return {bpm:128, b0:0.25, c:2}; }
   };
-  const F = carica(src, ['grid', 'gridPezzo', 'fineUdibile'], ['const gridWait = '], env, c => {
+  const F = carica(src, ['grid', 'gridPezzo', 'fineUdibile', 'pezzoLocale'], ['const gridWait = ', 'const PEZZOL = '], env, c => {
     vero(c.indexOf('(async () => {') > 0 && c.indexOf('})().catch(() => null)') > 0, 'grid(): forma cambiata, aggiornare la prova');
     return c.replace('(async () => {', 'corri(function* () {').replace('})().catch(() => null)', '}).catch(() => null)').replace(/\bawait /g, 'yield ');
   });
@@ -264,7 +273,13 @@ function pezziGrid(src) {
   vicino(v.b0, 87.55, 1e-9, 'b0 in secondi del brano'); vero(!log.put.length && !env.BPMC.size, 'un pezzo a metà brano non va in memoria');
   v = chiedi('rS', 'f'); vero(/da=170\.000&durata=30$/.test(log.url.pop()), "dal Mac: 'f' come prima"); vero(log.put.pop() === 'rS|f', "'f' in memoria come prima");
   v = chiedi('rS', 'i'); vero(/da=0\.000&durata=30$/.test(log.url.pop()), "dal Mac: 'i' come prima"); vero(log.put.pop() === 'rS|i', "'i' in memoria");
+  // rL è anche sul telefono: con il Mac che risponde, il pezzo dal Mac (prima si decodificava tutto il file: +400 MB)
+  v = chiedi('rL', 'i'); vero(/pezzo\/L\?da=0\.000&durata=30$/.test(log.url.pop()) && !log.letti.length, 'sul telefono ma con il Mac: il pezzo dal Mac');
+  log.put.length = 0; env.BPMC.clear();
+  // senza Mac: solo il pezzo del file, mai tutto
+  env.SRV = false;
   v = chiedi('rL', 50); let b = log.bg.pop();
+  vero(log.letti.pop() === 26000, 'dal file: letti solo i byte di 26 s (20 più il margine)');
   vero(b[0] === 20 * SR && b[1] === 50 * SR, 'dal file: 20 s da quel punto (' + b + ')'); vicino(v.b0, 50.25, 1e-9, 'dal file: b0 in secondi del brano');
   chiedi('rL', 'f'); b = log.bg.pop(); vero(b[0] === 30 * SR && b[1] === 170 * SR, "dal file: 'f' come prima (" + b + ')');
   chiedi('rL', 'i'); b = log.bg.pop(); vero(b[0] === 30 * SR && b[1] === 0, "dal file: 'i' come prima (" + b + ')');
@@ -312,11 +327,12 @@ function mondo(src, opz) {
     return {dur:b.duration, ms:u.startsWith('blob:') ? 60 : (opz.streamMs != null ? opz.streamMs : 700)};
   };
   class Lettore {
-    constructor(nome) { Object.assign(this, {nome, paused:true, _t:0, salti:[], currentTime:0, _v:1, cambi:[], readyState:0, muted:false, duration:NaN, ended:false, seeking:false, volume:1, _src:null, _l:{}, _vuole:false, _da:0, rifiuta:false, rifiutaUnaVolta:false}); }
+    constructor(nome) { Object.assign(this, {nome, paused:true, _t:0, salti:[], currentTime:0, _v:1, cambi:[], readyState:0, muted:false, duration:NaN, ended:false, seeking:false, volume:1, _src:null, _l:{}, _vuole:false, _da:0, rifiuta:false, rifiutaUnaVolta:false, loop:false, giri:0}); this._seekJs = -1e9; }
     get playbackRate() { return this._v; }
     get currentTime() { return this._t; }
     // uno spostamento mentre suona: si segna (salti) e il lettore resta fermo latenzaSpost ms, come il vero
-    set currentTime(v) { if (!this.paused && !this._vuole && this.readyState >= 3 && Math.abs(v - this._t) > 1e-9) { this.salti.push([W.t, v - this._t]); this._da = Math.max(this._da, W.t + (opz.latenzaSpost || 0)); } this._t = v; }
+    // come nell'app, i salti chiesti dal codice si segnano (_seekJs): il ritorno all'inizio del loop no
+    set currentTime(v) { this._seekJs = W.t; if (!this.paused && !this._vuole && this.readyState >= 3 && Math.abs(v - this._t) > 1e-9) { this.salti.push([W.t, v - this._t]); this._da = Math.max(this._da, W.t + (opz.latenzaSpost || 0)); } this._t = v; }
     set playbackRate(v) { if (v !== this._v) this.cambi.push([W.t, v]); this._v = v; }   // i cambi veri di velocità
     get buffered() { const d = this.readyState >= 3 ? this.duration : 0; return {length:d ? 1 : 0, start:() => 0, end:() => d}; }
     addEventListener(ev, fn, o) { (this._l[ev] = this._l[ev] || []).push({fn, once:!!(o && o.once)}); }
@@ -334,14 +350,18 @@ function mondo(src, opz) {
     avanza(dt) {
       if (this.paused || this.readyState < 3 || this._vuole || W.t < this._da) return;
       this._t += dt * this.playbackRate;
+      // con il loop, come WebKit: niente «ended», si torna all'inizio con un salto (seeking, seeked) che il codice non ha chiesto
+      if (this._t >= this.duration && this.loop) { this._t = 0; this.giri++; this.emit('seeking'); this.emit('seeked'); this.emit('timeupdate'); return; }
       if (this._t >= this.duration) { this._t = this.duration; this.ended = true; this.paused = true; this.emit('pause'); this.emit('ended'); }
     }
   }
-  const DECKS = [new Lettore('au'), new Lettore('au2')], AUX = new Lettore('auX'), tutti = DECKS.concat(AUX);
+  const DECKS = [new Lettore('au'), new Lettore('au2')], AUX = new Lettore('auX'), DISSOLVI = new Lettore('auF'), tutti = DECKS.concat(AUX, DISSOLVI);
   const ritardo = (ms, v) => new SP(ok => tempo.setTimeout(() => ok(v), ms));
   const memoria = opz.memoria || {};   // localStorage: si può passare da un mondo al successivo
   const env = {
-    au:DECKS[0], DECKS, AUX, curId:null, curUrl:null, keptFor:null, countFor:null, userVol:1, pausaVoluta:0,
+    au:DECKS[0], DECKS, AUX, DIRETTO:new Lettore('auD'), DISSOLVI, SILENZIO:'data:silenzio', curId:null, curUrl:null, keptFor:null, countFor:null, userVol:1, pausaVoluta:0,
+    INTERR:{da:0, uscita:0, prova:0, MAX:30 * 60000, OGNI:3000, POI:15000},   // le interruzioni dell'iPhone (come nell'app)
+    srvWait:false, SRVKO:0, CLOUD:{url:'', g:'', scade:0}, CLOUDSET:new Set(),   // musica nel cloud: qui il Mac c'è, tutto dal Mac
     S:{queue:brani.map(b => b.id), orig:[], qi:0, shuffle:false, repeat:'off', from:''}, T,
     MIX:{on:true, X:10, RAMPA:8, plan:null, act:null, ctx:null, gains:new Map(), loop:0, prepT:0, XS:6, salto:null},
     BPMC:new Map(), RC:{id:null}, NEEDS_MIXER:false, API:'api/musica/', SRV:true,
@@ -357,7 +377,7 @@ function mondo(src, opz) {
     updateNow() {}, saveState() {}, markCur() {}, checkHeard() {}, controllaPassaggio() {},
     castUnLettore:() => false,   // AirPlay del Mac / Chromecast (controlli fuori dall'app): qui nessuna trasmissione
     xfPreparaFinto:P => { log.prep.push([P.idB, W.t, !!env.MIX.salto]); return SP.resolve(); },   // mix a fine brano finto: si guarda solo quando si prepara
-    document:{hidden:false}, corri,
+    document:{hidden:false}, corri, isIOS:false, sfondoAttivo:() => !!env.isIOS && !!env.document.hidden,
     getFile:id => SP.resolve(salvati.has(id) ? {nome:id} : null),
     grid:(id, part) => {
       log.grid.push([id, part]);
@@ -371,9 +391,12 @@ function mondo(src, opz) {
   const F = carica(src, ['xfStart', 'xfRun', 'xfEnd', 'xfAbort', 'xfLoop', 'xfRifiutato', 'xfTick', 'xfAccorcia', 'nextIdx', 'setGain', 'applyVol', 'prev', 'xfPausa', 'diarioPausa', 'mixInfo', 'osservaNuovo',
     'mixFattore', 'rampaVel', 'pezzoQui', 'partenzaBattito', 'accorciaW', 'saltoResto', 'velocita', 'conPitch', 'gradini', 'rampaGradini', 'correzioneFase',
     'avanti', 'saltaA', 'saltoIdx', 'gridQui', 'saltoMisurato', 'saltoTick', 'saltoParti', 'saltoCarica', 'saltoVia', 'saltoSubito', 'saltoAnnulla', 'saltoPausa', 'saltoSpostato',
-    'allineaMuto', 'ritImpara', 'ritAvvio'],
-  ['const wrap = ', 'const otherDeck = ', 'const SALTO = ', 'const ALLINEA = ', 'MIX.rit = '], env, null,
-  {xfPrepare:opz.finebrano ? sincrona(src, 'xfPrepare') : 'function xfPrepare(P) { return xfPreparaFinto(P); }'});
+    'allineaMuto', 'ritImpara', 'ritAvvio', 'dissolviAvvia', 'dissolviFerma', 'mixerRiposo', 'dissolviPreroll', 'dissolviScarto', 'dissolviLat',
+    'fileUrl', 'dalCloud', 'cloudPronto', 'cloudGiu',   // l'indirizzo dei brani (dal Mac, o dal cloud a Mac spento: 06/12; il cloud giù: 07/12)
+    'dissolviDurata', 'senzaVelocita', 'ritImparaIphone'],
+  ['const wrap = ', 'const otherDeck = ', 'const SALTO = ', 'const ALLINEA = ', 'MIX.rit = ', 'const DIS = '], env, null,
+  {xfPrepare:opz.finebrano ? sincrona(src, 'xfPrepare') : 'function xfPrepare(P) { return xfPreparaFinto(P); }',
+    dissolviPrepara:sincrona(src, 'dissolviPrepara')});
   // gli eventi come auOn nell'app: contano solo quelli del lettore in uso
   tutti.forEach(el => {
     el.addEventListener('timeupdate', () => { if (el === env.au) { F.xfTick(); F.saltoTick(); } });
@@ -391,7 +414,7 @@ function mondo(src, opz) {
         if (due.ogni) due.at += due.ogni; else W.timers = W.timers.filter(x => x !== due);
         due.fn(); drena();
       }
-      if (W.t % 250 === 0) tutti.forEach(el => { if (!el.paused && el.readyState >= 3) el.emit('timeupdate'); });
+      if (W.t % (opz.tuOgni || 250) === 0) tutti.forEach(el => { if (!el.paused && el.readyState >= 3) el.emit('timeupdate'); });
       drena();
       if (ogni) ogni();
     }
@@ -686,6 +709,155 @@ function scenarioFineBrano(src, mixer) {
   } else vero(cambiRampa > 20, 'senza mixer la rampa resta continua (' + cambiRampa + ')');
 }
 
+// IPHONE (21/11/2026): la musica non passa mai dal mixer, perché iOS la fermava uscendo dall'app o bloccando il telefono.
+// Nel passaggio con l'app aperta il brano nuovo entra sul battito sul suo lettore normale e la coda del vecchio continua da
+// DISSOLVI (l'unico lettore nel mixer), abbassandosi in al più 6 s. SENZA SCATTI (23/11/2026): la velocità non cambia mai
+// (ogni cambio era un piccolo salto), DISSOLVI parte prima del passaggio, muto e allineato al vecchio, e al passaggio si
+// alza il suo volume mentre il vecchio si ferma; se no il taglio, con il vecchio che si ferma solo quando il nuovo suona.
+// Con l'app nascosta o il mixer fermo: il taglio. Un altro brano scelto durante la dissolvenza la ferma.
+function dissolvenzaInUscita(src) {
+  const iphone = opz => {
+    const M = mondo(src, Object.assign({finebrano:true, da:240 - 42, latenza:80, latenzaSpost:60}, opz || {})), curve = [];
+    M.env.NEEDS_MIXER = true;
+    M.env.MIX.ctx = {state:'running', sospeso:0, ripreso:0, get currentTime() { return M.ora() / 1000; }, suspend() { this.sospeso++; this.state = 'suspended'; return SP.resolve(); },
+      resume() { this.ripreso++; this.state = 'running'; return SP.resolve(); }};
+    M.env.MIX.dissolvi = {gain:{value:0, cancelScheduledValues() {}, setValueAtTime(v) { this.value = v; curve.push(['set', v, M.ora()]); },
+      setValueCurveAtTime(c, t, d) { this.value = c[0]; curve.push(['curva', c[0], c[c.length - 1], d, M.ora()]); }}};
+    return {M, curve, D:M.env.DISSOLVI};
+  };
+  const pronto = D => D.getAttribute('src') === 'blob:rA' && D.paused && !D.muted && D.readyState >= 3;
+  // 1. app aperta: DISSOLVI parte prima, muto e allineato; al passaggio si sente lui e il vecchio si ferma, senza buchi
+  let {M, curve, D} = iphone(), A = M.DECKS[0], B = M.DECKS[1];
+  let partito = 0, primaPronto = false, preroll = 0, scartoAlPassaggio = null, dGiaSuona = false, aFermoA = 0, gainAlPreroll = null;
+  M.passa(45, () => {
+    if (!M.env.curId || M.env.curId === 'rA') { if (pronto(D)) primaPronto = true; if (!preroll && !D.paused && !D.muted) { preroll = M.ora(); gainAlPreroll = M.env.MIX.dissolvi.gain.value; } }
+    if (!partito && M.env.curId === 'rB') { partito = M.ora(); }
+    if (partito && !aFermoA && A.paused) { aFermoA = M.ora(); dGiaSuona = !D.paused && D.readyState >= 3 && D.getAttribute('src') === 'blob:rA'; }
+  }, null);
+  const d = ultimo(M.log, 'dissolvenza in uscita');
+  vero(partito, 'iPhone: il passaggio non è arrivato');
+  vero(primaPronto, 'iPhone: prima del passaggio DISSOLVI è pronto con il brano che finisce');
+  vero(M.env.MIX.gains.size === 0, 'iPhone: la musica non passa mai dal mixer');
+  vero(A.cambi.every(c => c[1] === 1) && B.cambi.every(c => c[1] === 1) && D.cambi.every(c => c[1] === 1), 'iPhone: mai un cambio di velocità (ogni cambio è un salto nel suono): ' + JSON.stringify(A.cambi.concat(B.cambi, D.cambi)));
+  vero(preroll && partito - preroll >= 1500 && partito - preroll <= 4000 && gainAlPreroll === 0, 'iPhone: DISSOLVI parte prima del passaggio (' + (partito - preroll) + ' ms), muto (' + gainAlPreroll + ')');
+  vero(d && Math.abs(d.scarto) <= 60, 'iPhone: al passaggio DISSOLVI allineato al vecchio (' + (d && d.scarto) + ' ms)');
+  vero(aFermoA && aFermoA - partito <= 5 && dGiaSuona, 'iPhone: il vecchio si ferma al passaggio e DISSOLVI suona già: nessun buco (' + (aFermoA - partito) + ' ms, ' + dGiaSuona + ')');
+  vero(!D.salti.some(x => x[0] >= partito), 'iPhone: al passaggio DISSOLVI non salta: continua com\'era');
+  vero(curve.some(c => c[0] === 'curva' && c[1] === 1 && c[2] < 0.01 && c[3] >= 1.5 && c[3] <= 6 && Math.abs(c[4] - partito) <= 5), 'iPhone: il volume di DISSOLVI va a 1 al passaggio e scende in al più 6 s: ' + JSON.stringify(curve));
+  vero(M.env.au === B && A.paused && !A.getAttribute('src'), 'iPhone: il brano nuovo sul suo lettore normale, il vecchio fermo');
+  vero(D.paused && !D.getAttribute('src'), 'iPhone: dopo la dissolvenza DISSOLVI fermo e vuoto');
+  vero(M.env.MIX.ctx.state === 'running' && !M.env.MIX.ctx.sospeso, 'iPhone con l\'app aperta: il mixer resta acceso per il passaggio dopo');
+  vero(!ultimo(M.log, 'dissolvenza in uscita saltata'), 'iPhone: la dissolvenza c\'è');
+  // il ritardo con cui parte il brano nuovo (qui 80 ms) si impara: la volta dopo parte avanti di altrettanto
+  vero(M.env.MIX.rit.i > 0.05 && M.env.MIX.rit.i < 0.1, 'iPhone: ritardo di partenza imparato verso 0,08 s: ' + M.env.MIX.rit.i);
+  // la dissolvenza più corta con BPM lontani (124 → 128: i battiti si allontanano di 0,067 al secondo → 4,5 s)
+  vicino(d.s, 4.5, 0.11, 'iPhone: dissolvenza più corta con BPM diversi');
+  // 2. app nascosta al passaggio (DISSOLVI era pronto): taglio, e il vecchio si ferma solo quando il nuovo suona
+  ({M, curve, D} = iphone());
+  A = M.DECKS[0]; B = M.DECKS[1];
+  let nascosta = false, nuovoSuona = 0, vecchioFermo = 0;
+  M.passa(45, () => {
+    if (!nascosta && pronto(D)) { nascosta = true; M.env.document.hidden = true; }
+    if (nascosta && !nuovoSuona && !B.paused && B.readyState >= 3 && M.ora() >= B._da) nuovoSuona = M.ora();
+    if (nascosta && !vecchioFermo && A.paused) vecchioFermo = M.ora();
+  });
+  let s = ultimo(M.log, 'dissolvenza in uscita saltata');
+  vero(nascosta && M.env.curId === 'rB' && M.env.au === B && !B.paused, 'app nascosta: il passaggio c\'è, a taglio');
+  vero(s && s.nascosta === true && !ultimo(M.log, 'dissolvenza in uscita') && D.paused && !D.getAttribute('src'), 'app nascosta: niente dissolvenza, DISSOLVI fermo');
+  vero(nuovoSuona && vecchioFermo >= nuovoSuona && vecchioFermo - nuovoSuona <= 100, 'taglio: il vecchio si ferma solo quando il nuovo suona (nuovo ' + nuovoSuona + ', vecchio fermo ' + vecchioFermo + ')');
+  vero(M.env.MIX.ctx.state === 'suspended' && M.env.MIX.ctx.sospeso === 1, 'app nascosta: il mixer dell\'iPhone si ferma (la musica non passa da lì)');
+  // 3. mixer fermato da iOS e che non riparte: taglio
+  ({M, curve, D} = iphone());
+  let fermo = false;
+  M.passa(45, () => { if (!fermo && pronto(D)) { fermo = true; M.env.MIX.ctx.state = 'suspended'; M.env.MIX.ctx.resume = () => SP.resolve(); } });
+  s = ultimo(M.log, 'dissolvenza in uscita saltata');
+  vero(fermo && M.env.curId === 'rB' && s && s.ctx === 'suspended' && D.paused && !D.getAttribute('src'), 'mixer fermo: taglio, DISSOLVI fermo');
+  // 5. il mixer fermo (app nascosta poco fa): si riaccende preparando il passaggio, e la coda sfuma come sempre
+  ({M, curve, D} = iphone());
+  M.env.MIX.ctx.state = 'suspended';
+  M.passa(45);
+  vero(M.env.MIX.ctx.ripreso >= 1 && M.env.curId === 'rB' && ultimo(M.log, 'dissolvenza in uscita'), 'mixer fermo: si riaccende preparando il passaggio, e la dissolvenza c\'è');
+  // 6. DISSOLVI che riparte lento dopo i salti (250 ms): si allinea lo stesso (impara quanto ci mette) e la dissolvenza c'è
+  ({M, curve, D} = iphone({latenza:250, latenzaSpost:250}));
+  M.passa(45);
+  const d6 = ultimo(M.log, 'dissolvenza in uscita');
+  const lag6 = JSON.parse(M.memoria['am-dis-lag'] || '0');
+  vero(d6 && Math.abs(d6.scarto) <= 60 && lag6 > 0.15, 'DISSOLVI lento a ripartire: si allinea lo stesso (' + (d6 && d6.scarto) + ' ms, impara ' + lag6 + ')');
+  // 4. un altro brano durante la dissolvenza la ferma
+  ({M, curve, D} = iphone());
+  let scelto = null;   // subito dopo la scelta (non alla fine: lì DISSOLVI si è già fermato da solo, finita la curva)
+  M.passa(45, () => { if (!scelto && M.env.curId === 'rB' && !D.paused && D.readyState >= 3) { M.env.load(2, true); scelto = {fermo:D.paused, src:D.getAttribute('src')}; } });
+  vero(scelto && scelto.fermo && !scelto.src && M.env.curId === 'rC', 'un altro brano durante la dissolvenza la ferma subito: ' + JSON.stringify(scelto));
+}
+
+// IPHONE IN SECONDO PIANO (23/11/2026: «quando cambio app la musica si interrompe»). Con l'app nascosta iOS chiude la
+// sessione audio quando un brano arriva alla fine, e non lascia partire il brano dopo (né un lettore diverso). Quindi:
+// il lettore in loop (mai alla fine); il ritorno all'inizio che nessuno ha chiesto è la fine del brano → pausa e brano
+// dopo SULLO STESSO lettore; niente mix né preparazione sull'altro lettore. Tornando nell'app, tutto come prima.
+function secondoPiano(src) {
+  const iphone = opz => {
+    const M = mondo(src, Object.assign({finebrano:true, da:240 - 42}, opz || {})), {env} = M;
+    Object.assign(env, {NEEDS_MIXER:true, isIOS:true, ALLAU:M.DECKS.concat(M.AUX)});
+    env.MIX.ctx = {state:'running', get currentTime() { return M.ora() / 1000; }, suspend() { return SP.resolve(); }, resume() { return SP.resolve(); }};
+    env.MIX.dissolvi = {gain:{value:0, cancelScheduledValues() {}, setValueAtTime() {}, setValueCurveAtTime() {}}};
+    const G = carica(src, ['sfondoImposta', 'sfondoControlla', 'next'], ['var SFONDO = '], env);
+    Object.assign(env, {sfondoImposta:G.sfondoImposta, next:G.next});
+    // come auOn nell'app: solo gli eventi del lettore in uso
+    M.DECKS.forEach(el => ['timeupdate', 'seeking'].forEach(n => el.addEventListener(n, () => { if (el === env.au) G.sfondoControlla(); })));
+    const nascondi = v => { env.document.hidden = v; if (v && env.MIX.plan) M.F.xfAbort(); G.sfondoImposta(); };
+    return {M, env, G, nascondi, A:M.DECKS[0], B:M.DECKS[1]};
+  };
+  // 1. app nascosta a 42 s dalla fine: niente mix, il brano finisce in loop e il dopo parte sullo stesso lettore
+  let {M, env, nascondi, A, B} = iphone();
+  nascondi(true);
+  vero(A.loop === true && B.loop === false, 'app nascosta: il loop solo sul lettore in uso');
+  env.INTERR.da = 5;   // un'interruzione aperta prima: la pausa di fine brano la chiude (06/12)
+  M.passa(45);
+  vero(env.pausaVoluta > 1e12 && env.INTERR.da === 0, 'app nascosta: la pausa di fine brano è voluta, non un\'interruzione dell\'iPhone (' + env.pausaVoluta + ', ' + env.INTERR.da + ')');
+  vero(env.curId === 'rB' && env.au === A && !A.paused && A.getAttribute('src') === 'blob:rB', 'app nascosta: il brano dopo sullo stesso lettore (' + env.curId + ', ' + (env.au === A ? 'A' : 'B') + ', ' + A.getAttribute('src') + ')');
+  vero(!B.getAttribute('src') && B.paused, 'app nascosta: l\'altro lettore non si tocca');
+  vero(M.log.fine.length === 0 && A.giri === 0, 'app nascosta: il brano non arriva alla fine, e il loop non lo fa ripartire (giri ' + A.giri + ')');
+  vero((ultimo(M.log, 'fine brano in secondo piano: avanti sullo stesso lettore') || {}).prima === true, 'app nascosta: si passa poco prima della fine, non dopo il giro del loop');
+  vero(!M.log.diario.some(x => x.e === 'preparo' || x.e === 'mix'), 'app nascosta: niente mix');
+  vero(M.log.diario.some(x => x.e === 'fine brano in secondo piano: avanti sullo stesso lettore'), 'il passaggio nel diario');
+  vero(A.loop === true, 'ancora nascosta: il brano nuovo in loop');
+  // di nuovo nell'app: niente loop, il passaggio dopo torna col mix sull'altro lettore
+  nascondi(false);
+  vero(A.loop === false, 'app aperta: niente loop');
+  A.currentTime = 200 - 42; M.passa(45);
+  vero(env.curId === 'rC' && env.au === B && M.log.diario.some(x => x.e === 'mix'), 'app aperta: il passaggio dopo con il mix, come prima');
+  // 2. un salto all'inizio chiesto dal codice (tasto ⏮ dalla schermata di blocco) non è la fine del brano
+  ({M, env, nascondi, A, B} = iphone());
+  nascondi(true); M.passa(30);
+  A.currentTime = 0; M.passa(1);
+  vero(env.curId === 'rA' && !A.paused && A.currentTime < 2, '⏮ dalla schermata di blocco: resta lo stesso brano, da capo');
+  // 3. «ripeti questo brano» con l'app nascosta: il loop stesso
+  ({M, env, nascondi, A, B} = iphone());
+  env.S.repeat = 'one'; nascondi(true); M.passa(45);
+  vero(env.curId === 'rA' && !A.paused && A.giri === 1 && M.log.load.length === 0, 'ripeti questo brano: lo stesso, senza ricaricarlo');
+  // 4. nascosta con il mix già pronto sull'altro lettore: il mix si annulla, il passaggio sullo stesso lettore
+  ({M, env, nascondi, A, B} = iphone());
+  M.passa(20);
+  vero(env.MIX.plan && env.MIX.plan.st === 'ready' && B.getAttribute('src'), 'il mix si era preparato sull\'altro lettore');
+  nascondi(true);
+  vero(!env.MIX.plan && !B.getAttribute('src'), 'nascosta: il mix preparato si annulla');
+  M.passa(25);
+  vero(env.curId === 'rB' && env.au === A && !A.paused, 'nascosta dopo la preparazione: il brano dopo sullo stesso lettore');
+  // 5. ⏭ dalla schermata di blocco: niente salto a tempo, il cambio subito
+  ({M, env, nascondi, A, B} = iphone({da:60}));
+  nascondi(true); M.passa(0.5);
+  M.fai(() => M.F.avanti());
+  vero(!env.MIX.salto && M.log.next.length === 0 && env.curId === 'rB' && env.au === A, '⏭ con l\'app nascosta: subito, sullo stesso lettore');
+  // 6. un brano di pochi secondi (una sigla): anche la sua fine si riconosce, non resta in loop
+  ({M, env, nascondi, A, B} = iphone({da:0, brani:[{id:'rA', title:'Sigla', sid:'A', duration:5, bpm:120, b0:0, c:2}, {id:'rB', title:'Brano B', sid:'B', duration:200, bpm:128, b0:0.21, c:2}]}));
+  nascondi(true); M.passa(7);
+  vero(env.curId === 'rB' && env.au === A && !A.paused && A.giri === 0, 'una sigla di 5 s: finita, il brano dopo sullo stesso lettore (' + env.curId + ', giri ' + A.giri + ')');
+  // 7. eventi del lettore radi (un iPhone che li ritarda): manca l'ultimo prima della fine, e il loop fa da rete
+  ({M, env, nascondi, A, B} = iphone({tuOgni:1000, da:240 - 40.6}));
+  nascondi(true); M.passa(45);
+  vero(env.curId === 'rB' && env.au === A && !A.paused && A.giri === 1 && M.log.fine.length === 0, 'eventi radi: il giro del loop fa passare lo stesso al brano dopo (' + env.curId + ', giri ' + A.giri + ')');
+}
+
 function scenarioSaltoCambi(src) {
   const M = mondo(src, {latenza:60}), {env, DECKS} = M, A = DECKS[0], B = DECKS[1];
   mixerFinto(M);
@@ -762,6 +934,10 @@ function partenzaBloccata(src) {
       resume() { log.resume++; if (opz.riparte) { this.state = 'running'; ctxVa = true; } return {catch() {}}; }} : null;
     const env = {
       au:el, AUX:{}, curId:'rA', RC:{id:null}, MIX:{ctx, act:null, salto:null}, S:{qi:0}, navigator:{onLine:true}, document:{hidden:false},
+      suonaVoluta:2, pausaVoluta:opz.pausa ? 3 : 1,   // messo in pausa: la pausa è dopo il ▶︎
+      // il brano: sul telefono (locale) o solo sul Mac; streamWhy: come risponde il Mac (subito, in questa prova)
+      TT:id => ({id, remote:!opz.locale}), sulTel:() => !!opz.locale,
+      streamWhy:() => ({then(f) { log.mac = (log.mac || 0) + 1; f(opz.mac || 'mac'); }}),
       setTimeout:(fn, ms) => { timers.push({id:timers.length + 1, at:t + ms, fn}); return timers.length; },
       clearTimeout:id => { const x = timers[id - 1]; if (x) x.fatto = true; },
       Date:{now:() => 1e12 + t + (opz.dopo || 0)},
@@ -791,7 +967,14 @@ function partenzaBloccata(src) {
   r = caso({va:false});
   vero(r.log.load.length === 1 && r.log.reload === 1, 'senza mixer (Mac): brano fermo, ricaricato, poi riavvio ' + JSON.stringify(r.log));
   r = caso({va:false, rs:1, ctx:'running', ms:30000});
-  vero(r.ha('▶︎ lento') && !r.log.load.length && !r.log.reload, 'rete lenta: si aspetta, niente riavvii ' + JSON.stringify(r.log));
+  vero(r.ha('▶︎ lento') && !r.log.load.length && !r.log.reload && r.log.mac === 1, 'rete lenta (il Mac non risponde): si aspetta, niente riavvii ' + JSON.stringify(r.log));
+  // 13/11: «sta arrivando» per 15 s ma il Mac risponde subito, o il brano è già sul telefono: il lettore è incastrato.
+  // Prima si aspettava per sempre e si ripartiva solo chiudendo e riaprendo l'app; ora: ricaricato, poi riavvio
+  r = caso({va:false, rs:1, ctx:'running', ms:60000, mac:'ok'});
+  vero(r.ha('▶︎ incastrato') && JSON.stringify(r.log.load) === '[[0,true,10]]' && r.log.reload === 1, 'Mac che risponde ma il brano non arriva: ricaricato, poi riavvio ' + JSON.stringify(r.log));
+  r = caso({va:false, rs:1, ctx:'running', ms:60000, locale:true});
+  vero(r.ha('▶︎ incastrato') && r.log.load.length === 1 && r.log.reload === 1 && !r.log.mac, 'brano sul telefono che non parte: ricaricato, poi riavvio (senza chiedere al Mac) ' + JSON.stringify(r.log));
+  vero(JSON.parse(r.memoria['am-riavvio']).suonava === true, 'il riavvio ricorda che la musica era voluta');
   r = caso({va:true, ctx:'interrupted', memoria});
   vero(r.ha('riavvio saltato') && !r.log.reload && r.log.toast.length === 1, 'al più un riavvio ogni 3 minuti ' + JSON.stringify(r.log));
   r = caso({va:true, ctx:'interrupted', memoria, dopo:200000});
@@ -826,6 +1009,22 @@ function versioneIOS(src) {
   vero(/function mixerInit\(perEQ\) \{\n  if \(MIX\.ctx \|\| IOS_PRIMA_27 \|\|/.test(src), 'mixerInit deve restare spento prima di iOS 27 (anche con l\'equalizzatore)');
   vero(/const IOS_PRIMA_27 = isIOS && !iosDa27\(navigator\.userAgent, novita27\(\)\);/.test(src), 'IOS_PRIMA_27');
   vero(/240405/.test(src), 'il commento con il numero del bug');
+  // 15/11: la dissolvenza resta su iPhone e iPad: il mixer si riaccende una volta sola (spento per un'ora di serie, o per
+  // sempre dal vecchio controllo a schermo bloccato), e la sessione audio «playback» si chiede subito all'apertura
+  const riga = src.split('\n').find(l => l.indexOf("if (isIOS && !ls.get('am-mix-web-ripristino'") === 0);
+  vero(riga, 'manca la riaccensione del mixer su iPhone');
+  for (const [ios, prima, atteso] of [[true, {'am-mix-noweb':true, 'am-mix-noweb-ios':true}, false], [true, {'am-mix-noweb':true}, false],
+    [false, {'am-mix-noweb':true}, true], [true, {'am-mix-web-ripristino':true, 'am-mix-noweb':true}, true]]) {
+    const m = Object.assign({}, prima);
+    new Function('isIOS', 'ls', riga)(ios, {get:(k, d) => k in m ? m[k] : d, set:(k, v) => { m[k] = v; }});
+    vero(m['am-mix-noweb'] === atteso, 'mixer su iPhone=' + ios + ' ' + JSON.stringify(prima) + ': ' + m['am-mix-noweb']);
+  }
+  const ses = src.split('\n').find(l => l.indexOf("if (isIOS) { try { if (navigator.audioSession) navigator.audioSession.type = 'playback'") === 0);
+  vero(ses, 'manca la sessione «playback» all\'apertura');
+  const nav = {audioSession:{type:'auto'}};
+  new Function('isIOS', 'navigator', ses)(true, nav);
+  vero(nav.audioSession.type === 'playback', 'sessione audio: ' + nav.audioSession.type);
+  vero(!/am-mix-noweb', true\); ls\.set\('am-mix-noweb-ko', false\); toast\('La dissolvenza è stata spenta/.test(src), 'il vecchio controllo spegneva la dissolvenza per sempre');
 }
 
 // «un lettore solo» tolto: una pausa non chiesta mentre si prepara il mix a fine brano va solo nel diario, e il flag
@@ -878,10 +1077,12 @@ function preparazioneInterrotta(src) {
 
 function diarioPiuRicco(src) {
   // 30 voci sul dispositivo, le ultime 15 al Mac
-  const env = {DIARIO:[], ls:{set() {}}, TT:() => ({title:'X'}), curId:'r1'};
+  let alCloud = 0;   // a Mac spento il diario va anche nel cloud (07/12/2026; diarioCloud si prova in test_cloud.js)
+  const env = {DIARIO:[], ls:{set() {}}, TT:() => ({title:'X'}), curId:'r1', diarioCloud:() => { alCloud++; }};
   const F = carica(src, ['diario'], [], env);
   for (let i = 0; i < 40; i++) F.diario('v' + i, {i});
   vero(env.DIARIO.length === 30 && env.DIARIO[0].e === 'v10' && env.DIARIO[29].i === 39, 'il diario tiene 30 voci');
+  vero(alCloud === 40, 'ogni voce passa da diarioCloud (decide lui se e quando mandare): ' + alCloud);
   vero(/diario:DIARIO\.slice\(-30\)\}/.test(src), 'al Mac vanno tutte le 30 voci (le tiene la scatola nera, api/extra/diari)');
   vero(/ctx\.addEventListener\('statechange', \(\) => diario\('mixer'/.test(src), 'una voce a ogni cambio di stato del mixer');
   vero(/document\.addEventListener\('visibilitychange', diarioPagina\)/.test(src) && /auOn\('pause', diarioPausa\)/.test(src) && /setTimeout\(diarioAvvio, 0\)/.test(src), 'voci pagina, pausa e avvio');

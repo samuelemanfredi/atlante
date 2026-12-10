@@ -38,6 +38,12 @@ Aperta da Internet (`tailscale funnel`) senza password, ogni API risponde 401 co
 | POST | `dispositivi/<id>/comando` `{azione, …}` | `{ok:true}` — toggle, play, pause, next, prev, seek {t}, volume {v}, suona {coda,t,da,shuffle,repeat}, preferito {id,on} |
 | POST | `preferito` `{azione:'aggiungi'\|'togli'\|'cambia', tipo}` (anche nell'indirizzo) | `{ok, preferito, prima, brano:{id,titolo,artista,album}, dispositivo:{id,nome,tipo}, testo}` — ★ dalla schermata di blocco: il brano che suona su un dispositivo della persona (prima uno che suona, poi quello del `tipo`, poi l'ultimo sentito) va nei Preferiti dell'account e l'app riceve `preferito` {id, on}; con `?formato=testo` solo la riga `testo` (anche gli errori, con ⚠️), sempre 200: la mostra il comando rapido. Solo con un account |
 | GET | `preferito/comando-rapido` | il comando rapido «Preferito Atlante» firmato (`<cache>/preferito.shortcut`, preparato da uno script sul Mac); 404 se non c'è. Solo Samuele |
+| POST | `libreria-app/codice` `{id, nome, tipo}` | `{codice, invio, scade, comando}` — l'indirizzo d'invio per il comando rapido «Libreria per Atlante» (vale 30 minuti, per l'account di chi lo chiede). Con un account |
+| POST | `libreria-app/invio/<codice>` testo: una riga per brano `titolo⇥artista⇥album` | un testo da mostrare (✓ o ⚠️): lo manda il comando rapido, anche da Internet senza biscotto (la chiave è il codice). La libreria del dispositivo sostituisce quella di prima (al più 50 000 brani, 8 MB) |
+| GET | `libreria-app` | `{librerie:[{id,nome,tipo,ricevuta,n}], comando}` — le librerie lette dai dispositivi dell'account (al più 8) |
+| GET DELETE | `libreria-app/<id>` | `{id,nome,tipo,ricevuta,brani:[[titolo,artista,album]]}` / `{ok}` |
+| GET | `libreria-app/comando-rapido` | il comando rapido «Libreria per Atlante» generato e firmato dal Mac (`shortcuts sign --mode anyone`, in `<cache>/comandi-rapidi/`); 503 se non si può firmare (allora si crea a mano) |
+| POST | `libreria-app/mac` | `{ok,id:'mac-musica',n}` — la libreria di Musica del Mac stesso (osascript; la prima volta macOS chiede il permesso in Automazione). Solo Samuele |
 | GET | `diari` | `{dispositivi:[{id,nome,tipo,agg,voci:[…]}]}` — solo Samuele: la scatola nera dei diari audio (`stato.mix.diario`) dei suoi dispositivi, tenuta sul disco del Mac (al più 400 voci per dispositivo, 30 dispositivi) |
 | GET | `voci` | `{voci:[{nome, lingua, esempio}]}` — voci di sintesi del Mac (`say -v ?`), prima quelle italiane |
 | POST | `audiolibro` `{titolo, autore, voce, velocita, capitoli:[{titolo, testo}]}` | `{id}` — ogni capitolo diventa un file m4a con `say` |
@@ -50,7 +56,7 @@ Aperta da Internet (`tailscale funnel`) senza password, ogni API risponde 401 co
 | POST | `idee` `{testo}` | `{idea, restano}` — al più 2000 caratteri e 10 idee al giorno per persona (429 oltre) |
 | GET | `tematiche` | `{gruppi:[{id,nome,playlist:[{id,nome,descrizione,n,durata,copertine}]}], stato:{attivo,fatti,totale,ora}, ia:{rimaste,al_giorno}}` — Playlist di Atlante fatte dal Mac (anche per gli invitati); le vuote non ci sono |
 | GET | `tematiche/<id>` | `{id,nome,descrizione,n,brani:[id del catalogo]}` (404 se vuota o sconosciuta) |
-| GET | `tematiche/ritmi` | `{ritmi:{id:[bpm,regolarita,energia,modo,db]}, buonumore:[[id,peso]]}` — per «Per ritmo», «Mettimi di buonumore» e il volume uniforme (l'app lo tiene per quando non c'è rete); modo 1 maggiore, -1 minore, 0 incerto; db: volume del brano (dB RMS dei pezzi misurati), null se misurato prima |
+| GET | `tematiche/ritmi` | `{ritmi:{id:[bpm,regolarita,energia,modo,db,mood]}, buonumore:[[id,peso]], umori:[{id,nome}]}` — per «Per ritmo», «Mood», «Mettimi di buonumore» e il volume uniforme (l'app lo tiene per quando non c'è rete); modo 1 maggiore, -1 minore, 0 incerto; db: volume del brano (dB RMS dei pezzi misurati), null se misurato prima; mood: un bit per ogni voce di `umori` (Focus, Rilassamento, Attivazione… le playlist di Atlante non vuote, in quell'ordine); un brano con un mood ma senza audio misurato ha bpm null |
 | GET | `tematiche/campione` | `{stato, brani:[{titolo,artista,anno,generi,fonte,italiano,bpm,energia,regolarita,tonalita,playlist}]}` — solo Samuele: controllo a mano dei dati dei brani |
 | POST | `tematiche/ia` `{richiesta}` oppure `{su_misura:true, ascolti:[{id,n,fav}]}` | `{nome,criteri,riassunto,brani,durata,note,rimaste}` — anteprima: l'IA traduce la richiesta in criteri, il Mac sceglie i brani dalla libreria; una richiesta all'IA alla volta, 20 al giorno per persona (429) |
 | POST | `tematiche/condivise` `{nome,brani,locale}` | `{id,n}` — «Condividi in Atlante» (la stessa `locale` di nuovo la aggiorna) |
@@ -104,7 +110,7 @@ Playlist dell'account: `GET api/extra/liste?dopo=<seq>` e `POST api/extra/liste 
 | `strumenti.html` | ricerca del prezzo migliore, negozi per categoria, risolutore di test (crocette e domande aperte), carte fedeltà e di pagamento, gestore dispositivo |
 | `idee.html` | «Idee»: l'invito a proporre miglioramenti dell'app, il modulo per mandarne una e «Le tue idee» con lo stato (aperto anche agli invitati); le idee di tutti sono in Gestione → Idee |
 | `studio.html` | Atlante UCI (accesso con le proprie credenziali), notizie di ciclismo, allenamenti creati dall'IA su qualsiasi argomento, Assistente Idee |
-| *(nessun file)* | «Controllo remoto» (gruppo Gestione, solo Samuele): non è una pagina in `x/`. Apre in una finestra a parte Atlante Accessi, lo schermo dei Mac, dalla sua porta pubblica: `https://<nome del Mac mini>:8443/` (Funnel, `remotoUrl` nell'app), lo stesso link con Tailscale acceso o spento. La sicurezza è di Accessi (utente, password e codice, poi la password del Mac). Accessi non si lascia aprire dentro un riquadro (`frame-ancestors 'none'`). Da `127.0.0.1` il nome non si sa: l'app lo spiega con un avviso |
+| *(nessun file)* | «Controllo remoto» (gruppo Gestione, solo Samuele): non è una pagina in `x/`. Apre in una finestra a parte Atlante Accessi, lo schermo dei Mac, dalla sua porta pubblica: `https://<nome del Mac mini>:8443/` (Funnel, `remotoUrl` nell'app), lo stesso link con Tailscale acceso o spento. La sicurezza è di Accessi (utente e password, senza codice a 6 cifre, poi la password del Mac). Accessi non si lascia aprire dentro un riquadro (`frame-ancestors 'none'`). Da `127.0.0.1` il nome non si sa: l'app lo spiega con un avviso |
 
 ## Playlist del Mac e disco di backup (nell'app, non nei moduli)
 In Libreria › Playlist, sotto «Dal Mac», l'app mostra le playlist del Mac, di sola lettura: le cartelle di
@@ -268,6 +274,9 @@ i picchi tagliati (adeclip). I brani già giusti (entro 1 LU, 2 per ricodificare
   con la data di prima più un secondo: la libreria lo rilegge con lo stesso id, l'iPhone ne riscarica la copia
   (`added` cambia), «Aggiunti di recente» resta in ordine. Testi, parole di Whisper e videoclip passano alla firma
   nuova; le playlist di Atlante rimisurano il volume (`db` di `tematiche/ritmi`, per il «volume uniforme»).
+- Atlante Musica nel cloud (Cloudflare) riconosce i brani dalla firma: la copia di un brano pulito si rifà da sola dal
+  file nuovo, al posto di quella vecchia anche a cloud pieno (il suo posto conta come libero: `Cloud.sta`). La pulizia
+  comincia dai brani che sono nel cloud (l'ultimo inventario), poi i più recenti.
 - Un brano alla volta, ffmpeg con `nice` 15; in pausa e con SIGTERM si ferma subito. Si ferma sotto i 100 GB liberi
   sul disco della musica (`ATLANTE_PULIZIA_SPAZIO_MIN_GB`) e se il disco non c'è. Acceso di serie alla prima
   accensione (`ATLANTE_PULIZIA=0` lo lascia spento), poi vale l'interruttore. In `<cache>/pulizia-audio/`:
@@ -326,3 +335,32 @@ Le soste si scelgono con la programmazione dinamica sulle colonnine CCS lungo la
 rapide, Ionity prima): il costo è la fascia d'arrivo (0 all'ideale 33%; 25–33% preferita; 20–25% e 33–45% tollerate solo
 se convengono; sotto il 20% mai), i minuti di ricarica (curva della ID. Buzz, batteria scaldata o fredda), le deviazioni e
 8 punti per ogni sosta; le aree di servizio della carreggiata opposta (in autostrada, a sinistra entro 400 m) si scartano.
+
+## Atlante nel cloud: il trasloco dal Mac mini (Gestione → «Atlante nel cloud»; vedi `server/cloud/LEGGIMI.md`)
+Un server gratuito (Oracle Cloud) copia dal Mac, nella rete Tailscale, stato e musica negli stessi percorsi; poi prende il
+nome del Mac (`mac-mini-di-samuele` → il Mac diventa `mac-mini-di-samuele-casa`): l'app resta allo stesso indirizzo.
+Solo Samuele; `elenco`, `file` e `passa` solo dalla rete Tailscale o dal Mac stesso (mai da Internet).
+
+| Metodo | Percorso | Risposta |
+|---|---|---|
+| GET | `trasloco/stato` | sul Mac `{luogo:'mac', bloccato:''\|'passaggio'\|'fatto', ceduto:{vecchio, nuovo, dominio, fatto}\|null, copia:{fase, testo, file, fatti, byte, byte_fatti, senza_spazio, errori}\|null, visto}`; sul cloud dopo il passaggio `{luogo:'cloud', fatto:{quando, nome, mac}}` |
+| GET | `trasloco/elenco` | `{versione, home, argv, ambiente, porta, nome, serve, suonano, sistema, aree:[{nome:'stato'\|'musica'\|'altro'\|'film', radice, solo?, esiste, mancante, file:[[percorso, byte, data_ns] \| [percorso, -1, 0, collegamento]]}]}` (gzip se chiesto) |
+| GET | `trasloco/file?a=<radice>&r=<percorso>` | il file, con Range e `X-Atlante-Mtime-Ns` |
+| POST | `trasloco/passa` `{fase:'blocca'\|'cedi'\|'annulla'\|'fatto'\|'avanza', stato?, cloud?}` | `{ok, …}`; durante il passaggio (e dopo) le altre richieste che cambiano qualcosa rispondono 503 |
+| GET | `trasloco/oracle` | solo Samuele: `{link, iscrizione, pubblico}` — `link` apre Oracle Resource Manager con lo stack (`server/cloud/oracle-stack.zip`) e, già scritti, il segreto dell'abbinamento e l'indirizzo pubblico del Mac; 409 se Funnel è spento |
+| POST | `trasloco/collega` `{segreto, fase:'installazione'\|'collega'\|'approva'\|'funnel'\|'collegato'\|'errore', testo?, url?}` | dal server nuovo, da Internet e senza biscotto: vale solo il segreto (403 se sbagliato, 429 oltre 120 al minuto); `url` solo quello della fase (link di Tailscale per entrare, per Funnel, il pannello o l'indirizzo del server nuovo). Lo si vede in `trasloco/stato` → `cloud:{fase, testo, url, t}` |
+
+## Atlante Musica nel cloud (Cloudflare, gratis: la musica con il Mac spento)
+Il Mac si abbina da solo al Worker di Atlante su Cloudflare (repo atlante-server, `src/musica_cloud.js`) e gli manda
+catalogo, copertine e i brani più importanti in AAC a 96 kbit/s (playlist e preferiti, i più ascoltati, i più recenti),
+finché lo spazio gratuito basta (circa 6,8 GB: 3,8 nei Durable Objects e 3 in 9 database D1). L'app, quando il Mac non
+risponde, suona da lì i brani che ci sono (`fileUrl` in index.html).
+
+| Metodo | Percorso | Risposta |
+|---|---|---|
+| GET | `cloud/conferma?n=<nonce>` | per il Worker, da Internet senza biscotto: `{ok, impronta}` solo per il nonce appena mandato, se no 403 |
+| GET | `cloud/gettone` | Samuele, chi è in casa e gli invitati: `{gettone, url, scade}` — il gettone (firmato con la chiave dell'abbinamento, 400 giorni) per leggere dal cloud; 503 se non ancora abbinato |
+| GET | `cloud/stato` | solo Samuele: `{fase, testo, caricati, byte, liberi, giro, errore, abbinato}` |
+
+Dal cloud l'app legge, con `?g=<gettone>`: `catalogo`, `disponibili` (`{brani:[id del Mac]}`), `file/<id>` (Range) e
+`copertina/<chiave>`.

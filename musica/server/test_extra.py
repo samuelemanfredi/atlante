@@ -9,6 +9,9 @@ anche su un Mac dove Ollama c'è). Il proxy verso un sito pubblico si prova solo
 """
 import array
 import collections
+import gzip
+import hmac
+import hashlib
 import base64
 import http.client
 import http.server
@@ -296,6 +299,41 @@ RISPOSTA_YT = {"contents": {"twoColumnSearchResultsRenderer": {"primaryContents"
         _video_yt("fsG39JgqTmo", "Without Me [HD]", "Eminem - Topic", "4:51")]}}]}}}}}
 
 
+# 18/11/2026: YouTube Music senza accesso non dà più brani. Il filtro «Brani» risponde «Nessun risultato»; senza filtro:
+# il riquadro in alto (video ufficiale), video ufficiali e caricati da altri, artisti e puntate di podcast
+def _voce_ytm(vid, titolo, tipo, sottotitolo):
+    corse = []
+    for x in sottotitolo:
+        corse += [{"text": x}, {"text": " • "}]
+    return {"musicResponsiveListItemRenderer": {"flexColumns": [
+        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": titolo, "navigationEndpoint": {"watchEndpoint": {
+            "videoId": vid, "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": tipo}}}}}]}}},
+        {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": corse[:-1]}}}]}}
+
+
+RISPOSTA_YTM_NESSUNO = {"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {
+    "contents": [{"itemSectionRenderer": {"contents": [{"messageRenderer": {"text": {"runs": [
+        {"text": "Nessun risultato per "}, {"text": "queen", "bold": True}, {"text": "."}]}}}]}}]}}}}]}}}
+RISPOSTA_YTM_SENZA_FILTRO = {"contents": {"tabbedSearchResultsRenderer": {"tabs": [{"tabRenderer": {"content": {
+    "sectionListRenderer": {"contents": [
+        {"musicCardShelfRenderer": {
+            "title": {"runs": [{"text": "Bohemian Rhapsody (Official Video Remastered)", "navigationEndpoint": {"watchEndpoint": {
+                "videoId": "fJ9rUzIMcZQ", "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {
+                    "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"}}}}}]},
+            "subtitle": {"runs": [{"text": "Video"}, {"text": " • "}, {"text": "Queen"}, {"text": " • "},
+                                  {"text": "2,1 Mld visualizzazioni"}, {"text": " • "}, {"text": "6:00"}]}}},
+        {"itemSectionRenderer": {"contents": [
+            _voce_ytm("", "Queen", "", ["Artista", "120 Mln ascoltatori mensili"]),
+            _voce_ytm("UgcCopia001", "Queen - Bohemian Rhapsody (Lyrics)", "MUSIC_VIDEO_TYPE_UGC", ["Video", "7clouds Rock", "7,2 Mln di visualizzazioni"]),
+            _voce_ytm("OmvLive0001", "Bohemian Rhapsody (Live Aid 1985)", "MUSIC_VIDEO_TYPE_OMV", ["Video", "Queen", "317 Mln di visualizzazioni"]),
+            _voce_ytm("Podcast0001", "La storia di Bohemian Rhapsody", "MUSIC_VIDEO_TYPE_PODCAST_EPISODE", ["Puntata", "28 nov 2025", "Storie"])]}}]}}}}]}}}
+RISPOSTA_YT_SENZA_BRANI = {"contents": {"twoColumnSearchResultsRenderer": {"primaryContents": {"sectionListRenderer": {"contents": [
+    {"itemSectionRenderer": {"contents": [
+        _video_yt("fJ9rUzIMcZQ", "Queen – Bohemian Rhapsody (Official Video Remastered)", "Queen Official", "6:00"),
+        _video_yt("YtDirty0001", "Queen - Fat Bottomed Girls (Explicit)", "Queen Official", "4:16"),
+        _video_yt("YtLive00001", "Queen live 24/7", "Radio", None)]}}]}}}}}
+
+
 class FintoYouTube(http.server.BaseHTTPRequestHandler):
     richieste = []
 
@@ -308,7 +346,11 @@ class FintoYouTube(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             return
         musica = corpo.get("context", {}).get("client", {}).get("clientName") == "WEB_REMIX"
-        dati = json.dumps(RISPOSTA_YTM if musica else RISPOSTA_YT).encode("utf-8")
+        if str(corpo.get("query") or "").startswith("senza brani"):   # YouTube Music di oggi, senza accesso
+            r = (RISPOSTA_YTM_NESSUNO if corpo.get("params") else RISPOSTA_YTM_SENZA_FILTRO) if musica else RISPOSTA_YT_SENZA_BRANI
+        else:
+            r = RISPOSTA_YTM if musica else RISPOSTA_YT
+        dati = json.dumps(r).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(dati)))
@@ -385,6 +427,10 @@ class Server:
         # anche la pulizia audio è accesa di serie: nelle prove mai (cambierebbe i brani finti delle altre prove); le sue
         # prove stanno in test_pulizia.py
         env.setdefault("ATLANTE_PULIZIA", "0")
+        # i server di prova non toccano ~/Atlante/aggiorna.sh del Mac (le prove girano prima di installare la versione)
+        env.setdefault("ATLANTE_AGGIORNA_INSTALLA", "0")
+        # mai il Worker vero di Cloudflare dalle prove: la musica nel cloud si accende solo dove una prova lo chiede
+        env.setdefault("ATLANTE_CLOUD_MUSICA", "0")
         if self.c.get("youtubei"):
             env["ATLANTE_YOUTUBEI"] = self.c["youtubei"]
         for k, v in self.ambiente.items():
@@ -704,6 +750,31 @@ class TestExtra(unittest.TestCase):
         self.assertEqual(corpo["context"]["client"]["clientName"], "WEB_REMIX")
         self.assertEqual(corpo["context"]["client"]["hl"], "it")
         self.assertTrue(corpo["params"])   # filtro «Brani»
+
+    def test_musica_cerca_youtube_music_senza_brani(self):
+        """18/11/2026: YouTube Music senza accesso non dà più brani. Il primo risultato ufficiale e i video ufficiali di
+        YouTube Music, poi i video di YouTube; niente yt-dlp (che impiega decine di secondi), niente podcast né artisti."""
+        n = len(FintoYouTube.richieste)
+        j = self.s.json("GET", "/api/extra/musica/cerca?q=" + quote("senza brani queen"))
+        self.assertEqual(j["fonte"], "ytm")
+        r = j["risultati"]
+        self.assertEqual([x["id"] for x in r], ["fJ9rUzIMcZQ", "OmvLive0001", "YtDirty0001"])   # doppione e diretta tolti
+        self.assertEqual(r[0], {"id": "fJ9rUzIMcZQ", "titolo": "Bohemian Rhapsody", "artista": "Queen", "album": "",
+                                "durata": 360, "copertina": "https://i.ytimg.com/vi/fJ9rUzIMcZQ/mqdefault.jpg",
+                                "explicit": False, "censurata": False})
+        self.assertEqual((r[1]["artista"], r[1]["album"], r[1]["titolo"]), ("Queen", "", "Bohemian Rhapsody (Live Aid 1985)"))
+        self.assertEqual((r[2]["artista"], r[2]["titolo"], r[2]["explicit"], r[2]["durata"]),
+                         ("Queen", "Fat Bottomed Girls (Explicit)", True, 256))
+        fatte = FintoYouTube.richieste[n:]
+        self.assertEqual([(c["context"]["client"]["clientName"], bool(c.get("params"))) for _, c in fatte],
+                         [("WEB_REMIX", True), ("WEB_REMIX", False), ("WEB", False)])
+        self.assertEqual(self.chiamate_ytdlp("ytsearch15:senza brani queen"), 0)
+
+    def test_musica_cerca_titoli_con_il_trattino_lungo(self):
+        M = carica_modulo("musica_libreria_titoli")
+        self.assertEqual(M._da_titolo_video("Queen – Bohemian Rhapsody (Official Video)", "Queen Official"), ("Queen", "Bohemian Rhapsody"))
+        self.assertEqual(M._da_titolo_video("Vasco Rossi — Albachiara", "x"), ("Vasco Rossi", "Albachiara"))
+        self.assertEqual(M._da_titolo_video("Albachiara", "Vasco Rossi - Topic"), ("Vasco Rossi", "Albachiara"))
 
     def test_musica_cerca_youtube(self):
         r = self.s.json("GET", "/api/extra/musica/cerca?fonte=yt&q=eminem")["risultati"]
@@ -4579,6 +4650,405 @@ class TestCaricamenti(ProvaCaricamenti, unittest.TestCase):
         self.assertEqual(self.miei(v)["oggi"]["limite"], 1024 ** 3)
 
 
+FINTO_SHORTCUTS = r"""
+import json, os, sys
+a = sys.argv[1:]
+with open(os.path.join(os.environ["FINTO_DIR"], "shortcuts.log"), "a") as f:
+    f.write(json.dumps(a) + "\n")
+if os.path.exists(os.path.join(os.environ["FINTO_DIR"], "shortcuts-rotto")):
+    sys.stderr.write("Error: You need to be signed in to iCloud\n")
+    sys.exit(1)
+with open(a[a.index("--input") + 1], "rb") as f:
+    dati = f.read()
+with open(a[a.index("--output") + 1], "wb") as f:
+    f.write(b"FIRMATO" + dati)
+"""
+
+FINTO_OSASCRIPT_MUSICA = r"""
+import json, os, sys
+if os.path.exists(os.path.join(os.environ["FINTO_DIR"], "musica-negata")):
+    sys.stderr.write("execution error: Not authorized to send Apple events to Music. (-1743)\n")
+    sys.exit(1)
+print(json.dumps([["Without Me", "Bohemian Rhapsody", "Without Me", ""], ["Eminem", "Queen", "Eminem", "X"],
+                  ["The Eminem Show", "A Night at the Opera", "The Eminem Show", ""]]))
+"""
+
+
+class TestLibreriaApp(ProvaCaricamenti, unittest.TestCase):
+    """La libreria delle app del dispositivo (13/11): il comando rapido «Libreria per Atlante» manda al Mac titolo, artista
+    e album dei brani di Musica dell'iPhone, anche da Internet senza biscotto (la chiave è il codice chiesto dall'app);
+    ognuno nel suo account; il Mac prepara e firma il comando rapido; legge anche la libreria di Musica del Mac."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara("atlante-libapp-")
+        _scrivi_programma(os.path.join(cls.c["bin"], "shortcuts"), FINTO_SHORTCUTS)
+        _scrivi_programma(os.path.join(cls.c["bin"], "osascript"), FINTO_OSASCRIPT_MUSICA)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.chiudi()
+
+    def codice(self, biscotto=None, id_="iphone-abc12345", nome="iPhone di Samuele"):
+        return self.j(biscotto, "POST", "/api/extra/libreria-app/codice", {"id": id_, "nome": nome, "tipo": "iphone"})
+
+    def invia(self, invio, testo, intest=None):
+        """Come il comando rapido da Internet: niente biscotto, niente Origin, il testo come corpo."""
+        h = dict(FUNNEL, **{"Content-Type": "text/plain; charset=utf-8"})
+        h.update(intest or {})
+        return richiesta(self.s.porta, "POST", "/" + invio, testo.encode("utf-8"), intest=h)
+
+    def test_1_dal_comando_rapido(self):
+        c = self.codice()
+        self.assertTrue(c["invio"].startswith("api/extra/libreria-app/invio/"))
+        self.assertEqual(c["comando"], "Libreria per Atlante")
+        testo = ("Without Me\tEminem\tThe Eminem Show\n\nBohemian Rhapsody\tQueen\tA Night at the Opera\r\n"
+                 "Without Me\tEminem\tThe Eminem Show\n  Senza artista  \n\tsolo artista\n")
+        st, h, b = self.invia(c["invio"], testo)
+        self.assertEqual(st, 200, b)
+        self.assertTrue(h["Content-Type"].startswith("text/plain"))
+        self.assertIn("✓ Libreria di Musica letta: 3 brani", b.decode("utf-8"))
+        L = self.j(None, "GET", "/api/extra/libreria-app")["librerie"]
+        self.assertEqual([(x["id"], x["nome"], x["tipo"], x["n"]) for x in L], [("iphone-abc12345", "iPhone di Samuele", "iphone", 3)])
+        una = self.j(None, "GET", "/api/extra/libreria-app/iphone-abc12345")
+        self.assertEqual(una["brani"], [["Without Me", "Eminem", "The Eminem Show"],
+                                        ["Bohemian Rhapsody", "Queen", "A Night at the Opera"], ["Senza artista", "", ""]])
+        # di nuovo con lo stesso codice (il comando rapido rifatto): la libreria si aggiorna, non si somma
+        self.assertEqual(self.invia(c["invio"], "Imagine\tJohn Lennon\t")[0], 200)
+        self.assertEqual(self.j(None, "GET", "/api/extra/libreria-app/iphone-abc12345")["brani"], [["Imagine", "John Lennon", ""]])
+        # in UTF-16 (con il BOM) e con caratteri di controllo
+        st, _, b = richiesta(self.s.porta, "POST", "/" + c["invio"], "﻿Ciao\x07\tArtista\u0000".encode("utf-16-le"),
+                             intest=dict(FUNNEL, **{"Content-Type": "text/plain"}))
+        self.assertEqual(st, 200, b)
+        self.assertEqual(self.j(None, "GET", "/api/extra/libreria-app/iphone-abc12345")["brani"], [["Ciao", "Artista", ""]])
+        self.j(None, "DELETE", "/api/extra/libreria-app/iphone-abc12345")
+        self.assertEqual(self.j(None, "GET", "/api/extra/libreria-app")["librerie"], [])
+        self.j(None, "GET", "/api/extra/libreria-app/iphone-abc12345", codice=404)
+
+    def test_2_senza_codice_non_si_entra(self):
+        falso = "api/extra/libreria-app/invio/" + "A" * 32
+        st, _, b = self.invia(falso, "Brano\tArtista")
+        self.assertEqual(st, 403)
+        self.assertIn("⚠️ Codice scaduto", b.decode("utf-8"))
+        # un codice troppo corto, un GET, un'altra rotta, un indirizzo con un pezzo in più: la password, come sempre
+        self.assertEqual(self.invia("api/extra/libreria-app/invio/corto", "x")[0], 401)
+        self.assertEqual(self.invia("api/extra/libreria-app/invio/%s/x" % ("A" * 32), "x")[0], 401)
+        self.assertEqual(self.invia("api/extra/libreria-app/codice", "{}")[0], 401)
+        self.assertEqual(self.invia("api/extra/liste", "{}")[0], 401)
+        self.assertEqual(richiesta(self.s.porta, "GET", "/" + falso, intest=FUNNEL)[0], 401)
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/libreria-app", intest=FUNNEL)[0], 401)
+        # vuoto: non cancella la libreria che c'è
+        c = self.codice(id_="ipad-vuoto123")
+        self.assertEqual(self.invia(c["invio"], "Uno\tA")[0], 200)
+        st, _, b = self.invia(c["invio"], "\n \n")
+        self.assertEqual(st, 400)
+        self.assertIn("Nessun brano", b.decode("utf-8"))
+        self.assertEqual(self.j(None, "GET", "/api/extra/libreria-app/ipad-vuoto123")["brani"], [["Uno", "A", ""]])
+        # dati del dispositivo non validi
+        self.j(None, "POST", "/api/extra/libreria-app/codice", {"id": "../x"}, codice=400)
+        self.j(None, "POST", "/api/extra/libreria-app/codice", {"id": "mac-musica"}, codice=400)
+        self.j(None, "DELETE", "/api/extra/libreria-app/ipad-vuoto123")
+
+    def test_3_ognuno_la_sua(self):
+        _, anna = self.invitato("Anna")
+        c = self.codice(anna, id_="iphone-anna1234", nome="iPhone di Anna")
+        self.assertEqual(self.invia(c["invio"], "Vita spericolata\tVasco Rossi\tBollicine")[0], 200)
+        self.assertEqual([x["id"] for x in self.j(anna, "GET", "/api/extra/libreria-app")["librerie"]], ["iphone-anna1234"])
+        self.assertNotIn("iphone-anna1234", [x["id"] for x in self.j(None, "GET", "/api/extra/libreria-app")["librerie"]])
+        self.j(None, "GET", "/api/extra/libreria-app/iphone-anna1234", codice=404)
+        self.j(anna, "POST", "/api/extra/libreria-app/mac", {}, codice=403)   # Musica del Mac: solo Samuele
+        self.assertEqual(self.da(anna, "GET", "/api/extra/libreria-app/comando-rapido")[0], 200)
+        self.j(anna, "DELETE", "/api/extra/libreria-app/iphone-anna1234")
+
+    def test_4_comando_rapido_firmato(self):
+        log = os.path.join(self.c["finto"], "shortcuts.log")
+
+        def firme():
+            try:
+                with open(log) as f:
+                    return [json.loads(r) for r in f]
+            except OSError:
+                return []
+        st, h, b = self.da(None, "GET", "/api/extra/libreria-app/comando-rapido")
+        self.assertEqual(st, 200, b[:200])
+        self.assertIn('filename="Libreria per Atlante.shortcut"', h["Content-Disposition"])
+        self.assertTrue(b.startswith(b"FIRMATO"))
+        import plistlib
+        cr = plistlib.loads(b[7:])
+        az = cr["WFWorkflowActions"]
+        ids = [x["WFWorkflowActionIdentifier"].replace("is.workflow.actions.", "") for x in az]
+        self.assertEqual(ids, ["comment", "url", "filter.music", "repeat.each", "properties.music", "properties.music",
+                               "properties.music", "gettext", "repeat.each", "text.combine", "downloadurl", "showresult"])
+        P = [x["WFWorkflowActionParameters"] for x in az]
+        uuid_di = {i: p["UUID"] for i, p in enumerate(P)}
+        self.assertEqual(len(set(uuid_di.values())), len(P))   # ogni azione il suo UUID
+        self.assertEqual(P[1]["WFURLActionURL"]["Value"]["attachmentsByRange"]["{0, 1}"], {"Type": "ExtensionInput"})
+        self.assertEqual(P[3]["WFInput"]["Value"]["OutputUUID"], uuid_di[2])   # ripeti con ogni brano trovato
+        self.assertEqual([P[3]["GroupingIdentifier"], P[3]["WFControlFlowMode"], P[8]["WFControlFlowMode"]],
+                         [P[8]["GroupingIdentifier"], 0, 2])
+        self.assertEqual([p["WFContentItemPropertyName"] for p in P[4:7]], ["Title", "Artist", "Album"])
+        riga = P[7]["WFTextActionText"]["Value"]
+        self.assertEqual(riga["string"], "￼\t￼\t￼")
+        self.assertEqual([riga["attachmentsByRange"][k]["OutputUUID"] for k in ("{0, 1}", "{2, 1}", "{4, 1}")],
+                         [uuid_di[4], uuid_di[5], uuid_di[6]])
+        self.assertEqual((P[9]["text"]["Value"]["OutputUUID"], P[9]["WFTextSeparator"]), (uuid_di[8], "New Lines"))
+        self.assertEqual((P[10]["WFHTTPMethod"], P[10]["WFHTTPBodyType"]), ("POST", "File"))
+        self.assertEqual(P[10]["WFURL"]["Value"]["OutputUUID"], uuid_di[1])
+        self.assertEqual(P[10]["WFRequestVariable"]["Value"]["OutputUUID"], uuid_di[9])
+        self.assertEqual(P[11]["Text"]["Value"]["attachmentsByRange"]["{0, 1}"]["OutputUUID"], uuid_di[10])
+        self.assertEqual(cr["WFWorkflowNoInputBehavior"]["Name"], "WFWorkflowNoInputBehaviorGetClipboard")
+        self.assertEqual([x[:3] for x in firme()], [["sign", "--mode", "anyone"]])   # firmato una volta sola
+        self.assertEqual(self.da(None, "GET", "/api/extra/libreria-app/comando-rapido")[2], b)
+        self.assertEqual(len(firme()), 1)
+
+    def test_5_musica_del_mac(self):
+        r = self.j(None, "POST", "/api/extra/libreria-app/mac", {})
+        self.assertEqual((r["id"], r["n"]), ("mac-musica", 2))
+        una = self.j(None, "GET", "/api/extra/libreria-app/mac-musica")
+        self.assertEqual((una["nome"], una["brani"]), ("Mac mini", [["Without Me", "Eminem", "The Eminem Show"],
+                                                                    ["Bohemian Rhapsody", "Queen", "A Night at the Opera"]]))
+        segno = os.path.join(self.c["finto"], "musica-negata")
+        open(segno, "w").close()
+        try:
+            self.assertIn("Automazione", self.j(None, "POST", "/api/extra/libreria-app/mac", {}, codice=403)["errore"])
+        finally:
+            os.remove(segno)
+        self.j(None, "DELETE", "/api/extra/libreria-app/mac-musica")
+
+
+class TestAggiornaSenzaFermareLaMusica(ProvaCaricamenti, unittest.TestCase):
+    """13/11: l'aggiornamento automatico riavviava il server mentre la musica suonava e la musica si fermava. Il server
+    dice quanti dispositivi suonano (o vogliono suonare e aspettano il Mac): aggiorna.sh aspetta finché sono zero, al
+    più 6 ore; il server stesso mette la versione nuova di aggiorna.sh al posto di ~/Atlante/aggiorna.sh."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara("atlante-suona-")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.chiudi()
+
+    def stato(self, biscotto, id_, stato):
+        self.j(biscotto, "POST", "/api/extra/dispositivi/%s/stato" % id_, {"nome": "iPhone", "tipo": "iphone", "stato": stato})
+
+    def test_1_chi_suona(self):
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 0})
+        self.stato(None, "iphone-suona-0001", {"suona": True})
+        self.stato(None, "mac-fermo-000001", {"suona": False})
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 1})
+        _, anna = self.invitato("Anna")   # conta anche la musica degli invitati (il server è lo stesso)
+        self.stato(anna, "iphone-anna-0001", {"suona": False, "vuole": True})   # ferma, ma aspetta il Mac
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 2})
+        self.stato(None, "iphone-suona-0001", {"suona": False, "vuole": False})
+        self.stato(anna, "iphone-anna-0001", {"suona": "sì", "vuole": 1})   # solo true conta
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 0})
+        # 18/11/2026: chi suona dal telefono (brani scaricati) non ferma l'aggiornamento; chi suona dal Mac sì
+        self.stato(None, "iphone-suona-0001", {"suona": True, "dalMac": False})
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 0})
+        self.stato(None, "iphone-suona-0001", {"suona": True, "dalMac": True})
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 1})
+        self.stato(None, "iphone-suona-0001", {"suona": False, "vuole": True, "dalMac": False})
+        self.assertEqual(self.j(None, "GET", "/api/extra/suona"), {"suonano": 0})
+        self.stato(None, "iphone-suona-0001", {"suona": False})
+        self.j(anna, "GET", "/api/extra/suona", codice=403)
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/suona", intest=FUNNEL)[0], 401)
+
+    def test_2_aggiorna_sh(self):
+        with open(os.path.join(QUI, "aggiorna.sh"), encoding="utf-8") as f:
+            sh = f.read()
+        self.assertEqual(subprocess.run(["bash", "-n", os.path.join(QUI, "aggiorna.sh")]).returncode, 0)
+        self.assertGreaterEqual(int(re.search(r"^# aggiorna-versione: (\d+)$", sh, re.M).group(1)), 3)
+        self.assertIn("${AGGIORNA_ATTESA_MAX:-7200}", sh)   # al più 2 ore di attesa (18/11/2026: erano 6)
+        # prima delle prove e subito prima di installare; mai dopo aver cambiato i file dell'app
+        self.assertEqual(sh.count("musica_in_corso && exit 0"), 2)
+        self.assertLess(sh.rindex("musica_in_corso && exit 0"), sh.index('rsync -a --delete --exclude VERSIONE.txt'))
+        self.assertIn("api/extra/suona", sh)
+
+    def test_3_installa_aggiorna(self):
+        m, d = self.m, tempfile.mkdtemp(prefix="atlante-agg-")
+        try:
+            testa = "#!/bin/bash\n" + m.AGGIORNA_TESTA + "\n"
+            dest, nuovo = os.path.join(d, "aggiorna.sh"), os.path.join(d, "nuovo.sh")
+
+            def scrivi(p, testo):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(testo)
+
+            def leggi(p):
+                with open(p, encoding="utf-8") as f:
+                    return f.read()
+            vecchio = testa + "echo vecchio\n"
+            scrivi(dest, vecchio)
+            scrivi(nuovo, testa + "# aggiorna-versione: 2\necho nuovo\n")
+            self.assertTrue(m._installa_aggiorna(nuovo, dest))
+            self.assertIn("echo nuovo", leggi(dest))
+            self.assertEqual(leggi(dest + ".precedente"), vecchio)
+            self.assertTrue(os.access(dest, os.X_OK))
+            self.assertFalse(m._installa_aggiorna(nuovo, dest))   # già quella
+            scrivi(nuovo, testa + "# aggiorna-versione: 1\necho indietro\n")
+            self.assertFalse(m._installa_aggiorna(nuovo, dest))   # mai indietro
+            scrivi(nuovo, testa + "# aggiorna-versione: 3\nif then fi (\n")
+            self.assertFalse(m._installa_aggiorna(nuovo, dest))   # bash -n non passa: resta quello che c'è
+            scrivi(dest, "#!/bin/bash\n# un altro script\n")
+            scrivi(nuovo, testa + "# aggiorna-versione: 3\necho ok\n")
+            self.assertFalse(m._installa_aggiorna(nuovo, dest))   # non è aggiorna.sh di Atlante: non si tocca
+            self.assertFalse(m._installa_aggiorna(nuovo, os.path.join(d, "manca.sh")))
+            # quello vero del repo sopra quello di prima (senza versione): sì
+            scrivi(dest, vecchio)
+            self.assertTrue(m._installa_aggiorna(os.path.join(QUI, "aggiorna.sh"), dest))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+class TestUnaVolta(unittest.TestCase):
+    """Lavori di una volta sul Mac mini (server/una_volta/*.sh, 20/11/2026): il server li lancia all'avvio; uno riuscito
+    non riparte più, uno andato male riprova al più UNA_VOLTA_TENTATIVI volte, uno ancora in corso non parte due volte."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = modulo_server("musica_libreria_una_volta")
+
+    def test_una_volta(self):
+        m, d = self.m, tempfile.mkdtemp(prefix="atlante-una-volta-")
+        try:
+            lav, stato, conta = os.path.join(d, "lavori"), os.path.join(d, "stato"), os.path.join(d, "conta")
+            os.makedirs(lav)
+
+            def scrivi(nome, testo):
+                with open(os.path.join(lav, nome), "w", encoding="utf-8") as f:
+                    f.write("#!/bin/bash\n" + testo + "\n")
+
+            def leggi(p):
+                with open(p, encoding="utf-8") as f:
+                    return f.read()
+            scrivi("a_va.sh", 'echo fatto; echo x >> "%s"' % conta)
+            scrivi("b_no.sh", "echo rotto; exit 3")
+            scrivi("leggimi.txt", "non è uno script")
+            self.assertEqual(m.avvia_una_volta(lav, stato, aspetta=True), ["a_va.sh", "b_no.sh"])
+            self.assertTrue(os.path.exists(os.path.join(stato, "a_va.fatto")))
+            self.assertFalse(os.path.exists(os.path.join(stato, "b_no.fatto")))
+            self.assertEqual(leggi(os.path.join(stato, "a_va.txt")).strip(), "fatto")
+            self.assertEqual(leggi(os.path.join(stato, "b_no.txt")).strip(), "rotto")
+            self.assertFalse(os.path.exists(os.path.join(stato, "a_va.in-corso")))   # finito: il segno se ne va
+            # riuscito non riparte; andato male riprova, al più UNA_VOLTA_TENTATIVI volte in tutto
+            for _ in range(m.UNA_VOLTA_TENTATIVI - 1):
+                self.assertEqual(m.avvia_una_volta(lav, stato, aspetta=True), ["b_no.sh"])
+            self.assertEqual(m.avvia_una_volta(lav, stato, aspetta=True), [])
+            self.assertEqual(leggi(conta).count("x"), 1)
+            # uno ancora in corso (il server riavviato a metà) non parte una seconda volta
+            scrivi("c_lungo.sh", "echo c")
+            os.mkdir(os.path.join(stato, "c_lungo.in-corso"))
+            self.assertEqual(m.avvia_una_volta(lav, stato, aspetta=True), [])
+            # ... a meno che il segno sia vecchio (il Mac spento a metà): allora riparte
+            vecchio = time.time() - m.UNA_VOLTA_IN_CORSO_MAX - 60
+            os.utime(os.path.join(stato, "c_lungo.in-corso"), (vecchio, vecchio))
+            self.assertEqual(m.avvia_una_volta(lav, stato, aspetta=True), ["c_lungo.sh"])
+            self.assertTrue(os.path.exists(os.path.join(stato, "c_lungo.fatto")))
+            self.assertFalse(os.path.exists(os.path.join(stato, "c_lungo.in-corso")))
+            self.assertEqual(m.avvia_una_volta(os.path.join(d, "manca"), stato), [])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_accessi_senza_codice(self):
+        """Il primo lavoro: Claude Code sul Mac toglie il codice a 6 cifre da Atlante Accessi (il codice di Accessi è
+        solo sul Mac). Lo script è bash valido, riesce solo con «ESITO: OK» e non dà a Claude né sudo né rm."""
+        p = os.path.join(QUI, "una_volta", "accessi_senza_codice.sh")
+        self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
+        with open(p, encoding="utf-8") as f:
+            sh = f.read()
+        self.assertTrue(sh.startswith("#!/bin/bash\n"))
+        self.assertIn("tail -5 \"$USCITA\" | grep -q 'ESITO: OK'", sh)
+        self.assertIn("--permission-mode acceptEdits", sh)
+        strumenti = "".join(re.findall(r'^STRUMENTI="([^"]*)"$', sh, re.M))
+        self.assertIn("Bash(launchctl:*)", strumenti)
+        self.assertNotIn("sudo", strumenti)
+        self.assertNotIn("Bash(rm", strumenti)
+        self.assertIn("8443", sh)
+        self.assertIn(".prima-senza-codice", sh)
+
+    def test_controllo_remoto(self):
+        """Il secondo lavoro: il Remote Control di Claude Code sempre acceso sul Mac mini (un LaunchAgent). Bash valido,
+        il plist controllato con plutil, e se non si collega il LaunchAgent si toglie (niente tentativi a vuoto)."""
+        p = os.path.join(QUI, "una_volta", "controllo_remoto.sh")
+        self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
+        with open(p, encoding="utf-8") as f:
+            sh = f.read()
+        self.assertTrue(sh.startswith("#!/bin/bash\n"))
+        self.assertIn('"$CLAUDE" remote-control', sh)
+        self.assertIn("<key>KeepAlive</key><true/>", sh)
+        self.assertIn("<key>ThrottleInterval</key><integer>300</integer>", sh)
+        self.assertIn('plutil -lint "$PLIST"', sh)
+        fine = sh[sh.rindex("non si è collegato entro 2 minuti"):]
+        self.assertIn('launchctl bootout "$DOM/$ETICHETTA"', fine)
+        self.assertIn('mv -f "$PLIST" "$PLIST.non-va"', fine)
+
+
+class TestLibreriaAppModulo(unittest.TestCase):
+    """Le parti della libreria delle app senza server: righe, codici scaduti, varco senza biscotto, firma che manca."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.m = modulo_server("musica_libreria_libapp")
+
+    def test_righe(self):
+        r = self.m._libapp_righe("A\tB\tC\tD\n\x01x\x02\t y  z \n\n\tsolo\nA\tB\tC\na\tb\tc\n" + "T" * 400)
+        self.assertEqual(r, [["A", "B", "C"], ["x", "y z", ""], ["T" * 300, "", ""]])   # «a b c» è un doppione
+        self.assertEqual(len(self.m._libapp_righe("\n".join("t%d" % i for i in range(60000)))), 50000)
+
+    def test_codice_scaduto(self):
+        d = tempfile.mkdtemp(prefix="atlante-libapp-m-")
+        try:
+            L = self.m.LibreriaApp(d)
+            c, _ = L.codice("p", "dev12345", "iPhone", "iphone")
+            L.codici[c]["scade"] = time.time() - 1
+            with self.assertRaises(self.m.ErroreExtra) as e:
+                L.ricevi(c, "a\tb")
+            self.assertEqual(e.exception.codice, 403)
+            for i in range(12):   # al più LIBAPP_DISP_MAX librerie per account: escono le più vecchie
+                L.salva("p", "d%d" % i, "D%d" % i, "", [["t", "", ""]])
+                time.sleep(0.002)
+            self.assertEqual(sorted(x["id"] for x in L.elenco("p")), sorted("d%d" % i for i in range(4, 12)))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_varco(self):
+        class H:
+            def __init__(self, command):
+                self.command = command
+        d = tempfile.mkdtemp(prefix="atlante-libapp-v-")
+        try:
+            L = self.m.LibreriaApp(d)
+            c, _ = L.codice("p", "dev12345", "iPhone", "iphone")
+            ok = "/api/extra/libreria-app/invio/" + c
+            with unittest.mock.patch.object(self.m, "LIBAPP", L):
+                self.assertIs(self.m._libapp_invio_libero(H("POST"), ok), True)
+                self.assertIs(self.m._libapp_invio_libero(H("POST"), "/musica" + ok), True)
+                # quella rotta con un codice che non c'è o è scaduto: no (e il corpo non si legge)
+                self.assertIs(self.m._libapp_invio_libero(H("POST"), "/api/extra/libreria-app/invio/" + "a" * 32), False)
+                L.codici[c]["scade"] = time.time() - 1
+                self.assertIs(self.m._libapp_invio_libero(H("POST"), ok), False)
+                L.codici[c]["scade"] = time.time() + 60
+                for metodo, p in (("GET", ok), ("DELETE", ok), ("POST", ok + "/x"), ("POST", "/api/extra/libreria-app/invio/a"),
+                                  ("POST", "/api/extra/libreria-app/codice"), ("POST", "/api/extra/api/extra/libreria-app/invio/" + c),
+                                  ("POST", "/api/extra/liste"), ("POST", "/api/musica/catalogo")):
+                    self.assertIsNone(self.m._libapp_invio_libero(H(metodo), p), (metodo, p))
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_firma_che_manca(self):
+        d = tempfile.mkdtemp(prefix="atlante-libapp-f-")
+        try:
+            with unittest.mock.patch.object(self.m, "_programma", lambda n: None), \
+                    unittest.mock.patch.dict(self.m.CONF, {"cache": d}):
+                with self.assertRaises(self.m.ErroreExtra) as e:
+                    self.m._libapp_comando_firmato()
+            self.assertEqual(e.exception.codice, 503)
+            self.assertIn("a mano", e.exception.testo)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 class TestCaricamentiLimiti(ProvaCaricamenti, unittest.TestCase):
     """Limite giornaliero per persona (qui piccolissimo) e disco quasi pieno."""
     OPZIONI = ["--spazio-min-gb", "0", "--limite-giorno-gb", "0.0001"]   # circa 107 KB al giorno
@@ -4876,8 +5346,8 @@ def voce(i, titolo, artista, anno="", genere="", durata=200, added=0, album="", 
 
 
 def scheda(m, **k):
-    s = {"v": m.TEM_VERSIONE, "mb": "fatto", "audio": "fatto", "ia": "fatto", "f": "1:1", "generi": [], "etichette": [],
-         "italiano": None, "anno": None, "bpm": None, "energia": None, "regolarita": None}
+    s = {"v": m.TEM_VERSIONE, "mb": "fatto", "audio": "fatto", "av": m.TEM_AUDIO_V, "ia": "fatto", "f": "1:1", "generi": [],
+         "etichette": [], "italiano": None, "anno": None, "bpm": None, "energia": None, "regolarita": None}
     s.update(k)
     return s
 
@@ -4919,9 +5389,13 @@ class TestRegoleAtlante(unittest.TestCase):
         self.assertEqual(errori, [])
         self.assertEqual([g["id"] for g in gruppi], ["generi", "umore", "attivita", "ritmo", "epoche", "momenti", "feste", "focus", "relax-e-chill", "occasioni"])
         conta = {g["id"]: len(g["playlist"]) for g in gruppi}
-        self.assertEqual((conta["generi"], conta["umore"], conta["attivita"], conta["ritmo"]), (30, 12, 12, 12))
+        self.assertEqual((conta["generi"], conta["umore"], conta["attivita"], conta["ritmo"]), (30, 15, 12, 12))
         self.assertEqual(set(nomi), set(self.m.GENERI))   # i generi del file sono quelli del programma
         pl = {p["id"]: p for g in gruppi for p in g["playlist"]}
+        # i mood chiesti da Samuele in cima a «Umore», e tutti quelli della Home dell'app esistono
+        umore = next(g for g in gruppi if g["id"] == "umore")["playlist"]
+        self.assertEqual([p["nome"] for p in umore[:3]], ["Focus", "Rilassamento", "Attivazione"])
+        self.assertTrue(set(self.m.UMORI_APP) <= set(pl), set(self.m.UMORI_APP) - set(pl))
         self.assertEqual(pl["attivita-handbike-salita"]["nome"], "Handbike: salita e scatti")
         self.assertEqual(pl["attivita-handbike-salita"]["regola"]["bpm"], [140, 180])
         self.assertGreaterEqual(pl["attivita-handbike-salita"]["regola"]["energia"][0], 0.7)
@@ -4931,12 +5405,12 @@ class TestRegoleAtlante(unittest.TestCase):
         self.assertEqual(len([p for p in pl if p.startswith("momento-")]), 6)
 
     def test_ritmo_fasce_di_bpm(self):
-        """Ritmo (BPM): fasce 60–80, 80–90, 90–100… senza buchi né sovrapposizioni, ognuna dal brano più lento."""
+        """Ritmo (BPM): fasce fino a 80, 80–90, 90–100… senza buchi né sovrapposizioni, ognuna dal brano più lento."""
         gruppi, _, errori = self.m.regole_atlante()
         self.assertEqual(errori, [])
         ritmo = next(g for g in gruppi if g["id"] == "ritmo")
         fasce = [p["regola"]["bpm"] for p in ritmo["playlist"]]
-        self.assertEqual(fasce[0], [60, 79.9])
+        self.assertEqual(fasce[0], [0, 79.9])   # anche le ballate sotto i 60 (All of Me, 63; Your Song, 64)
         self.assertEqual(fasce[1:3], [[80, 89.9], [90, 99.9]])
         for (a, b), (c, _) in zip(fasce, fasce[1:]):
             self.assertAlmostEqual(c - b, 0.1)          # la fascia dopo parte subito dopo: nessun brano perso
@@ -4944,7 +5418,7 @@ class TestRegoleAtlante(unittest.TestCase):
         self.assertTrue(all(p["ordine"] == "bpm" and p["nome"].endswith("BPM") for p in ritmo["playlist"]))
         # un BPM misurato (arrotondato a 0,1) sta in una fascia sola, anche sul confine
         prove = {p["id"]: p["_prova"] for p in ritmo["playlist"]}
-        for bpm, attesa in ((70.0, "ritmo-060-080"), (79.9, "ritmo-060-080"), (80.0, "ritmo-080-090"),
+        for bpm, attesa in ((55.0, "ritmo-060-080"), (70.0, "ritmo-060-080"), (79.9, "ritmo-060-080"), (80.0, "ritmo-080-090"),
                             (89.9, "ritmo-080-090"), (90.0, "ritmo-090-100"), (150.2, "ritmo-150-160"),
                             (180.0, "ritmo-180-oltre"), (189.9, "ritmo-180-oltre")):
             dentro = [i for i, f in prove.items() if f({"bpm": bpm})]
@@ -5042,10 +5516,27 @@ class TestRegoleAtlante(unittest.TestCase):
         self.t.schede["a"]["modo"] = 1
         self.t.schede["a"]["db"] = -9.04   # il volume misurato: per il volume uniforme nell'app
         r = self.t.ritmi()
-        self.assertEqual(r["ritmi"]["a"], [150.2, 0.9, 0.85, 1, -9.0])
+        self.assertEqual(r["ritmi"]["a"][:5], [150.2, 0.9, 0.85, 1, -9.0])
         self.assertIsNone(r["ritmi"]["b"][4])   # misurato prima che si tenesse il volume
         self.assertEqual(set(r["ritmi"]), {"a", "b", "e"})   # c e d non hanno ancora l'audio misurato
+        # «Mood» nell'app: le playlist non vuote di UMORI_APP, nel loro ordine, e un bit per ognuna in ogni brano
+        ids = [u["id"] for u in r["umori"]]
+        self.assertEqual(ids, [u for u in self.m.UMORI_APP if u in ids])
+        self.assertEqual(r["umori"][0], {"id": "umore-focus", "nome": "Focus"})
+        umori = lambda i: {u for k, u in enumerate(ids) if r["ritmi"][i][5] & (1 << k)}   # noqa: E731
+        self.assertEqual(umori("a"), {"umore-attivazione"})   # 150 BPM, energia alta, battito netto
+        self.assertEqual(umori("b"), {"umore-focus"})         # rock a 120 con energia media e battito costante
+        self.assertEqual(umori("e"), {"umore-focus", "umore-rilassamento", "attivita-sonno"})   # classica lenta e piano
+        # un brano con un mood dalle etichette ma senza audio misurato: c'è, senza BPM (non entra in «Per ritmo»)
+        self.t.schede["c"] = scheda(self.m, audio="attesa", etichette=["relaxing"])
+        self.t.versione += 1
+        r = self.t.ritmi()
+        ids = [u["id"] for u in r["umori"]]
+        self.assertEqual(r["ritmi"]["c"][0], None)
+        self.assertTrue(r["ritmi"]["c"][5] & (1 << ids.index("umore-rilassamento")))
+        self.assertEqual(r["misurati"], 3)   # «c» non è misurato
         self.assertEqual(dict((i, p) for i, p in r["buonumore"]), {"a": 2})   # Energia e Buonumore; modo maggiore pesa di più
+        del self.t.schede["c"]
         self.t.schede["e"]["modo"] = -1
         self.t.versione += 1
         pl = {p["id"] for g in self.t.elenco("p")["gruppi"] for p in g["playlist"]}
@@ -5213,6 +5704,68 @@ class TestMisuraAudio(unittest.TestCase):
         self.assertEqual(m._finestre(5), [])
         with unittest.mock.patch.object(m, "_pezzo_wav", lambda p, da, d: None):
             self.assertEqual(m.misura_audio("/x/y.mp3", 200), {"senza_ffmpeg": True})
+        self.assertEqual(r["forte"]["ottava"], "")   # un battito netto a 150: resta 150
+
+    def test_ottava_giusta(self):
+        """Ballate misurate al doppio e brani veloci misurati alla metà tornano al tempo che si batte col piede
+        (provato su 136 brani veri dal tempo noto: nessuno peggiorato). Gli altri restano come sono."""
+        o = self.m.ottava_giusta
+        self.assertEqual(o(133.6, 1.54, 0.79, None), (66.8, "ballata"))   # Someone Like You: battito vago
+        self.assertEqual(o(143.6, 1.96, 0.58, None), (71.8, "ballata"))   # Let It Be: un po' meno vago, ma piano
+        self.assertEqual(o(152.0, 1.81, 0.91, None), (152.0, ""))        # Mr. Brightside: vago ma carico, resta
+        self.assertEqual(o(126.0, 4.32, 0.88, None), (126.0, ""))        # Levels: battito netto
+        self.assertEqual(o(116.5, 1.30, 0.40, None), (116.5, ""))        # sotto la fascia delle ballate al doppio
+        self.assertEqual(o(85.5, 4.11, 0.96, 1.21), (171.0, "veloce"))    # Blinding Lights: rullante un battito dopo
+        self.assertEqual(o(86.9, 4.5, 0.94, 0.92), (86.9, ""))            # Umbrella: rullante due battiti dopo
+        self.assertEqual(o(86.9, 4.5, 0.94, None), (86.9, ""))            # senza la misura del rullante: resta
+        self.assertEqual(o(95.8, 4.5, 1.0, 1.77), (95.8, ""))             # Shape of You: 191 sarebbe troppo
+        self.assertEqual(o(None, None, None, None), (None, ""))
+
+    def test_rullante_dopo(self):
+        """Rock a 172 (cassa sull'1 e sul 3, rullante sul 2 e sul 4) contro hip hop a 86 (lo stesso schema a metà
+        tempo): al tempo veloce il rullante arriva un battito dopo la cassa nel primo, due battiti dopo nel secondo."""
+        fps, nf = 11025 / 128, 2600
+
+        def colpi(bpm, quali, ogni):
+            v, lag = [0.0] * nf, 60 * fps / bpm
+            k = 0
+            while k * lag < nf - 3:
+                if k % ogni in quali:
+                    f = int(round(k * lag))
+                    v[f] += 1.0
+                    v[f + 1] += 0.5
+                k += 1
+            return v
+        rock = (colpi(172, (0,), 2), colpi(172, (1,), 2))           # cassa 1-3, rullante 2-4 a 172
+        hiphop = (colpi(86, (0,), 2), colpi(86, (1,), 2))           # lo stesso a 86: tra cassa e rullante due battiti a 172
+        self.assertGreater(self.m.rullante_dopo(rock, fps, 172), 1.15)
+        self.assertLess(self.m.rullante_dopo(hiphop, fps, 172), 1.0)
+        self.assertEqual(self.m.rullante_dopo(([0.0] * nf, [0.0] * nf), fps, 172), 1.0)   # silenzio: nessun parere
+
+    def test_misura_all_ottava_giusta(self):
+        """Il brano intero (tre pezzi): la regola guarda il tempo e le misure di tutto il brano, non di un pezzo solo."""
+        m, fps = self.m, 11025 / 128
+
+        def pezzo(bpm, c, bande=None):
+            return {"bpm": bpm, "c": c, "flusso": 0.15, "db": -14.0, "spettro": [0.0] * 464, "fps": fps,
+                    "bande": bande or ([0.0] * 2600, [0.0] * 2600)}
+
+        def misura(pezzi):
+            giri = iter(pezzi)
+            with unittest.mock.patch.object(m, "_pezzo_wav", lambda p, da, d: b"RIFF"), \
+                    unittest.mock.patch.object(m, "_campioni_wav", lambda b: []), \
+                    unittest.mock.patch.object(m, "griglia_battiti", lambda x, sr: next(giri)):
+                return m.misura_audio("/x/brano.mp3", 200)
+        r = misura([pezzo(133.6, 1.5), pezzo(134.0, 1.6), pezzo(66.9, 1.4)])   # un pezzo già a metà: si piega sugli altri
+        self.assertEqual((r["bpm"], r["ottava"]), (66.9, "ballata"))
+        lag = 60 * fps / 171
+        cassa, rullante = [0.0] * 2600, [0.0] * 2600
+        for k in range(0, int(2590 / lag)):
+            (cassa if k % 2 == 0 else rullante)[int(round(k * lag))] = 1.0
+        r = misura([pezzo(85.5, 4.0, (cassa, rullante))] * 3)
+        self.assertEqual((r["bpm"], r["ottava"]), (171.0, "veloce"))
+        r = misura([pezzo(120.0, 4.0)] * 3)
+        self.assertEqual((r["bpm"], r["ottava"]), (120.0, ""))
 
 
 class TestMusicBrainz(unittest.TestCase):
@@ -5484,6 +6037,28 @@ class TestLottiInsieme(unittest.TestCase):
     def tearDown(self):
         self.m.LIB = None
         shutil.rmtree(self.base, ignore_errors=True)
+
+    def test_rimisura_con_la_misura_nuova(self):
+        """Una misura dell'audio più vecchia (senza «av» o con un'altra versione) si rifà, solo l'audio e dopo i brani
+        mai misurati, anche se questi hanno una data più vecchia (un file scaricato può tenere la data dell'uscita)."""
+        m, t = self.m, self.t
+        vecchia = dict(scheda(m, bpm=134.0, energia=0.4, regolarita=0.3), t="Brano d", a="Artista d")
+        del vecchia["av"]
+        t.schede = {"d": vecchia, "b": dict(scheda(m, bpm=100.0), t="Brano b", a="Artista b"),
+                    "c": dict(scheda(m, bpm=120.0, av=1), t="Brano c", a="Artista c")}   # a: mai misurato (il più vecchio)
+        self.assertEqual(t._passi(t.schede["d"], m.LIB.brani["d"], time.time()), ["audio"])   # MusicBrainz no
+        self.assertEqual(t._passi(t.schede["b"], m.LIB.brani["b"], time.time()), [])
+        self.assertEqual([x[0] for x in t._prossimi(4)], ["a", "d", "c"])
+
+        def misura(percorso, durata):
+            return {"bpm": 67.0, "energia": 0.4, "regolarita": 0.3, "db": -15.0, "modo": 1, "tonalita": "Do maggiore",
+                    "ottava": "ballata"}
+        with unittest.mock.patch.object(m, "_misura_in_processo", misura):
+            t.un_lotto(t._prossimi(4))
+        s = t.schede["d"]
+        self.assertEqual((s["bpm"], s["av"], s["ottava"], s["mb"]), (67.0, m.TEM_AUDIO_V, "ballata", "fatto"))
+        self.assertEqual(t.schede["b"]["bpm"], 100.0)   # già con la misura nuova: non rifatto
+        self.assertEqual(t._prossimi(4), [])
 
     def test_lotto_misura_insieme(self):
         bpm = {"/x/a.mp3": 72.0, "/x/b.mp3": 95.0, "/x/c.mp3": 128.0, "/x/d.mp3": 175.5}
@@ -6071,6 +6646,22 @@ class TestMixApp(unittest.TestCase):
         self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
 
+class TestRitmoApp(unittest.TestCase):
+    """«Per ritmo» e «Mood» nell'app: ogni BPM in un gruppo pronto solo, i brani di ogni mood anche senza rete e una
+    scelta nuova a ogni tocco. Gira in JavaScriptCore (osascript -l JavaScript): test_ritmo.js. Senza osascript si salta."""
+
+    def test_ritmo_e_mood(self):
+        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+        if not osa:
+            self.skipTest("osascript non c'è: non è un Mac")
+        js, app = os.path.join(QUI, "test_ritmo.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
+        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+        self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
 # ----- grande libreria (50 000 brani e più): catalogo compresso e con ETag, niente riletture inutili -----
 
 def scrivi_mp3(percorso, titolo, artista, album=""):
@@ -6182,10 +6773,14 @@ class TestLibreriaGrande(unittest.TestCase):
 
     def test_indice_riscritto_solo_se_cambia(self):
         prima = self.impronta()
+        self.m.TEM = unittest.mock.Mock(sveglia=threading.Event())   # il lavoro di BPM e mood: si sveglia per i brani nuovi
+        self.addCleanup(setattr, self.m, "TEM", None)
         self.assertEqual(self.lib.scansiona(), 3)
         self.assertEqual(self.impronta(), prima)   # niente di nuovo: con 50 000 brani sono 26 MB in meno ogni 10 minuti
+        self.assertFalse(self.m.TEM.sveglia.is_set())
         scrivi_mp3(os.path.join(self.musica, "Altro.mp3"), "Altro", "Altro")
         self.assertEqual(self.lib.scansiona(), 4)
+        self.assertTrue(self.m.TEM.sveglia.is_set())   # BPM e mood del brano nuovo subito, non tra due minuti
         dopo = self.impronta()
         self.assertNotEqual(dopo, prima)
         os.unlink(os.path.join(self.musica, "Altro.mp3"))
@@ -6196,12 +6791,15 @@ class TestLibreriaGrande(unittest.TestCase):
 
     def test_brano_scaricato_senza_rileggere_il_disco(self):
         self.m.LIB = self.lib
+        self.m.TEM = unittest.mock.Mock(sveglia=threading.Event())
+        self.addCleanup(setattr, self.m, "TEM", None)
         letture, prima = self.lib.letture, self.impronta()
         nuovo = os.path.join(self.musica, "Raccolta", "Ospite - Nuovo.mp3")
         scrivi_mp3(nuovo, "Nuovo", "Ospite", "Raccolta")
         with unittest.mock.patch.object(self.m.os, "walk", side_effect=AssertionError("rilettura di tutto il disco")):
             i = self.m._in_libreria(nuovo)
         self.assertRegex(i, r"^[0-9a-f]{16}$")
+        self.assertTrue(self.m.TEM.sveglia.is_set())   # il brano scaricato entra subito nei gruppi per BPM e mood
         self.assertEqual(self.lib.letture, letture)
         cat = {b["id"]: b for b in self.lib.catalogo()["brani"]}
         self.assertEqual((cat[i]["title"], cat[i]["artist"], cat[i]["album"]), ("Nuovo", "Ospite", "Raccolta"))
@@ -12585,6 +13183,23 @@ class TestTitoliScorrono(unittest.TestCase):
         self.assertTrue(out.startswith("OK"), out + "\n" + err)
 
 
+class TestLibreriaAppApp(unittest.TestCase):
+    """«Dalle app del dispositivo» nell'app (13/11): i CSV di Spotify (Exportify) e TuneMyMusic, gli elenchi incollati,
+    i brani trovati in Atlante nella playlist e gli altri da cercare (con la lente di Cerca e scarica). Gira in
+    JavaScriptCore come test_titoli.js: test_libapp.js. Senza osascript (non è un Mac) si salta."""
+
+    def test_libreria_app(self):
+        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+        if not osa:
+            self.skipTest("osascript non c'è: non è un Mac")
+        js, app = os.path.join(QUI, "test_libapp.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
+        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+        self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
 class TestBlocco1(unittest.TestCase):
     """Le funzioni di Apple Music che mancavano (blocco 1): coda modificabile, ricerche recenti, Fissati, cartelle di
     playlist, equalizzatore, compositori e opere, pronuncia dei testi, condividi un verso. Gira in JavaScriptCore come
@@ -13073,6 +13688,1209 @@ class TestAscoltoApp(unittest.TestCase):
             self.skipTest("osascript non c'è: non è un Mac")
         js, app = os.path.join(QUI, "test_ascolto.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
         r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+        self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+# ---------- trasloco nel cloud (api/extra/trasloco, Trasloco, --cloud) ----------
+# Un Mac di prova (il server vero, in un processo) e il cloud (la classe Trasloco, qui dentro) con un tailscale finto che
+# tiene due dispositivi nella stessa rete: i nomi sono unici come in Tailscale (un nome ancora preso dà «<nome>-1»).
+# I percorsi del Mac sul cloud vanno sotto una cartella di prova (`radice`): sul cloud vero sono gli stessi del Mac.
+
+FINTO_TAILSCALE_RETE = r'''
+import fcntl, json, os, re, sys
+a = sys.argv[1:]
+cart, io = os.environ["FINTO_RETE"], os.environ["FINTO_NODO"]
+DOMINIO = "tail1b5bf3.ts.net"
+with open(os.path.join(cart, "rete.lock"), "w") as chiave:
+    fcntl.flock(chiave, fcntl.LOCK_EX)
+    fs = os.path.join(cart, "rete.json")
+    with open(fs) as f:
+        st = json.load(f)
+    with open(os.path.join(cart, "tailscale-%s.log" % io), "a") as f:
+        f.write(json.dumps(a) + "\n")
+    me = st["nodi"][io]
+    serve = me.setdefault("serve", {})
+
+    def host(n):
+        return "%s.%s" % (n["dns"], DOMINIO)
+
+    def salva():
+        with open(fs + ".tmp", "w") as f:
+            json.dump(st, f)
+        os.replace(fs + ".tmp", fs)
+
+    def voce(n):
+        return {"HostName": n["dns"], "DNSName": host(n) + ".", "OS": n["os"], "Online": n.get("acceso", True),
+                "TailscaleIPs": [n["ip"]]}
+
+    if a == ["status", "--json"]:
+        print(json.dumps({"BackendState": "Running", "Self": voce(me), "MagicDNSSuffix": DOMINIO,
+                          "Peer": {"nodekey:" + k: voce(n) for k, n in st["nodi"].items() if k != io}}))
+    elif a in (["funnel", "status", "--json"], ["serve", "status", "--json"]):
+        print(json.dumps(serve))
+    elif len(a) == 2 and a[0] == "set" and a[1].startswith("--hostname="):
+        if st.get("rifiuta_set", {}).get(io):
+            sys.stderr.write("permesso negato\n")
+            sys.exit(1)
+        nome = a[1].split("=", 1)[1]
+        if not st.get("manuale", {}).get(io):   # nome scelto a mano nel pannello: il nome nella rete non cambia
+            altri = {n["dns"] for k, n in st["nodi"].items() if k != io}
+            me["dns"] = nome if nome not in altri else nome + "-1"
+        salva()
+    elif a == ["serve", "reset"]:
+        me["serve"] = {}
+        salva()
+    elif (len(a) == 4 and a[0] in ("serve", "funnel") and a[1] == "--bg" and re.match(r"^--https=\d+$", a[2])
+          and re.match(r"^http://127\.0\.0\.1:\d+$", a[3])):
+        if a[0] == "funnel" and st.get("funnel_vietato", {}).get(io):
+            print("Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/funnel?node=nF\n")
+            sys.exit(1)
+        porta = a[2].split("=")[1]
+        hp = "%s:%s" % (host(me), porta)
+        serve.setdefault("TCP", {})[porta] = {"HTTPS": True}
+        serve.setdefault("Web", {})[hp] = {"Handlers": {"/": {"Proxy": a[3]}}}
+        if a[0] == "funnel":
+            serve.setdefault("AllowFunnel", {})[hp] = True
+        salva()
+    else:
+        sys.stderr.write("comando sconosciuto al finto: %r\n" % a)
+        sys.exit(2)
+'''
+
+
+class ProvaTrasloco:
+    """Il Mac di prova: musica, cache con file da copiare e da lasciare, un collegamento come le playlist del Mac."""
+
+    @classmethod
+    def prepara_mac(cls, nodi_extra=None, extra=()):
+        cls.base = tempfile.mkdtemp(prefix="atlante-trasloco-")
+        cls.c = prepara_cartelle(cls.base)
+        cls.rete = os.path.join(cls.base, "rete")
+        os.makedirs(cls.rete)
+        p = os.path.join(cls.c["bin"], "tailscale")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("#!%s\n%s" % (sys.executable, FINTO_TAILSCALE_RETE))
+        os.chmod(p, 0o755)
+        mus = cls.c["musica"]
+        os.makedirs(os.path.join(mus, "Artista", "Album"))
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "01 Uno.mp3"), mp3_finto("Uno", "Artista", "Album"))
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "02 Due.mp3"), mp3_finto("Due", "Artista", "Album", 40))
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "cover.jpg"), b"\xff\xd8\xff" + bytes(300))
+        cls.scrivi(os.path.join(mus, ".nascosto.mp3"), MP3_FINTO)                 # nascosto: non si copia
+        cls.scrivi(os.path.join(mus, "Artista", "Album", "03 Tre.mp3.part"), b"a meta")   # a metà: non si copia
+        os.symlink(os.path.join(mus, "Artista", "Album", "01 Uno.mp3"), os.path.join(mus, "Collegato.mp3"))
+        os.symlink("/etc", os.path.join(mus, "Fuori"))                            # una cartella collegata: non si entra
+        cache = cls.c["cache"]
+        cls.scrivi(os.path.join(cache, "liste", "samuele.json"), b'{"playlist": []}')
+        cls.scrivi(os.path.join(cache, "extra", "tmp", "scarto.bin"), b"x" * 50)          # temporaneo: no
+        cls.scrivi(os.path.join(cache, "auto", "python", "bin", "python3"), b"#!/bin/sh")  # programma del Mac: no
+        cls.scrivi(os.path.join(cache, "auto", "token.json"), b'{"sessione": 1}')          # la sessione sì
+        cls.scrivi(os.path.join(cache, "trasloco.json"), b'{"fatto": true}')             # del Mac: no
+        cls.s = Server(cls.base, cls.c, extra, ambiente={"FINTO_RETE": cls.rete, "FINTO_NODO": "mac",
+                                                  "ATLANTE_TRASLOCO_ATTESA_NOME": "1", "ATLANTE_PROPRIETARI": None})
+        porta = cls.s.porta
+        mac = "mac-mini-di-samuele.tail1b5bf3.ts.net"
+        web = lambda d: {"Handlers": {"/": {"Proxy": d}}}   # noqa: E731
+        nodi = {"mac": {"dns": "mac-mini-di-samuele", "os": "macOS", "ip": "100.64.0.1", "serve": {
+                    "TCP": {"8448": {"HTTPS": True}, "10000": {"HTTPS": True}, "8443": {"HTTPS": True}},
+                    "Web": {mac + ":8448": web("http://127.0.0.1:%d" % porta), mac + ":10000": web("http://127.0.0.1:%d" % porta),
+                            mac + ":8443": web("http://127.0.0.1:9")},   # Atlante Accessi: un altro programma
+                    "AllowFunnel": {mac + ":10000": True, mac + ":8443": True}}},
+                "cloud": {"dns": "atlante-cloud", "os": "linux", "ip": "100.64.0.2", "serve": {}},
+                "iphone": {"dns": "iphone-di-samuele", "os": "iOS", "ip": "100.64.0.3"}}
+        nodi.update(nodi_extra or {})
+        cls.rete_scrivi({"nodi": nodi})
+        cls.s.avvia()
+        cls.m = modulo_server("musica_libreria_trasloco_" + cls.__name__)
+
+    @classmethod
+    def finisci(cls):
+        cls.s.ferma()
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    @staticmethod
+    def scrivi(p, dati):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as f:
+            f.write(dati)
+
+    @classmethod
+    def rete_scrivi(cls, st):
+        with open(os.path.join(cls.rete, "rete.json"), "w") as f:
+            json.dump(st, f)
+
+    @classmethod
+    def rete_leggi(cls):
+        with open(os.path.join(cls.rete, "rete.json")) as f:
+            return json.load(f)
+
+    def cloud(self, nome="cloud", **k):
+        """Il Trasloco del cloud, con i percorsi del Mac sotto <base>/<nome>, contro il Mac di prova."""
+        k.setdefault("margine", 0)
+        k.setdefault("margine_altro", 0)
+        return self.m.Trasloco(os.path.join(self.base, nome + "-stato"), da="http://127.0.0.1:%d/" % self.s.porta,
+                               radice=os.path.join(self.base, nome), pausa=0, aspetta_nome=0.5, **k)
+
+    def sul_cloud(self, t, p):
+        return t.qui(p)
+
+    def come_cloud(self):
+        """Il tailscale finto, per i comandi lanciati da qui (il cloud), risponde come il dispositivo «cloud»."""
+        return unittest.mock.patch.dict(os.environ, {"FINTO_RETE": self.rete, "FINTO_NODO": "cloud",
+                                                     "PATH": self.c["bin"] + os.pathsep + os.environ.get("PATH", "")})
+
+
+class TestTraslocoMac(ProvaTrasloco, unittest.TestCase):
+    """Il Mac: l'elenco e i file per il cloud, solo per Samuele dalla rete Tailscale; la copia e le sue regole."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def elenco(self, **k):
+        return self.s.json("GET", "/api/extra/trasloco/elenco", **k)
+
+    def test_1_elenco(self):
+        el = self.elenco()
+        self.assertEqual(el["versione"], 1)
+        nomi = [(a["nome"], a["radice"]) for a in el["aree"]]
+        self.assertEqual(nomi[:3], [("stato", self.c["cache"]), ("musica", self.c["musica"]), ("musica", self.c["scaricati"])])
+        self.assertEqual(nomi[-1], ("film", self.c["film"]))   # i film per ultimi
+        self.assertIn(("altro", self.c["libri"]), nomi)
+        stato = {v[0]: v for v in el["aree"][0]["file"]}
+        self.assertIn("liste/samuele.json", stato)
+        self.assertIn("auto/token.json", stato)
+        for no in ("extra/tmp/scarto.bin", "auto/python/bin/python3", "trasloco.json"):
+            self.assertNotIn(no, stato)
+        mus = {v[0]: v for v in el["aree"][1]["file"]}
+        uno = os.path.join(self.c["musica"], "Artista", "Album", "01 Uno.mp3")
+        st = os.stat(uno)
+        self.assertEqual(mus["Artista/Album/01 Uno.mp3"], ["Artista/Album/01 Uno.mp3", st.st_size, st.st_mtime_ns])
+        self.assertIn("Artista/Album/cover.jpg", mus)    # anche le copertine nelle cartelle
+        self.assertEqual(mus["Collegato.mp3"], ["Collegato.mp3", -1, 0, uno])
+        self.assertEqual(mus["Fuori"], ["Fuori", -1, 0, "/etc"])
+        self.assertNotIn(".nascosto.mp3", mus)
+        self.assertNotIn("Artista/Album/03 Tre.mp3.part", mus)
+        self.assertFalse(any(k.startswith("Fuori/") for k in mus))   # nella cartella collegata non si entra
+        self.assertEqual((el["porta"], el["nome"], el["sistema"]), (self.s.porta, "mac-mini-di-samuele.tail1b5bf3.ts.net", sys.platform))
+        self.assertIn("--porta", el["argv"])
+        self.assertEqual(el["home"], os.path.expanduser("~"))
+        self.assertEqual(sorted((v["porta"], v["funnel"]) for v in el["serve"]), [(8443, True), (8448, False), (10000, True)])
+        self.assertEqual(el["suonano"], 0)
+        # compresso a chi lo chiede (con 50 000 file sono MB)
+        st_, h, b = self.s.get("/api/extra/trasloco/elenco", intest={"Accept-Encoding": "gzip"})
+        self.assertEqual((st_, h.get("Content-Encoding")), (200, "gzip"))
+        self.assertEqual(json.loads(gzip.decompress(b))["versione"], 1)
+
+    def test_2_solo_samuele_dalla_rete(self):
+        # dalla rete Tailscale, come Samuele (tailscale serve aggiunge chi è): sì
+        self.elenco(intest={"X-Forwarded-For": "100.64.0.2", "Tailscale-User-Login": "samuele@example.com"})
+        # da Internet (Funnel, con il nome del Mac): serve la password...
+        nome = "mac-mini-di-samuele.tail1b5bf3.ts.net:10000"
+        fuori = dict(FUNNEL, Host=nome, **{"X-Forwarded-Host": nome})
+        self.assertEqual(self.s.get("/api/extra/trasloco/elenco", intest=fuori)[0], 401)
+        # ...e anche con il biscotto di Samuele (la password giusta) il trasloco da Internet no
+        r = subprocess.run([sys.executable, "-I", SERVER, "--imposta-password", "--cache", self.c["cache"]],
+                           input=b"password-di-prova\n", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        st, h, _ = richiesta(self.s.porta, "POST", "/accesso", b"nome=Atlante+Musica&password=password-di-prova",
+                             intest=dict(fuori, **{"Content-Type": "application/x-www-form-urlencoded",
+                                                   "Origin": "https://" + nome}))
+        biscotto = next((v.split(";")[0] for v in h.get_all("Set-Cookie") or [] if v.startswith("am_accesso=")), "")
+        self.assertTrue(biscotto, (st, h.get_all("Set-Cookie")))
+        st, _, b = self.s.get("/api/extra/trasloco/elenco", intest=dict(fuori, Cookie=biscotto))
+        self.assertEqual(st, 403, b)
+        self.assertIn("rete Tailscale", json.loads(b)["errore"])
+        # a che punto è sì (la Gestione lo mostra anche da Internet: non dice niente dei file)
+        st, _, b = self.s.get("/api/extra/trasloco/stato", intest=dict(fuori, Cookie=biscotto))
+        self.assertEqual((st, json.loads(b)["luogo"]), (200, "mac"))
+        # un percorso fuori dall'area, un'area che non c'è, un collegamento verso fuori
+        a = quote(self.c["musica"])
+        for r, codice in (("../cache/liste/samuele.json", 400), ("/etc/passwd", 400), ("Artista//Album", 400),
+                          ("Fuori/hostname", 404), ("Collegato.mp3", 200)):
+            self.assertEqual(self.s.get("/api/extra/trasloco/file?a=%s&r=%s" % (a, quote(r)))[0], codice, r)
+        self.assertEqual(self.s.get("/api/extra/trasloco/file?a=%s&r=passwd" % quote("/etc"))[0], 404)
+
+    def test_3_file_con_range(self):
+        uno = os.path.join(self.c["musica"], "Artista", "Album", "01 Uno.mp3")
+        with open(uno, "rb") as f:
+            dati = f.read()
+        q = "/api/extra/trasloco/file?a=%s&r=%s" % (quote(self.c["musica"]), quote("Artista/Album/01 Uno.mp3"))
+        st, h, b = self.s.get(q)
+        self.assertEqual((st, b, h["X-Atlante-Mtime-Ns"]), (200, dati, str(os.stat(uno).st_mtime_ns)))
+        st, h, b = self.s.get(q, intest={"Range": "bytes=10-"})
+        self.assertEqual((st, b), (206, dati[10:]))
+
+    def test_4_copia(self):
+        t = self.cloud("copia")
+        self.assertTrue(t.giro())
+        uno = os.path.join(self.c["musica"], "Artista", "Album", "01 Uno.mp3")
+        qui = t.qui(uno)
+        with open(uno, "rb") as f, open(qui, "rb") as g:
+            self.assertEqual(f.read(), g.read())
+        self.assertEqual(os.stat(qui).st_mtime_ns, os.stat(uno).st_mtime_ns)   # la stessa data: la stessa firma
+        self.assertTrue(os.path.isfile(t.qui(os.path.join(self.c["cache"], "liste", "samuele.json"))))
+        self.assertTrue(os.path.isfile(t.qui(os.path.join(self.c["cache"], "auto", "token.json"))))
+        for no in (os.path.join(self.c["cache"], "extra", "tmp", "scarto.bin"), os.path.join(self.c["cache"], "trasloco.json"),
+                   os.path.join(self.c["musica"], ".nascosto.mp3")):
+            self.assertFalse(os.path.exists(t.qui(no)), no)
+        # i collegamenti uguali (un percorso assoluto del Mac è lo stesso percorso sul cloud)
+        self.assertEqual(os.readlink(t.qui(os.path.join(self.c["musica"], "Collegato.mp3"))), qui)
+        self.assertEqual(os.readlink(t.qui(os.path.join(self.c["musica"], "Fuori"))), t.qui("/etc"))
+        self.assertTrue(os.path.isdir(t.qui(os.path.expanduser("~"))))
+        # le opzioni del server del Mac per il server vero del cloud (senza --app)
+        with open(os.path.join(t.cartella, "avvio.json"), encoding="utf-8") as f:
+            avvio = json.load(f)
+        self.assertEqual(avvio["porta"], self.s.porta)
+        self.assertIn(self.c["musica"], avvio["argv"])
+        self.assertNotIn("--app", avvio["argv"])
+        self.assertEqual(avvio["home"], os.path.expanduser("~"))
+        self.assertEqual(t.vedi()["fase"], "completa")
+        # un secondo giro non copia niente
+        self.assertTrue(t.giro())
+        self.assertEqual(t.vedi()["nuovi"], 0)
+        # cambiato sul Mac: si ricopia; tolto dal Mac: si toglie; nuovo: arriva
+        due = os.path.join(self.c["musica"], "Artista", "Album", "02 Due.mp3")
+        with open(due, "ab") as f:
+            f.write(b"\x00" * 1000)
+        os.utime(due, ns=(os.stat(due).st_atime_ns, os.stat(due).st_mtime_ns + 5 * 10 ** 9))
+        nuovo = os.path.join(self.c["musica"], "Nuovo", "04 Quattro.mp3")
+        self.scrivi(nuovo, mp3_finto("Quattro", "Nuovo"))
+        cover = os.path.join(self.c["musica"], "Artista", "Album", "cover.jpg")
+        os.rename(cover, cover + ".via")   # sul Mac un nome nuovo: sul cloud il vecchio va via, il nuovo arriva
+        try:
+            self.assertTrue(t.giro())
+            self.assertEqual(os.path.getsize(t.qui(due)), os.path.getsize(due))
+            self.assertEqual(os.stat(t.qui(due)).st_mtime_ns, os.stat(due).st_mtime_ns)
+            self.assertTrue(os.path.isfile(t.qui(nuovo)))
+            self.assertFalse(os.path.exists(t.qui(cover)))
+            self.assertTrue(os.path.isfile(t.qui(cover + ".via")))
+        finally:
+            os.rename(cover + ".via", cover)
+            os.unlink(nuovo)
+            os.rmdir(os.path.dirname(nuovo))
+        # un pezzo arrivato in un giro di prima si riprende con Range
+        mt = os.stat(uno).st_mtime_ns
+        os.unlink(qui)
+        with open(uno, "rb") as f:
+            dati = f.read()
+        with open("%s.%d.trasloco-parte" % (qui, mt), "wb") as f:
+            f.write(dati[:100])
+        self.assertTrue(t.giro())
+        with open(qui, "rb") as g:
+            self.assertEqual(g.read(), dati)
+        self.assertFalse(os.path.exists("%s.%d.trasloco-parte" % (qui, mt)))
+        # cambiato sul Mac dopo l'elenco (un file che cambia di continuo): arriva la versione di adesso, con la sua data
+        reg = os.path.join(self.c["cache"], "registro-prova.log")
+        self.scrivi(reg, b"riga 1\n")
+        vecchio = t.trova_mac()
+        reg_mt = os.stat(reg).st_mtime_ns
+        with open(reg, "ab") as f:
+            f.write(b"riga 2\n")
+        os.utime(reg, ns=(reg_mt, reg_mt + 7 * 10 ** 9))
+        with unittest.mock.patch.object(t, "_leggi_elenco", return_value=vecchio):
+            self.assertTrue(t.giro())
+        with open(t.qui(reg), "rb") as g:
+            self.assertEqual(g.read(), b"riga 1\nriga 2\n")
+        self.assertEqual(os.stat(t.qui(reg)).st_mtime_ns, reg_mt + 7 * 10 ** 9)
+        os.unlink(reg)
+        # un pezzo di una versione vecchia non si attacca a quella nuova: si butta e al giro dopo si copia da capo
+        vecchio = t.trova_mac()
+        mt2 = os.stat(due).st_mtime_ns
+        os.unlink(t.qui(due))
+        with open(due, "rb") as f:
+            prima = f.read()
+        with open("%s.%d.trasloco-parte" % (t.qui(due), mt2), "wb") as f:
+            f.write(prima[:50])
+        with open(due, "ab") as f:
+            f.write(b"\x02" * 300)
+        os.utime(due, ns=(mt2, mt2 + 3 * 10 ** 9))
+        with unittest.mock.patch.object(t, "_leggi_elenco", return_value=vecchio):
+            self.assertFalse(t.giro())
+        self.assertFalse(os.path.exists("%s.%d.trasloco-parte" % (t.qui(due), mt2)))
+        self.assertTrue(t.giro())
+        with open(due, "rb") as f, open(t.qui(due), "rb") as g:
+            self.assertEqual(f.read(), g.read())
+
+    def test_5_senza_spazio(self):
+        t = self.cloud("pieno", margine=10 ** 18, margine_altro=10 ** 18)   # nessun disco ha tanto spazio: la musica non sta
+        self.assertFalse(t.giro())
+        st = t.vedi()
+        self.assertGreater(st["senza_spazio"], 0)
+        self.assertEqual(st["fase"], "copia")
+        self.assertIn("non stanno sul disco", st["testo"])
+
+    def test_6_mac_spento(self):
+        t = self.m.Trasloco(os.path.join(self.base, "spento-stato"), da="http://127.0.0.1:%d/" % porta_libera(),
+                            radice=os.path.join(self.base, "spento"), margine=0, pausa=0)
+        self.assertFalse(t.giro())
+        self.assertEqual(t.vedi()["fase"], "mac")
+        with open(os.path.join(t.cartella, "trasloco.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["fase"], "mac")
+
+    def test_7_cloud_comando(self):
+        d = os.path.join(self.base, "comando")
+        os.makedirs(d)
+        with open(os.path.join(d, "avvio.json"), "w", encoding="utf-8") as f:
+            json.dump({"home": "/Users/samuele", "porta": 8790, "argv": [
+                "/Volumes/Backup/Musica", "--porta", "8790", "--app", "/Users/samuele/Atlante/musica", "--cert=/x.crt",
+                "--chiave", "/x.key", "--pubblico", "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"],
+                "ambiente": {"ATLANTE_PROPRIETARI": "samuele@example.com", "ATLANTE_ASCOLTO": "0.0.0.0", "PATH": "/no"}}, f)
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_ASCOLTO": "0.0.0.0"}):
+            args, env = self.m._cloud_comando(d, "/opt/atlante/musica/server/musica_libreria.py")
+        self.assertEqual(args[1:], ["-I", "/opt/atlante/musica/server/musica_libreria.py", "/Volumes/Backup/Musica", "--porta",
+                                    "8790", "--pubblico", "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"])
+        self.assertEqual((env["HOME"], env["ATLANTE_PROPRIETARI"], env["ATLANTE_CLOUD"]), ("/Users/samuele", "samuele@example.com", d))
+        self.assertNotIn("ATLANTE_ASCOLTO", env)   # sul cloud solo 127.0.0.1: davanti c'è tailscale serve
+        self.assertNotEqual(env.get("PATH"), "/no")
+        self.assertEqual(env["ATLANTE_SPAZIO_MIN_GB"], "10")
+        # il server vero sul cloud dice di essere lì (la Gestione lo mostra)
+        with open(os.path.join(d, "trasloco.fatto"), "w", encoding="utf-8") as f:
+            json.dump({"quando": 1764200000, "nome": "mac-mini-di-samuele"}, f)
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_CLOUD": d}):
+            self.assertEqual(self.m._trasloco_stato_qui(), {"luogo": "cloud", "fatto": {"quando": 1764200000, "nome": "mac-mini-di-samuele"}})
+
+    def test_8_pagina_durante_la_copia(self):
+        porta, ferma = porta_libera(), threading.Event()
+        d = os.path.join(self.base, "pagina")
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_TRASLOCO_DA": "http://127.0.0.1:%d/" % porta_libera()}):
+            fatto = []
+            th = threading.Thread(target=lambda: fatto.append(self.m._modo_trasloco(d, porta, ferma)), daemon=True)
+            th.start()
+            try:
+                aspetta(lambda: os.path.exists(os.path.join(d, "trasloco.json")), 10)
+                st, h, b = richiesta(porta, "GET", "/api/extra/trasloco/stato")
+                self.assertEqual((st, json.loads(b)["fase"]), (200, "mac"))
+                st, h, b = richiesta(porta, "GET", "/")
+                self.assertEqual(st, 200)
+                self.assertIn("Atlante si sta trasferendo nel cloud", b.decode("utf-8"))
+                self.assertIn("Il Mac non risponde", b.decode("utf-8"))
+                self.assertEqual(richiesta(porta, "GET", "/api/musica/catalogo")[0], 503)
+            finally:
+                ferma.set()
+                th.join(10)
+        self.assertEqual(fatto, [1])
+
+
+class TestTraslocoPassaggio(ProvaTrasloco, unittest.TestCase):
+    """Il passaggio: il Mac si ferma, cede il nome, il cloud lo prende con gli stessi indirizzi; poi il Mac resta fermo."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def test_passaggio(self):
+        t = self.cloud()
+        self.assertTrue(t.giro())
+        # qualcuno ascolta dal Mac: si aspetta
+        t.elenco["suonano"] = 1
+        self.assertFalse(t.passaggio())
+        self.assertEqual(t.vedi()["fase"], "ascolto")
+        self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0})   # il Mac accetta ancora le modifiche
+        t.elenco["suonano"] = 0
+        with self.come_cloud():
+            self.assertTrue(t.passaggio())
+        rete = self.rete_leggi()["nodi"]
+        self.assertEqual((rete["mac"]["dns"], rete["cloud"]["dns"]), ("mac-mini-di-samuele-casa", "mac-mini-di-samuele"))
+        # sul cloud gli stessi indirizzi di Atlante sul Mac (non quello di Accessi), Funnel solo sulla 10000
+        web = rete["cloud"]["serve"]
+        h = "mac-mini-di-samuele.tail1b5bf3.ts.net"
+        self.assertEqual(sorted(web["Web"]), [h + ":10000", h + ":8448"])
+        self.assertEqual({k: v["Handlers"]["/"]["Proxy"] for k, v in web["Web"].items()},
+                         {h + ":10000": "http://127.0.0.1:%d" % self.s.porta, h + ":8448": "http://127.0.0.1:%d" % self.s.porta})
+        self.assertEqual(web["AllowFunnel"], {h + ":10000": True})
+        self.assertTrue(os.path.exists(os.path.join(t.cartella, "trasloco.fatto")))
+        self.assertEqual(t.vedi()["fase"], "fatto")
+        # il Mac: fermo per le modifiche (anche dopo un riavvio), le letture vanno
+        st = self.s.json("GET", "/api/extra/trasloco/stato")
+        self.assertEqual((st["bloccato"], st["ceduto"]["vecchio"], st["ceduto"]["nuovo"], st["ceduto"]["fatto"]),
+                         ("fatto", "mac-mini-di-samuele", "mac-mini-di-samuele-casa", True))
+        self.assertEqual(st["copia"]["fase"], "completa")
+        j = self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0}, 503)
+        self.assertIn("nel cloud", j["errore"])
+        self.s.ferma()
+        self.s.avvia()
+        self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0}, 503)
+        self.assertEqual(self.s.get("/api/musica/catalogo")[0], 200)
+
+
+class TestTraslocoAnnullato(ProvaTrasloco, unittest.TestCase):
+    """Un passaggio che non riesce torna indietro: il Mac riprende il suo nome e accetta di nuovo le modifiche."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def setUp(self):
+        st = self.rete_leggi()
+        st["nodi"]["mac"]["dns"], st["nodi"]["cloud"]["dns"] = "mac-mini-di-samuele", "atlante-cloud"
+        st.pop("manuale", None)
+        self.rete_scrivi(st)
+
+    def imposta(self, **k):
+        st = self.rete_leggi()
+        st.update(k)
+        self.rete_scrivi(st)
+
+    def controlla_tornato(self, t):
+        rete = self.rete_leggi()["nodi"]
+        self.assertEqual((rete["mac"]["dns"], rete["cloud"]["dns"]), ("mac-mini-di-samuele", "atlante-cloud"))
+        self.assertFalse(os.path.exists(os.path.join(t.cartella, "trasloco.fatto")))
+        self.assertEqual(t.vedi()["fase"], "errore")
+        st = self.s.json("GET", "/api/extra/trasloco/stato")
+        self.assertEqual((st["bloccato"], st["ceduto"]), ("", None))
+        self.s.json("POST", "/api/extra/liste", {"playlist": [], "dopo": 0})   # le modifiche si accettano di nuovo
+
+    def test_1_mac_con_nome_scelto_a_mano(self):
+        self.imposta(manuale={"mac": True})
+        t = self.cloud("a-mano")
+        self.assertTrue(t.giro())
+        with self.come_cloud():
+            self.assertFalse(t.passaggio())
+        self.assertIn("non ha cambiato nome", t.vedi()["testo"])
+        self.controlla_tornato(t)
+
+    def test_2_il_cloud_non_prende_il_nome(self):
+        self.imposta(manuale={"cloud": True})
+        t = self.cloud("senza-nome")
+        self.assertTrue(t.giro())
+        with self.come_cloud():
+            self.assertFalse(t.passaggio())
+        self.assertIn("non è passato al cloud", t.vedi()["testo"])
+        self.controlla_tornato(t)
+
+    def test_3_funnel_non_permesso_sul_cloud(self):
+        self.imposta(funnel_vietato={"cloud": True})
+        t = self.cloud("senza-funnel")
+        self.assertTrue(t.giro())
+        with self.come_cloud():
+            self.assertFalse(t.passaggio())
+        self.assertIn("funnel", t.vedi()["testo"])
+        self.controlla_tornato(t)
+        self.imposta(funnel_vietato={})
+
+
+class TestTraslocoTrovaMac(ProvaTrasloco, unittest.TestCase):
+    """Con «auto» il cloud cerca il Mac tra i dispositivi macOS accesi della rete Tailscale (qui nessuno risponde
+    davvero all'indirizzo https: si guarda solo chi prova)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac({"macbook": {"dns": "macbook", "os": "macOS", "ip": "100.64.0.4", "acceso": False}})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def test_candidati(self):
+        t = self.m.Trasloco(os.path.join(self.base, "auto-stato"), da="auto", pausa=0)
+        with self.come_cloud():
+            self.assertEqual(t._candidati(), ["https://mac-mini-di-samuele.tail1b5bf3.ts.net/",
+                                              "https://mac-mini-di-samuele.tail1b5bf3.ts.net:8448/",
+                                              "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"])
+
+
+# oci finto (Oracle Cloud Shell): risponde come Oracle, una rete e una macchina alla volta; la macchina Arm all'inizio
+# «Out of host capacity» per FINTO_PIENO tentativi. Scrive i comandi in oci.log e le cose create in oci.json.
+FINTO_OCI = r"""
+import json, os, sys
+a = sys.argv[1:]
+d = os.environ["FINTO_DIR"]
+fs = os.path.join(d, "oci.json")
+try:
+    st = json.load(open(fs))
+except (OSError, ValueError):
+    st = {"lanci": 0}
+with open(os.path.join(d, "oci.log"), "a") as f:
+    f.write(json.dumps(a) + "\n")
+
+def val(nome):
+    return a[a.index(nome) + 1] if nome in a else None
+
+def esce(x):
+    json.dump(st, open(fs, "w"))
+    print(x if isinstance(x, str) else json.dumps(x))
+    sys.exit(0)
+
+q = val("--query") or ""
+cmd = " ".join(x for x in a[:3] if not x.startswith("-"))
+if cmd == "iam region-subscription list":
+    esce("eu-milan-1")
+if cmd == "iam availability-domain list":
+    esce(["xyz:EU-MILAN-1-AD-1", "xyz:EU-MILAN-1-AD-2"])
+if cmd == "compute image list":
+    esce("ocid1.image.ubuntu2404" if val("--operating-system-version") == "24.04" else "null")
+for tipo in ("vcn", "internet-gateway", "subnet"):
+    if cmd == "network %s list" % tipo:
+        esce(st.get(tipo) or "null")
+    if cmd == "network %s create" % tipo:
+        st[tipo] = "ocid1.%s.uno" % tipo
+        esce(st[tipo])
+if cmd == "network vcn get":
+    esce("ocid1.routetable.uno" if "route" in q else "ocid1.securitylist.uno")
+if cmd == "network route-table update":
+    st["strada"] = val("--route-rules")
+    esce("{}")
+if cmd == "network security-list get":
+    esce([{"protocol": "6", "source": "0.0.0.0/0", "is-stateless": False,
+           "tcp-options": {"destination-port-range": {"min": 22, "max": 22}, "source-port-range": None}}])
+if cmd == "network security-list update":
+    st["regole"] = json.load(open(val("--ingress-security-rules")[len("file://"):]))
+    esce("{}")
+if cmd == "compute instance list":
+    esce(st.get("macchina") or "null")
+if cmd == "compute instance launch":
+    st["lanci"] += 1
+    st["avvio"] = {k: val(k) for k in ("--shape", "--shape-config", "--boot-volume-size-in-gbs", "--availability-domain")}
+    if st["lanci"] <= int(os.environ.get("FINTO_PIENO", "0")):
+        json.dump(st, open(fs, "w"))
+        sys.stderr.write('ServiceError: {"code": "InternalError", "message": "Out of host capacity.", "status": 500}\n')
+        sys.exit(1)
+    st["macchina"] = "ocid1.instance.uno"
+    esce(st["macchina"])
+if cmd == "compute instance get":
+    esce("RUNNING" if "lifecycle" in q else "{}")
+if cmd == "compute instance list-vnics":
+    esce("203.0.113.10")
+sys.stderr.write("comando sconosciuto al finto oci: %r\n" % a)
+sys.exit(2)
+"""
+
+
+class TestCloudScript(unittest.TestCase):
+    """server/cloud/: gli script si leggono (bash -n) e oracle.sh, con un oci finto, crea rete e macchina gratuite, riprova
+    quando Oracle non ha macchine Arm libere, apre la porta di Tailscale, entra nella macchina e lancia installa.sh; una
+    seconda volta non rifà niente."""
+
+    CLOUD = os.path.join(QUI, "cloud")
+
+    def test_1_sintassi(self):
+        for n in ("oracle.sh", "installa.sh", "aggiorna-cloud.sh", "collega.sh"):
+            r = subprocess.run(["bash", "-n", os.path.join(self.CLOUD, n)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(r.returncode, 0, n + ": " + r.stdout.decode("utf-8", "replace"))
+        with open(os.path.join(self.CLOUD, "installa.sh"), encoding="utf-8") as f:
+            testo = f.read()
+        self.assertIn("--cloud $BASE/stato", testo)                  # il servizio parte nel modo trasloco
+        self.assertIn('--https=10000 "http://127.0.0.1:$PORTA"', testo)   # Funnel solo sulla 10000
+        self.assertNotRegex(testo, r"funnel[^\n]*--https=(443|8443)\b")
+
+    def test_2_oracle(self):
+        base = tempfile.mkdtemp(prefix="atlante-oracle-")
+        self.addCleanup(shutil.rmtree, base, True)
+        fbin, fdir = os.path.join(base, "bin"), os.path.join(base, "finto")
+        os.makedirs(fbin)
+        os.makedirs(fdir)
+        for nome, codice in (("oci", FINTO_OCI),
+                             ("ssh", "import json,os,sys\nopen(os.path.join(os.environ['FINTO_DIR'],'ssh.log'),'a').write(json.dumps(sys.argv[1:])+'\\n')"),
+                             ("ssh-keygen", "import sys\nf=sys.argv[sys.argv.index('-f')+1]\nopen(f,'w').write('privata')\nopen(f+'.pub','w').write('ssh-ed25519 AAAA prova')")):
+            p = os.path.join(fbin, nome)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("#!%s\n%s\n" % (sys.executable, codice))
+            os.chmod(p, 0o755)
+        env = dict(os.environ, PATH=fbin + os.pathsep + os.environ.get("PATH", ""), FINTO_DIR=fdir, HOME=base,
+                   OCI_TENANCY="ocid1.tenancy.prova", ATLANTE_PAUSA="0", FINTO_PIENO="3")
+
+        def lancia():
+            r = subprocess.run(["bash", os.path.join(self.CLOUD, "oracle.sh")], env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=120)
+            return r.returncode, r.stdout.decode("utf-8", "replace")
+
+        def comandi():
+            with open(os.path.join(fdir, "oci.log")) as f:
+                return [json.loads(x) for x in f]
+
+        codice, out = lancia()
+        self.assertEqual(codice, 0, out)
+        with open(os.path.join(fdir, "oci.json")) as f:
+            st = json.load(f)
+        self.assertEqual(st["lanci"], 4)   # 3 volte «Out of host capacity» (sui due centri dati), poi la macchina
+        self.assertIn("Oracle non ha macchine Arm libere in questo momento", out)
+        self.assertEqual(st["avvio"]["--shape"], "VM.Standard.A1.Flex")
+        self.assertEqual(json.loads(st["avvio"]["--shape-config"]), {"ocpus": 2, "memoryInGBs": 12})   # il gratuito
+        self.assertEqual(st["avvio"]["--boot-volume-size-in-gbs"], "200")
+        self.assertTrue(all(c[c.index("--region") + 1] == "eu-milan-1" for c in comandi()[1:]))   # la regione di casa
+        self.assertIn('"networkEntityId":"ocid1.internet-gateway.uno"', st["strada"])
+        # la porta di Tailscale si aggiunge alle regole di prima, scritte come le vuole oci (camelCase)
+        self.assertEqual(st["regole"][0]["tcpOptions"]["destinationPortRange"], {"min": 22, "max": 22})
+        self.assertEqual(st["regole"][1]["udpOptions"]["destinationPortRange"], {"min": 41641, "max": 41641})
+        self.assertTrue(os.path.isfile(os.path.join(base, ".ssh", "atlante.pub")))
+        with open(os.path.join(fdir, "ssh.log")) as f:
+            ssh = [json.loads(x) for x in f]
+        self.assertIn("ubuntu@203.0.113.10", ssh[-1])
+        self.assertIn("-t", ssh[-1])
+        self.assertIn("musica/server/cloud/installa.sh", ssh[-1][-1])
+        self.assertIn("sudo bash /tmp/atlante-installa.sh", ssh[-1][-1])
+        # la seconda volta: niente di nuovo da creare
+        os.unlink(os.path.join(fdir, "oci.log"))
+        codice, out = lancia()
+        self.assertEqual(codice, 0, out)
+        fatti = {" ".join(x for x in c[:3] if not x.startswith("-")) for c in comandi()}
+        self.assertFalse({"network vcn create", "network subnet create", "network internet-gateway create",
+                          "compute instance launch"} & fatti, fatti)
+
+
+class TestTraslocoAbbinamento(ProvaTrasloco, unittest.TestCase):
+    """Dal telefono, senza comandi: il link «Crea il server su Oracle» (lo stack di Oracle con il segreto dell'abbinamento
+    e l'indirizzo pubblico del Mac già scritti) e gli avvisi del server nuovo, da Internet, con il segreto."""
+
+    PUB = "https://mac-mini-di-samuele.tail1b5bf3.ts.net:10000/"
+    FUORI = dict(FUNNEL, Host="mac-mini-di-samuele.tail1b5bf3.ts.net:10000",
+                 **{"X-Forwarded-Host": "mac-mini-di-samuele.tail1b5bf3.ts.net:10000"})
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepara_mac(extra=["--pubblico", cls.PUB])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.finisci()
+
+    def segreto(self):
+        j = self.s.json("GET", "/api/extra/trasloco/oracle")
+        return json.loads(parse_qs(urlsplit(j["link"]).query)["zipUrlVariables"][0])["segreto"]
+
+    def avviso(self, corpo, codice=200):
+        st, _, b = richiesta(self.s.porta, "POST", "/api/extra/trasloco/collega", corpo, intest=self.FUORI)
+        self.assertEqual(st, codice, b)
+        return json.loads(b)
+
+    def test_1_link_per_oracle(self):
+        j = self.s.json("GET", "/api/extra/trasloco/oracle")
+        u = urlsplit(j["link"])
+        self.assertEqual("%s://%s%s" % (u.scheme, u.netloc, u.path), "https://cloud.oracle.com/resourcemanager/stacks/create")
+        q = parse_qs(u.query)
+        self.assertEqual(q["zipUrl"], ["https://github.com/samuelemanfredi/atlante/raw/main/musica/server/cloud/oracle-stack.zip"])
+        v = json.loads(q["zipUrlVariables"][0])
+        self.assertEqual(v["mac"], self.PUB)
+        self.assertRegex(v["segreto"], r"^[A-Za-z0-9_-]{20,100}$")   # la stessa regola di variables.tf
+        self.assertEqual(j["iscrizione"], "https://signup.cloud.oracle.com/")
+        self.assertEqual(self.segreto(), v["segreto"])   # rifatto: lo stesso abbinamento
+        p = os.path.join(self.c["cache"], "trasloco-abbinamento.json")
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        self.assertTrue(self.s.json("GET", "/api/extra/trasloco/stato")["abbinato"])
+        # da Internet il link no (è di Samuele), e nemmeno l'elenco
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/trasloco/oracle", intest=self.FUORI)[0], 401)
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/trasloco/elenco", intest=self.FUORI)[0], 401)
+
+    def test_2_avvisi_dal_cloud(self):
+        s = self.segreto()
+        self.avviso({"segreto": "x" * 43, "fase": "collega", "url": "https://login.tailscale.com/a/abc"}, 403)
+        self.avviso({"fase": "collega"}, 403)
+        self.avviso({"segreto": s, "fase": "installazione", "testo": "Il server nel cloud si sta installando"})
+        self.assertEqual(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["fase"], "installazione")
+        self.avviso({"segreto": s, "fase": "collega", "url": "https://login.tailscale.com/a/abc123XYZ"})
+        cl = self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]
+        self.assertEqual((cl["fase"], cl["url"]), ("collega", "https://login.tailscale.com/a/abc123XYZ"))
+        # solo il link che quella fase può portare
+        for fase, url in (("collega", "https://login.tailscale.evil.com/a/abc"), ("collega", "https://login.tailscale.com/a/x\"><b>"),
+                          ("installazione", "https://login.tailscale.com/a/abc"), ("collegato", "javascript:alert(1)")):
+            self.avviso({"segreto": s, "fase": fase, "url": url}, 400)
+        self.avviso({"segreto": s, "fase": "boh"}, 400)
+        self.avviso({"segreto": s, "fase": "funnel", "url": "https://login.tailscale.com/f/funnel?node=nAbc1"})
+        self.avviso({"segreto": s, "fase": "errore", "testo": "riga\n" * 1000})
+        self.assertEqual(len(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["testo"]), 1499)
+        # le righe del registro senza i colori del terminale
+        self.avviso({"segreto": s, "fase": "errore", "testo": "\n\x1b[1m==> Programmi\x1b[0m\nE: pacchetto\x07 mancante"})
+        self.assertEqual(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["testo"], "==> Programmi\nE: pacchetto mancante")
+        self.avviso({"segreto": s, "fase": "collegato", "url": "https://atlante-cloud.tail1b5bf3.ts.net/"})
+        self.assertEqual(self.s.json("GET", "/api/extra/trasloco/stato")["cloud"]["fase"], "collegato")
+
+    def test_3_senza_funnel(self):
+        with unittest.mock.patch.object(self.m, "PUBBLICO", ""), unittest.mock.patch.object(self.m, "_tailscale_programma", lambda: None):
+            self.assertEqual(self.m._trasloco_pubblico(), "")
+            with self.assertRaises(self.m.ErroreExtra) as e:
+                self.m._trasloco_oracle()
+            self.assertEqual(e.exception.codice, 409)
+            self.assertIn("Funnel", e.exception.testo)
+        with unittest.mock.patch.object(self.m, "PUBBLICO", "https://Mac.Tail1b5bf3.ts.net:10000/musica/"):
+            self.assertEqual(self.m._trasloco_pubblico(), "https://mac.tail1b5bf3.ts.net:10000/")
+
+    def test_9_troppi_avvisi(self):
+        codici = [richiesta(self.s.porta, "POST", "/api/extra/trasloco/collega", {"segreto": "y" * 43, "fase": "collega"},
+                            intest=self.FUORI)[0] for _ in range(130)]
+        self.assertEqual(set(codici), {403, 429})
+        self.assertEqual(codici[-1], 429)
+
+
+class TestCloudStack(unittest.TestCase):
+    """server/cloud/oracle-stack.zip, lo stack che «Crea il server su Oracle» apre: uguale ai file di oracle-stack/
+    (fai_stack.py), solo risorse gratuite, regole che proteggono lo script del primo avvio, installazione automatica."""
+
+    CLOUD = os.path.join(QUI, "cloud")
+
+    def leggi(self, n):
+        with open(os.path.join(self.CLOUD, "oracle-stack", n), encoding="utf-8") as f:
+            return f.read()
+
+    def test_zip_uguale_ai_file(self):
+        import zipfile
+        spec = importlib.util.spec_from_file_location("fai_stack", os.path.join(self.CLOUD, "fai_stack.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        with zipfile.ZipFile(os.path.join(self.CLOUD, "oracle-stack.zip")) as z:
+            dentro = {n: z.read(n) for n in z.namelist()}
+        self.assertEqual(dentro, dict(m.contenuto()), "oracle-stack.zip è vecchio: va rifatto con python3 cloud/fai_stack.py")
+
+    def test_solo_risorse_gratuite(self):
+        main = self.leggi("main.tf")
+        for x in ('shape               = "VM.Standard.A1.Flex"', "ocpus         = 2", "memory_in_gbs = 12",
+                  "boot_volume_size_in_gbs = 200", "retry_duration_seconds = 10800", 'operating_system         = "Canonical Ubuntu"'):
+            self.assertIn(x, main)
+        self.assertEqual(json.loads(self.leggi("retries.json"))["max_attempts"], 0)   # riprova finché Oracle non ha posto
+        self.assertNotIn("protocol = \"6\"", main)   # nessuna porta TCP aperta da Internet (niente SSH)
+
+    def test_regole_e_avvio(self):
+        var, avvio = self.leggi("variables.tf"), self.leggi("avvio.sh.tpl")
+        self.assertIn('regex("^[A-Za-z0-9_-]{20,100}$", var.segreto)', var)
+        self.assertIn('regex("^https://[a-z0-9.-]+(:[0-9]{1,5})?/$", var.mac)', var)
+        self.assertIn("bash /root/atlante-installa.sh --automatico", avvio)
+        self.assertIn("ATLANTE_SEGRETO=${segreto}", avvio)
+        self.assertIn("visible: false", self.leggi("schema.yaml"))
+        m = modulo_server("musica_libreria_stack")
+        self.assertTrue(m.TRASLOCO_STACK.endswith("/raw/main/musica/server/cloud/oracle-stack.zip"), m.TRASLOCO_STACK)
+
+
+FINTO_TAILSCALE_COLLEGA = r'''
+import json, os, sys
+a = sys.argv[1:]
+d = os.environ["FINTO_DIR"]
+fs = os.path.join(d, "ts.json")
+st = json.load(open(fs))
+open(os.path.join(d, "ts.log"), "a").write(json.dumps(a) + "\n")
+
+def salva():
+    json.dump(st, open(fs + ".tmp", "w"))
+    os.replace(fs + ".tmp", fs)
+
+if a == ["status", "--json"]:
+    o = {"BackendState": st["stato"], "Self": {"DNSName": "atlante-cloud.tail1b5bf3.ts.net."}}
+    if st["stato"] == "NeedsLogin" and st.get("su"):
+        o["AuthURL"] = "https://login.tailscale.com/a/finto123"
+    print(json.dumps(o))
+elif a[:1] == ["up"]:
+    st["su"] = True
+    salva()
+elif a[:2] in (["serve", "status"], ["funnel", "status"]):
+    print(json.dumps(st.get("serve", {})))
+elif a[:1] in (["serve"], ["funnel"]):
+    st.setdefault("comandi", []).append(a)
+    salva()
+    if a[0] == "funnel" and st.get("funnel_vietato"):
+        print("Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/funnel?node=nF1\n")
+        sys.exit(1)
+elif a[:1] == ["set"]:
+    pass
+else:
+    sys.exit(2)
+'''
+
+
+class TestCollegaScript(unittest.TestCase):
+    """server/cloud/collega.sh, sulla macchina nuova: avvia tailscale up, manda al Mac (da Internet, con il segreto
+    dell'abbinamento) il link per entrare nella rete Tailscale e, appena la macchina è dentro, gli indirizzi di Atlante e
+    «collegato». Con un tailscale finto e un Mac finto qui: la macchina «entra» quando il Mac riceve il link."""
+
+    def giro(self, stato_ts, fatto=False):
+        base = tempfile.mkdtemp(prefix="atlante-collega-")
+        self.addCleanup(shutil.rmtree, base, True)
+        fbin, fdir = os.path.join(base, "bin"), os.path.join(base, "finto")
+        os.makedirs(fbin)
+        os.makedirs(fdir)
+        os.makedirs(os.path.join(base, "opt", "stato"))
+        if fatto:
+            open(os.path.join(base, "opt", "stato", "trasloco.fatto"), "w").close()
+        with open(os.path.join(fdir, "ts.json"), "w") as f:
+            json.dump(stato_ts, f)
+        for nome, codice in (("tailscale", "#!%s\n%s" % (sys.executable, FINTO_TAILSCALE_COLLEGA)),
+                             ("timeout", "#!/bin/sh\nshift\nexec \"$@\"\n")):
+            p = os.path.join(fbin, nome)
+            with open(p, "w") as f:
+                f.write(codice)
+            os.chmod(p, 0o755)
+        arrivati, cartella = [], fdir
+
+        class Mac(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                corpo = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                arrivati.append((self.path, corpo))
+                if corpo.get("fase") == "collega":   # Samuele tocca il link: la macchina entra nella rete
+                    with open(os.path.join(cartella, "ts.json")) as f:
+                        st = json.load(f)
+                    st["stato"] = "Running"
+                    with open(os.path.join(cartella, "ts.json.tmp"), "w") as f:
+                        json.dump(st, f)
+                    os.replace(os.path.join(cartella, "ts.json.tmp"), os.path.join(cartella, "ts.json"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *x):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Mac)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        env_file = os.path.join(base, "collega.env")
+        with open(env_file, "w") as f:
+            f.write("ATLANTE_SEGRETO=segreto_di_prova_1234567890\nATLANTE_MAC_PUBBLICO=http://127.0.0.1:%d/\n" % srv.server_address[1])
+        env = dict(os.environ, PATH=fbin + os.pathsep + os.environ.get("PATH", ""), FINTO_DIR=fdir, ATLANTE_COLLEGA_ENV=env_file,
+                   ATLANTE_BASE=os.path.join(base, "opt"), ATLANTE_PAUSA="0.2", ATLANTE_PAUSA_AVVIO="0.1",
+                   ATLANTE_REGISTRO_TS=os.path.join(base, "ts-up.log"))
+        r = subprocess.run(["bash", os.path.join(QUI, "cloud", "collega.sh")], env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, timeout=120)
+        with open(os.path.join(fdir, "ts.json")) as f:
+            st = json.load(f)
+        return r.returncode, r.stdout.decode("utf-8", "replace"), arrivati, st
+
+    def test_1_dal_link_alla_rete(self):
+        codice, out, arrivati, st = self.giro({"stato": "NeedsLogin"})
+        self.assertEqual(codice, 0, out)
+        fasi = [c["fase"] for _, c in arrivati]
+        self.assertEqual((fasi[0], fasi[-1]), ("collega", "collegato"), fasi)
+        self.assertTrue(all(p == "/api/extra/trasloco/collega" and c["segreto"] == "segreto_di_prova_1234567890" for p, c in arrivati))
+        self.assertEqual(arrivati[0][1]["url"], "https://login.tailscale.com/a/finto123")
+        self.assertEqual(arrivati[-1][1]["url"], "https://atlante-cloud.tail1b5bf3.ts.net/")
+        self.assertIn(["serve", "--bg", "--https=443", "http://127.0.0.1:8790"], st["comandi"])
+        self.assertIn(["funnel", "--bg", "--https=10000", "http://127.0.0.1:8790"], st["comandi"])   # Funnel solo sulla 10000
+
+    def test_2_funnel_da_permettere(self):
+        codice, out, arrivati, _ = self.giro({"stato": "NeedsLogin", "funnel_vietato": True})
+        self.assertEqual(codice, 0, out)
+        per_fase = {c["fase"]: c for _, c in arrivati}
+        self.assertEqual(per_fase["funnel"]["url"], "https://login.tailscale.com/f/funnel?node=nF1")
+        self.assertEqual(arrivati[-1][1]["fase"], "collegato")
+
+    def test_3_gia_nella_rete_o_trasloco_finito(self):
+        codice, out, arrivati, st = self.giro({"stato": "Running"})
+        self.assertEqual((codice, [c["fase"] for _, c in arrivati]), (0, ["collegato"]), out)
+        codice, out, arrivati, st = self.giro({"stato": "NeedsLogin"}, fatto=True)
+        self.assertEqual((codice, arrivati, st.get("comandi")), (0, [], None), out)
+
+
+# ---------- Atlante Musica nel cloud (classe Cloud, api/extra/cloud) ----------
+# Un Worker finto qui (le stesse regole di atlante-server/src/musica_cloud.js: richiama il Mac per l'abbinamento, firme
+# HMAC su metodo, percorso, ora e lunghezza, pezzi da 1,9 MB) e il Mac di prova con la musica nel cloud accesa verso di lui.
+
+class FintoWorker(http.server.BaseHTTPRequestHandler):
+    """Lo stato in self.server.w: chiave, rapporti, catalogo, brani {id: {byte, tipo, firma, pezzi}}, copertine, liberi."""
+
+    def log_message(self, *x):
+        pass
+
+    def _manda(self, codice, dati):
+        b = json.dumps(dati).encode("utf-8")
+        self.send_response(codice)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _corpo(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return self.rfile.read(n) if n else b""
+
+    def _in_pausa(self):
+        """I limiti gratuiti del giorno finiti (come il Worker vero): 503 con l'ora di ripresa per tutto il resto."""
+        fino = self.server.w.get("pausa_fino")
+        if not fino or fino <= time.time():
+            return False
+        b = json.dumps({"errore": "Cloud della musica in pausa: finiti i limiti gratuiti di oggi", "pausa_fino": fino}).encode()
+        self.send_response(503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Retry-After", str(max(60, int(fino - time.time()))))
+        self.end_headers()
+        self.wfile.write(b)
+        self.server.w.setdefault("in_pausa", []).append(self.path)
+        return True
+
+    def _firmata(self, corpo):
+        w = self.server.w
+        m = re.match(r"^(\d{9,12})\.([0-9a-f]{64})$", self.headers.get("X-Atlante-Firma") or "")
+        if not w.get("chiave") or not m or abs(time.time() - int(m.group(1))) > 900:
+            return False
+        testo = "%s\n%s\n%s\n%d" % (self.command, self.path, m.group(1), len(corpo))
+        atteso = hmac.new(base64.urlsafe_b64decode(w["chiave"] + "="), testo.encode("utf-8"), hashlib.sha256).hexdigest()
+        return hmac.compare_digest(atteso, m.group(2))
+
+    def do_POST(self):
+        w, corpo = self.server.w, self._corpo()
+        if self.path == "/atlante-cloud/abbina":
+            o = json.loads(corpo)
+            try:
+                with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        o["mac"] + "api/extra/cloud/conferma?n=" + o["nonce"], timeout=10) as r:
+                    j = json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return self._manda(403, {"errore": "il Mac non conferma (%d)" % e.code})
+            if j.get("impronta") != hashlib.sha256(o["chiave"].encode()).hexdigest():
+                return self._manda(403, {"errore": "impronta sbagliata"})
+            w["chiave"] = o["chiave"]
+            return self._manda(200, {"ok": True})
+        if self._in_pausa():
+            return
+        if self.path == "/atlante-cloud/rapporto" and self._firmata(corpo):
+            w.setdefault("rapporti", []).append(json.loads(corpo))
+            return self._manda(200, {"ok": True})
+        self._manda(403, {"errore": "Firma del Mac non valida"})
+
+    def do_GET(self):
+        w = self.server.w
+        if self._in_pausa():
+            return
+        u = urlsplit(self.path)
+        if u.path == "/atlante-cloud/inventario" and self._firmata(b""):
+            v = parse_qs(u.query).get("v", [None])[0]
+            w.setdefault("inventari", []).append(v)
+            if v is not None and v == str(w.get("versione", 1)):   # l'elenco non è cambiato: solo lo spazio
+                return self._manda(200, {"uguale": True, "versione": w.get("versione", 1), "liberi": w["liberi"]})
+            return self._manda(200, {"brani": {k: {"byte": v["byte"], "firma": v["firma"], "completo": len(v["pezzi"]) == v["di"]}
+                                               for k, v in w.get("brani", {}).items()}, "liberi": w["liberi"], "versione": w.get("versione", 1)})
+        self._manda(403, {"errore": "Firma del Mac non valida"})
+
+    def do_PUT(self):
+        w, corpo = self.server.w, self._corpo()
+        if self._in_pausa():
+            return
+        if not self._firmata(corpo):
+            return self._manda(403, {"errore": "Firma del Mac non valida"})
+        u = urlsplit(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        if u.path == "/atlante-cloud/catalogo":
+            w.setdefault("catalogo", {})[int(q["n"])] = corpo
+            w["catalogo_firma"] = q["firma"]
+            return self._manda(200, {"ok": True})
+        if u.path.startswith("/atlante-cloud/brano/"):
+            sid, n, di, byte = u.path.rsplit("/", 1)[1], int(q["n"]), int(q["di"]), int(q["byte"])
+            if di != -(-byte // 1900000) or len(corpo) != (1900000 if n < di - 1 else byte - 1900000 * (di - 1)):
+                return self._manda(400, {"errore": "Pezzo della lunghezza sbagliata"})
+            if byte > w["liberi"]:
+                return self._manda(507, {"errore": "Spazio gratuito finito"})
+            b = w.setdefault("brani", {}).setdefault(sid, {"byte": byte, "firma": q["firma"], "tipo": q["tipo"], "di": di, "pezzi": {}})
+            b["pezzi"][n] = corpo
+            w["versione"] = w.get("versione", 1) + 1
+            if len(b["pezzi"]) == di:
+                w["liberi"] -= byte
+                w.setdefault("ordine", []).append(sid)
+            return self._manda(200, {"ok": True, "completo": len(b["pezzi"]) == di})
+        if u.path.startswith("/atlante-cloud/copertina/"):
+            w.setdefault("copertine", {})[u.path.rsplit("/", 1)[1]] = (q.get("tipo"), corpo)
+            return self._manda(200, {"ok": True})
+        self._manda(404, {"errore": "?"})
+
+
+class TestCloudMusica(unittest.TestCase):
+    """Il Mac si abbina al cloud da solo (il Worker lo richiama), manda rapporto, catalogo, copertine e brani convertiti,
+    prima quelli delle playlist e dei preferiti; dà all'app il gettone firmato. La conferma vale solo per il nonce giusto."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base = tempfile.mkdtemp(prefix="atlante-cloud-musica-")
+        cls.c = prepara_cartelle(cls.base)
+        mus = cls.c["musica"]
+        os.makedirs(os.path.join(mus, "A"))
+        cls.percorsi = []
+        for i, t in enumerate(("Primo", "Secondo", "Terzo")):
+            p = os.path.join(mus, "A", "%d %s.mp3" % (i + 1, t))
+            with open(p, "wb") as f:
+                f.write(mp3_finto(t, "Artista", "Album"))
+            os.utime(p, (1700000000 + i * 1000, 1700000000 + i * 1000))   # il più recente è «Terzo»
+            cls.percorsi.append(p)
+        cls.sid = [hashlib.sha1(os.path.abspath(p).encode("utf-8")).hexdigest()[:16] for p in cls.percorsi]
+        # «Primo» è nei preferiti di Samuele: va per primo, anche se è il più vecchio
+        os.makedirs(os.path.join(cls.c["cache"], "liste"))
+        with open(os.path.join(cls.c["cache"], "liste", "p.json"), "w") as f:
+            json.dump({"seq": 1, "liste": {"_preferiti": {"id": "_preferiti", "ids": ["r" + cls.sid[0]]}}}, f)
+        cls.w = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoWorker)
+        cls.w.w = {"liberi": 10 ** 9}
+        threading.Thread(target=cls.w.serve_forever, daemon=True).start()
+        cls.s = Server(cls.base, cls.c)
+        cls.s.ambiente.update({"ATLANTE_CLOUD_MUSICA": "1", "ATLANTE_CLOUD_URL": "http://127.0.0.1:%d/atlante-cloud/" % cls.w.server_address[1],
+                               "ATLANTE_CLOUD_MAC": "http://127.0.0.1:%d/" % cls.s.porta})
+        cls.s.avvia()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.ferma()
+        cls.w.shutdown()
+        cls.w.server_close()
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    def test_1_abbinamento_e_caricamento(self):
+        w = self.w.w
+        self.assertTrue(aspetta(lambda: len(w.get("ordine", [])) == 3, 60), (w.get("ordine"), self.s.leggi_log()[-2000:]))
+        self.assertTrue(w.get("chiave"))
+        self.assertEqual(w["ordine"][0], self.sid[0])   # i preferiti per primi
+        self.assertEqual(w["ordine"][1:], [self.sid[2], self.sid[1]])   # poi i più recenti
+        b = w["brani"][self.sid[0]]
+        self.assertEqual(b["tipo"], "audio/mp4")
+        self.assertTrue(b["firma"].endswith("-96"))
+        self.assertEqual(w["rapporti"][0]["brani"], 3)
+        cat = json.loads(gzip.decompress(b"".join(w["catalogo"][k] for k in sorted(w["catalogo"]))))
+        self.assertEqual(sorted(x["id"] for x in cat["brani"]), sorted(self.sid))
+        # la chiave sta sul Mac, solo per il suo utente
+        st = os.stat(os.path.join(self.c["cache"], "cloud", "stato.json"))
+        self.assertEqual(st.st_mode & 0o777, 0o600)
+        stato = self.s.json("GET", "/api/extra/cloud/stato")
+        self.assertTrue(stato["abbinato"])
+
+    def test_2_gettone_per_l_app(self):
+        self.assertTrue(aspetta(lambda: self.w.w.get("chiave"), 60))
+        j = self.s.json("GET", "/api/extra/cloud/gettone")
+        pay, firma = j["gettone"].split(".")
+        atteso = base64.urlsafe_b64encode(hmac.new(base64.urlsafe_b64decode(self.w.w["chiave"] + "="), pay.encode(),
+                                                   hashlib.sha256).digest()).rstrip(b"=").decode()
+        self.assertEqual(firma, atteso)   # il Worker lo riconosce con la chiave dell'abbinamento
+        o = json.loads(base64.urlsafe_b64decode(pay + "=" * (-len(pay) % 4)))
+        self.assertEqual(o["p"], "p")
+        self.assertGreater(o["e"], time.time() + 300 * 86400)
+        self.assertEqual(j["url"], self.s.ambiente["ATLANTE_CLOUD_URL"])
+        # da Internet senza biscotto: niente gettone
+        st, _, _ = richiesta(self.s.porta, "GET", "/api/extra/cloud/gettone", intest=dict(FUNNEL))
+        self.assertIn(st, (401, 421))
+
+    def test_3_conferma_solo_del_nonce_giusto(self):
+        self.assertEqual(richiesta(self.s.porta, "GET", "/api/extra/cloud/conferma?n=" + "a" * 24)[0], 403)
+        # da Internet, senza biscotto, la rotta risponde (è del Worker) ma senza il nonce giusto dice di no
+        st, _, b = richiesta(self.s.porta, "GET", "/api/extra/cloud/conferma?n=x", intest=dict(FUNNEL, Host="127.0.0.1"))
+        self.assertEqual(st, 403, b)
+
+    def test_4_scelta_e_spazio(self):
+        m = modulo_server("musica_libreria_cloud")
+        c = m.Cloud(os.path.join(self.base, "c2"), url="http://127.0.0.1:9/", mac="http://127.0.0.1:9/")
+        brani = {"a1": {"added": 1}, "a2": {"added": 3}, "a3": {"added": 2}}
+        m.LISTE, m.ASCOLTATI = None, type("A", (), {"conti": {"p": {"2026-12-01": {"ra3": 5, "a1": 1}}}})()
+        self.assertEqual(c.scelta(brani), ["a3", "a1", "a2"])   # i più ascoltati, poi i più recenti
+        self.assertEqual(c.vedi()["abbinato"], False)
+        with self.assertRaises(m.ErroreExtra):
+            c.gettone("p")   # non ancora abbinato
+
+    def _worker_a_parte(self, nome):
+        """Un Worker finto tutto per sé (il caricamento del Server di prova usa l'altro) e un Cloud già abbinato."""
+        m = modulo_server("musica_libreria_cloud_" + nome)
+        w = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoWorker)
+        chiave = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
+        w.w = {"liberi": 10 ** 9, "chiave": chiave}
+        threading.Thread(target=w.serve_forever, daemon=True).start()
+        self.addCleanup(w.server_close)
+        self.addCleanup(w.shutdown)
+        c = m.Cloud(os.path.join(self.base, nome), url="http://127.0.0.1:%d/atlante-cloud/" % w.server_address[1], mac="http://127.0.0.1:9/")
+        c.scrivi(chiave=chiave)
+        return m, w.w, c
+
+    def test_5_inventario_solo_se_cambiato(self):
+        """L'elenco intero dei brani nel cloud costa al Worker una riga letta per brano (7/12/2026: i limiti gratuiti del
+        giorno finiti). Il Mac lo chiede intero solo se la versione è cambiata: altrimenti tiene il suo."""
+        m, w, c = self._worker_a_parte("inv")
+        w["brani"] = {"x1": {"byte": 10, "firma": "f", "tipo": "audio/mp4", "di": 1, "pezzi": {0: b"z"}}}
+        w["versione"] = 7
+        primo = c.inventario()
+        self.assertEqual(list(primo["brani"]), ["x1"])
+        secondo = c.inventario()
+        self.assertEqual(secondo["brani"], primo["brani"])   # «uguale»: l'elenco tenuto dal Mac
+        self.assertEqual(w["inventari"], [None, "7"])
+        w["versione"] = 8
+        w["brani"]["x2"] = {"byte": 20, "firma": "g", "tipo": "audio/mp4", "di": 1, "pezzi": {0: b"y"}}
+        self.assertEqual(sorted(c.inventario()["brani"]), ["x1", "x2"])   # cambiato: di nuovo intero
+        self.assertEqual(w["inventari"], [None, "7", "7"])
+        self.assertEqual(c.inventario()["brani"].keys(), {"x1", "x2"})
+        self.assertEqual(w["inventari"][-1], "8")
+
+    def test_7_brano_cambiato_al_posto_del_vecchio(self):
+        """Un brano cambiato sul Mac (pulito dalla Pulizia audio: firma nuova) prende il posto della sua copia nel cloud
+        anche a cloud pieno: il Worker toglie la vecchia al primo pezzo, quindi il suo posto conta come libero. La Pulizia
+        comincia dai brani che sono nel cloud (l'ultimo inventario)."""
+        m, w, c = self._worker_a_parte("posto")
+        margine = m.CLOUD_MARGINE
+        self.assertFalse(m.Cloud.sta(margine + 100, 0, 200))     # un brano nuovo non sta
+        self.assertTrue(m.Cloud.sta(margine + 100, 150, 200))    # al posto di una copia da 150 byte sì
+        self.assertTrue(m.Cloud.sta(margine + 200, 0, 200))
+        self.assertEqual(c.nel_cloud(), set())                   # nessun inventario ancora
+        w["brani"] = {"x1": {"byte": 10, "firma": "f", "tipo": "audio/mp4", "di": 1, "pezzi": {0: b"z"}}}
+        c.inventario()
+        self.assertEqual(c.nel_cloud(), {"x1"})
+
+    def test_6_cloud_in_pausa_fino_a_mezzanotte(self):
+        """Finiti i limiti gratuiti del giorno, il Worker risponde 503 con l'ora di ripresa (mezzanotte UTC): il Mac
+        aspetta fino ad allora (più qualche minuto a caso), senza riprovare ogni 10 minuti né chiedere un nuovo
+        abbinamento, e lo dice nello stato."""
+        m, w, c = self._worker_a_parte("pausa")
+        fino = int(time.time()) + 3 * 3600
+        w["pausa_fino"] = fino
+        with self.assertRaises(m.ErroreCloud) as e:
+            c.inventario()
+        self.assertTrue(str(e.exception).startswith("503"))
+        self.assertEqual(e.exception.pausa_fino, fino)
+        attese = []
+
+        class Ferma:   # registra le attese del giro e si ferma alla prima
+            def is_set(self):
+                return bool(attese)
+
+            def wait(self, t):
+                attese.append(t)
+                return True
+        c.giro = lambda ferma=None: bool(c.inventario())
+        c.lavora(Ferma())
+        self.assertEqual(len(attese), 1)
+        self.assertGreaterEqual(attese[0], fino - time.time() + 25)
+        self.assertLessEqual(attese[0], fino - time.time() + 305)
+        st = c.vedi()
+        self.assertEqual(st["fase"], "pausa")
+        self.assertEqual(st["pausa_fino"], fino)
+        self.assertTrue(c.chiave())   # la chiave resta: nessun nuovo abbinamento
+        self.assertEqual(len(w["in_pausa"]), 2)   # una domanda per errore, poi l'attesa
+        # passata l'ora, si riparte
+        w["pausa_fino"] = 0
+        self.assertIn("brani", c.inventario())
+
+
+class TestCloudApp(unittest.TestCase):
+    """Atlante Musica nel cloud nell'app: con il Mac spento i brani del cloud suonano da lì (indirizzo con il gettone,
+    lettore con crossOrigin, la guardia non aspetta il Mac), con il Mac tutto come prima; gettone ed elenco ricordati.
+    Gira in JavaScriptCore: test_cloud.js. Senza osascript (non è un Mac) si salta."""
+
+    def test_app(self):
+        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+        if not osa:
+            self.skipTest("osascript non c'è: non è un Mac")
+        js, app = os.path.join(QUI, "test_cloud.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
+        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
+        if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
+            self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])
+        self.assertTrue(out.startswith("OK"), out + "\n" + err)
+
+
+class TestSfondoApp(unittest.TestCase):
+    """La musica non si ferma con l'app in secondo piano sull'iPhone (07/12/2026: «la musica si stoppa quando cambio app»).
+    Un iPhone finto con le regole di iOS (app sospesa dopo 10 s senza suono, un lettore nuovo non parte con l'app nascosta,
+    la fine di un brano chiude l'audio) e le funzioni vere dell'app: cloud giù, Mac che sparisce, lettore diretto,
+    passaggio rifiutato. Gira in JavaScriptCore: test_sfondo.js. Senza osascript (non è un Mac) si salta."""
+
+    def test_app(self):
+        osa = shutil.which("osascript") or ("/usr/bin/osascript" if os.path.exists("/usr/bin/osascript") else None)
+        if not osa:
+            self.skipTest("osascript non c'è: non è un Mac")
+        js, app = os.path.join(QUI, "test_sfondo.js"), os.path.abspath(os.path.join(QUI, "..", "index.html"))
+        r = subprocess.run([osa, "-l", "JavaScript", js, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
         out, err = r.stdout.decode("utf-8", "replace").strip(), r.stderr.decode("utf-8", "replace").strip()
         if not out.startswith(("OK", "PROVA FALLITA")):   # JavaScriptCore non partito (non una prova sbagliata)
             self.skipTest("osascript non utilizzabile qui: " + (err or out)[-300:])

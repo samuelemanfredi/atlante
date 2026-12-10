@@ -56,6 +56,7 @@
 .rnota a{word-break:break-all}
 .rerr{background:rgba(255,59,48,.1);border-radius:10px;padding:10px 12px;margin:10px 0 0;font-size:14px}
 .rerr pre{white-space:pre-wrap;word-break:break-all;font-size:12px;margin:8px 0 0;color:var(--fg2)}
+#tcmd{white-space:pre-wrap;word-break:break-all;font-size:12px;background:var(--fill);border-radius:8px;padding:8px 10px;margin:10px 0 0}
 .rconf{background:var(--fill);border-radius:10px;padding:10px 12px;margin:10px 0 0}
 details.rimp{margin:10px 0 0;font-size:14px}
 details.rimp summary{color:var(--link);cursor:pointer}
@@ -99,11 +100,15 @@ details.rimp summary{color:var(--link);cursor:pointer}
   <p class="small">Il testo del brano che suona c'è sempre: il Mac lo prende dal file del brano o da LRCLIB quando lo ascolti. Qui si accende il lavoro su tutta la libreria: il testo di ogni brano e, con Whisper, ogni parola al tempo in cui viene cantata (i brani senza testo li trascrive dalla voce). Lavora un brano alla volta, a bassa priorità, e lo metti in pausa quando vuoi. La traduzione la fa l'IA del Mac se c'è, se no MyMemory.</p>
   <div id="ts"><p class="small">Un momento…</p></div>
   <h2 class="h2" id="pulizia">Pulizia audio</h2>
-  <p class="small">Il Mac mini ascolta ogni brano del disco della musica e porta tutti allo stesso volume (−14 LUFS, come Spotify), toglie i picchi che distorcono, lo scostamento DC e i rombi sotto i 15 Hz e, nei file senza perdita, ricostruisce i picchi tagliati. Gli MP3 cambiano volume senza ricodifica: nessuna perdita di qualità e si torna indietro al bit. Gli altri formati si ricodificano e l'originale resta, identico, nella cartella nascosta «.atlante-originali». Ogni file nuovo passa un controllo (durata, volume, tag e copertina) prima di prendere il posto del vecchio; i brani già giusti non si toccano. Un brano alla volta, a bassa priorità.</p>
+  <p class="small">Il Mac mini ascolta ogni brano del disco della musica e porta tutti allo stesso volume (−14 LUFS, come Spotify), toglie i picchi che distorcono, lo scostamento DC e i rombi sotto i 15 Hz e, nei file senza perdita, ricostruisce i picchi tagliati. Gli MP3 cambiano volume senza ricodifica: nessuna perdita di qualità e si torna indietro al bit. Gli altri formati si ricodificano e l'originale resta, identico, nella cartella nascosta «.atlante-originali». Ogni file nuovo passa un controllo (durata, volume, tag e copertina) prima di prendere il posto del vecchio; i brani già giusti non si toccano. Si comincia dai brani che sono nel cloud (Cloudflare), le cui copie si rifanno da sole con l'audio pulito. Un brano alla volta, a bassa priorità.</p>
   <div id="pa"><p class="small">Un momento…</p></div>
   <h2 class="h2">Ascolti in Atlante</h2>
   <p class="small">Le stesse classifiche che vedono tutti: di una persona si vede solo quello che ha scelto di condividere.</p>
   <div class="list" id="alist"></div>
+  <div id="trasloco" hidden>
+    <h2 class="h2">Atlante nel cloud</h2>
+    <div class="card" id="tcard"><p class="sub">Un momento…</p></div>
+  </div>
   <div id="rete">
     <h2 class="h2">Rete</h2>
     <p class="small">Tailscale sul Mac mini. Il VPN del telefono non si accende da qui (iPhone e Android non lo permettono alle app web): si accende dall'app Tailscale, con la <a href="rete.html">guida per il telefono</a>.</p>
@@ -543,6 +548,56 @@ function testiConferma(j, corpo) {
   }
   leggi();
   setInterval(() => { if (document.visibilityState === 'visible' && !chiedi && !occupato) leggi(); }, 15000);
+})();
+</script>
+<script>
+// ----- Atlante nel cloud (api/extra/trasloco/stato): dal Mac mini a un server nel cloud, vedi server/cloud/LEGGIMI.md -----
+// Il riquadro compare solo quando un server nel cloud c'è davvero: le fasi che manda (collegamento, copia, passaggio) e,
+// sul cloud, da quando Atlante risponde da lì. Nessun passo chiesto a Samuele per cominciare (regola di lavoro).
+(() => {
+  'use strict';
+  const $ = AX.$, esc = AX.esc;
+  const MACCHINE = 'https://login.tailscale.com/admin/machines';
+  const gb = b => ((b || 0) / 1073741824).toLocaleString('it-IT', {maximumFractionDigits:1});
+  const giorno = t => new Date(t * 1000).toLocaleDateString('it-IT', {day:'numeric', month:'long', year:'numeric'});
+  // un tasto che apre un link: solo https (i link arrivano dal Mac, che li controlla già)
+  const bottone = (href, nome, pri) => /^https:\/\//.test(String(href || '')) ? '<a class="btn sm' + (pri ? ' pri' : '') + '" target="_blank" rel="noopener" href="' + esc(href) + '">' + esc(nome) + '</a>' : '';
+  // s: trasloco/stato. "" quando non c'è niente da mostrare (il riquadro resta nascosto)
+  function testo(s) {
+    if (s.luogo === 'cloud') return '<p class="sub"><span class="pill ok">nel cloud</span> Atlante risponde dal server nel cloud' +
+      (s.fatto && s.fatto.quando ? ' dal ' + esc(giorno(s.fatto.quando)) : '') + '. Il Mac mini si può spegnere.</p>';
+    if (s.ceduto && s.ceduto.fatto) return '<p class="sub"><span class="pill ok">fatto</span> Atlante ora risponde dal cloud, allo stesso indirizzo. ' +
+      'Il Mac mini (ora «' + esc(s.ceduto.nuovo) + '» nella rete Tailscale) si può spegnere.</p>';
+    if (s.bloccato) return '<p class="sub"><span class="pill warn">passaggio</span> Il server nel cloud sta prendendo il posto del Mac mini: un minuto.</p>';
+    if (s.copia) {
+      const c = s.copia, pc = c.byte ? Math.min(100, Math.floor(100 * (c.byte_fatti || 0) / c.byte)) : 0;
+      return '<p class="sub"><span class="pill">copia ' + pc + '%</span> ' + esc(c.testo || '') + '</p>' +
+        '<p class="small">' + gb(c.byte_fatti) + ' GB di ' + gb(c.byte) + ' GB copiati dal Mac mini: poi il cloud prende il suo posto da solo, ' +
+        'quando nessuno sta ascoltando.</p>';
+    }
+    const c = s.cloud || {};
+    if (c.fase === 'collega' && c.url) return '<p class="sub"><span class="pill warn">collegamento</span> Il server nel cloud chiede di entrare nella rete Tailscale.</p>' +
+      '<div class="btns">' + bottone(c.url, 'Collega il server') + '</div>';
+    if (c.fase === 'approva') return '<p class="sub"><span class="pill warn">collegamento</span> Tailscale deve approvare la macchina «atlante-cloud».</p>' +
+      '<div class="btns">' + bottone(MACCHINE, 'Pannello di Tailscale') + '</div>';
+    if (c.fase === 'funnel') return '<p class="sub"><span class="pill warn">collegamento</span> Il server nel cloud aspetta il permesso per Funnel.</p>' +
+      '<div class="btns">' + bottone(c.url || MACCHINE, 'Permesso per Funnel') + '</div>';
+    if (c.fase === 'collegato') return '<p class="sub"><span class="pill ok">collegato</span> Il server nel cloud è nella rete Tailscale: tra poco comincia a copiare dal Mac.</p>';
+    if (c.fase === 'errore') return '<p class="sub"><span class="pill bad">fermo</span> L\'installazione nel cloud si è fermata.</p>' +
+      (c.testo ? '<pre id="tcmd">' + esc(c.testo) + '</pre>' : '');
+    if (c.fase === 'installazione') return '<p class="sub"><span class="pill">installazione</span> ' + esc(c.testo || 'Il server nel cloud si sta installando') + '</p>';
+    return '';
+  }
+  async function leggi() {
+    let s;
+    try { s = await AX.api('trasloco/stato', {timeout:20000}); }
+    catch (e) { return; }   // il riquadro resta com'è (di solito nascosto)
+    const h = testo(s || {});
+    $('trasloco').hidden = !h;
+    $('tcard').innerHTML = h;
+  }
+  leggi();
+  setInterval(() => { if (document.visibilityState === 'visible') leggi(); }, 30000);
 })();
 </script>
 <script>
