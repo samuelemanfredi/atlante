@@ -53,7 +53,7 @@ function brano() {
   if (rc) { const b = rc.brano || {}; return b.titolo ? {sid: b.sid || '', titolo: b.titolo, artista: b.artista || '', album: b.album || '', durata: b.durata || 0} : null; }
   const st = A.motore.stato(), t = st.id && A.lib.brano(st.id);
   if (!t) return null;
-  return {sid: t.remote ? t.sid : '', titolo: t.title, artista: t.artist || '', album: t.album || '', durata: t.duration || st.d || 0};
+  return {id: t.id, sid: t.remote ? t.sid : '', titolo: t.title, artista: t.artist || '', album: t.album || '', durata: t.duration || st.d || 0};
 }
 function chiave(b) { return b.sid ? 's:' + b.sid : 'e:' + A.low(b.titolo) + '|' + A.low(b.artista); }
 function url(b, conPos) {
@@ -71,19 +71,306 @@ function tempo() {
   return A.motore.stato().t;
 }
 
+/* ---------- KARAOKE SENZA IL MAC: il testo dal file del brano (tag ID3, MP4, FLAC) o da LRCLIB, chiesto dal telefono
+   (lrclib.net è gratuito e risponde anche alle pagine). Le stesse regole del Mac: un testo a tempo vale solo se la sua
+   durata coincide con quella del brano (±3 s); le parole senza tempi si stimano dentro la riga dalle sillabe. Senza
+   DOM: lo provano le prove. ---------- */
+const SILLABA = 0.28, SCARTO = 3, RIGHE_MAX = 5000, TESTO_MAX = 256 * 1024, LRCLIB = 'https://lrclib.net/api/';
+const LRC_T = /^\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]\s*/;
+const LRC_P = /<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>/;
+const LRC_META = /^\[([a-z#]+):(.*)\]$/i;
+const VOC = /[aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýÿœаеёиоуыэюяіїєαεηιουωάέήίόύώ]+/gi;
+const CJK = /[぀-ヿ㐀-䶿一-鿿豈-﫿]/;
+const sec = (m, s) => +m * 60 + parseFloat(String(s).replace(':', '.'));
+const spazi = x => String(x || '').replace(/\s+/g, ' ');
+const tre = x => Math.round(Math.max(0, x) * 1000) / 1000;
+const aRighe = x => String(x || '').slice(0, TESTO_MAX).split(/\r\n|\r|\n/);
+function pezziRiga(P) {   // [[tempo, testo]] delle parole: spazi semplici, niente spazi ai due capi, niente pezzi vuoti
+  const v = P.map(p => [p[0], spazi(p[1])]).filter(p => p[1].trim());
+  if (v.length) { v[0][1] = v[0][1].replace(/^\s+/, ''); v[v.length - 1][1] = v[v.length - 1][1].replace(/\s+$/, ''); }
+  return v;
+}
+function riga(t, testo, P, fine) {
+  const r = {t: tre(t), testo};
+  if (P && P.length > 1) r.parole = P.map(p => ({t: tre(p[0]), testo: p[1]}));
+  if (fine != null && fine > t) r.fine = tre(fine);
+  return r;
+}
+function eLrc(x) {   // un testo scritto in formato LRC (anche dentro un tag)?
+  const R = aRighe(x).map(r => r.trim()).filter(r => r && !LRC_META.test(r));
+  const n = R.filter(r => LRC_T.test(r)).length;
+  return n > 0 && n * 2 >= R.length;
+}
+function lrc(x) {   // le righe a tempo di un LRC: più tempi sulla riga (il ritornello), [offset:±ms], <mm:ss.xx> delle parole
+  let spost = 0;
+  const R = [];
+  for (let r of aRighe(x)) {
+    if (R.length >= RIGHE_MAX) break;
+    r = r.trim().replace(/^﻿/, '');
+    const tempi = [];
+    for (let m = LRC_T.exec(r); m; m = LRC_T.exec(r)) { tempi.push(sec(m[1], m[2])); r = r.slice(m[0].length); }
+    if (!tempi.length) {
+      const m = LRC_META.exec(r);
+      if (m && m[1].toLowerCase() === 'offset') spost = (parseInt(m[2], 10) || 0) / 1000;   // in avanti: le righe arrivano prima
+      continue;
+    }
+    const pz = r.split(new RegExp(LRC_P.source));
+    let P = [], fine = null, testo;
+    if (pz.length > 1) {
+      if (pz[0].trim()) P.push([tempi[0], pz[0]]);
+      for (let k = 1; k + 2 < pz.length; k += 3) {
+        const a = sec(pz[k], pz[k + 1]), w = pz[k + 2];
+        if (w.trim()) P.push([a, w]); else fine = a;   // un tempo senza parola: dove finisce quella prima
+      }
+      P = pezziRiga(P);
+      testo = P.map(p => p[1]).join('');
+    } else testo = spazi(r).trim();
+    for (const t of tempi) {
+      if (R.length >= RIGHE_MAX) break;
+      const d = t - tempi[0] - spost;
+      R.push(riga(t - spost, testo, P.map(p => [p[0] + d, p[1]]), fine == null ? null : fine + d));
+    }
+  }
+  return R.sort((a, b) => a.t - b.t);
+}
+function semplici(x) {   // le righe di un testo senza tempi: al più una riga vuota tra le strofe
+  const R = [];
+  for (let r of aRighe(x)) {
+    if (R.length >= RIGHE_MAX) break;
+    r = spazi(r).trim();
+    if (r || (R.length && R[R.length - 1].testo)) R.push({t: null, testo: r});
+  }
+  while (R.length && !R[R.length - 1].testo) R.pop();
+  return R;
+}
+function pezzi(x) {   // le parole della riga con lo spazio che le segue (cinese e giapponese: un carattere alla volta)
+  x = spazi(x).trim();
+  if (CJK.test(x) && (x.match(/ /g) || []).length * 6 < x.length) return Array.from(x).reduce((o, c) => { if (c === ' ') { if (o.length) o[o.length - 1] += c; } else o.push(c); return o; }, []);
+  return x.match(/\S+\s*/g) || [];
+}
+function stima(R) {   // le parole delle righe a tempo che non le hanno, dentro la riga in proporzione alle sillabe
+  for (let i = 0; i < R.length; i++) {
+    const r = R[i];
+    if (typeof r.t !== 'number' || !r.testo || (r.parole && r.parole.length)) continue;
+    const P = pezzi(r.testo);
+    if (P.length < 2) continue;
+    const pesi = P.map(w => Math.max(1, (w.match(VOC) || []).length) + (/[,;:]\s*$/.test(w) ? 0.5 : /[.!?…]\s*$/.test(w) ? 1 : 0));
+    const tot = pesi.reduce((a, b) => a + b, 0), dopo = R[i + 1] && typeof R[i + 1].t === 'number' ? R[i + 1].t : null;
+    const spazio = (typeof r.fine === 'number' ? r.fine : dopo != null ? dopo : r.t + tot * SILLABA + 1) - r.t;
+    const canto = Math.max(0.3, Math.min(spazio * 0.95, tot * SILLABA));
+    let t = r.t;
+    r.parole = P.map((w, k) => { const p = {t: tre(t), testo: w}; t += canto * pesi[k] / tot; return p; });
+    r.parole[r.parole.length - 1].fine = tre(r.t + canto);
+  }
+  return R;
+}
+function impronta(s) { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+function finito(j) { if (j.righe) stima(j.righe); j.v = 't' + impronta(JSON.stringify(j.righe || j.stato)); j.dal = 'telefono'; return j; }
+function daTesti(sylt, testi, fonte) {   // vince quello a tempo: SYLT, poi un tag scritto in LRC; senza tempi il primo
+  if (sylt && sylt.some(r => r.testo)) return finito({stato: 'ok', fonte, righe: sylt});
+  let sem = null;
+  for (const x of testi || []) {
+    const R = eLrc(x) ? lrc(x) : [];
+    if (R.some(r => r.testo)) return finito({stato: 'ok', fonte, righe: R});
+    sem = sem || semplici(x);
+  }
+  return sem && sem.length ? finito({stato: 'ok', fonte, righe: sem}) : null;
+}
+
+/* il testo dentro il file (byte letti a pezzi dal Blob: niente file intero in memoria) */
+const leggi = (blob, a, n) => (blob.slice(a, a + n).arrayBuffer ? blob.slice(a, a + n).arrayBuffer() : new G.Response(blob.slice(a, a + n)).arrayBuffer()).then(b => new Uint8Array(b));
+const ss32 = (b, i) => ((b[i] & 0x7f) << 21) | ((b[i + 1] & 0x7f) << 14) | ((b[i + 2] & 0x7f) << 7) | (b[i + 3] & 0x7f);
+const u32 = (b, i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
+const le32 = (b, i) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
+const nome4 = (b, i) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+function unsync(b) { const o = new Uint8Array(b.length); let n = 0; for (let i = 0; i < b.length; i++) { o[n++] = b[i]; if (b[i] === 0xff && b[i + 1] === 0) i++; } return o.subarray(0, n); }
+// senza TextDecoder (le prove del Mac girano in JavaScriptCore, che non l'ha): latin-1, UTF-16, UTF-8
+function aPezzi(n, f) { let s = ''; for (let i = 0; i < n; i += 4096) s += String.fromCharCode.apply(null, f(i, Math.min(n, i + 4096))); return s; }
+const latin1 = b => aPezzi(b.length, (i, j) => Array.prototype.slice.call(b, i, j));
+const utf16 = (b, be) => aPezzi(b.length >> 1, (i, j) => { const o = []; for (let k = i; k < j; k++) o.push(be ? (b[2 * k] << 8) | b[2 * k + 1] : b[2 * k] | (b[2 * k + 1] << 8)); return o; });
+function utf8(b, rigido) {   // rigido: un UTF-8 sbagliato è un errore (allora si legge come latin-1)
+  let s = '';
+  for (let i = 0; i < b.length; i++) s += (b[i] < 16 ? '%0' : '%') + b[i].toString(16);
+  try { return decodeURIComponent(s); } catch (e) { if (rigido) throw e; return latin1(b); }
+}
+function decodifica(enc, b) {
+  if (enc === 1 || enc === 2) {
+    let be = enc === 2;
+    if (b[0] === 0xfe && b[1] === 0xff) { be = true; b = b.subarray(2); } else if (b[0] === 0xff && b[1] === 0xfe) { be = false; b = b.subarray(2); }
+    return utf16(b, be);
+  }
+  if (enc === 3) { try { return utf8(b, true); } catch (e) { } }
+  return latin1(b);
+}
+function stringa(enc, b, i) {   // [testo, posizione dopo il terminatore] della stringa ID3 che comincia in b[i]
+  let j = i;
+  if (enc === 1 || enc === 2) { while (j + 1 < b.length && !(b[j] === 0 && b[j + 1] === 0)) j += 2; return [decodifica(enc, b.subarray(i, j)), j + 2]; }
+  while (j < b.length && b[j] !== 0) j++;
+  return [decodifica(enc, b.subarray(i, j)), j + 1];
+}
+function syltRighe(voci) {   // una voce per riga, o pezzi di riga quando le righe nuove cominciano con «\n» (karaoke)
+  voci = voci.map(v => [v[0], v[1].replace(/\r\n|\r/g, '\n')]);
+  const aCapo = voci.slice(1).some(v => v[1].charAt(0) === '\n') || voci.slice(0, -1).some(v => /\n$/.test(v[1]));
+  const G2 = [];
+  let chiusa = true;
+  for (const v of voci) {
+    if (!aCapo || chiusa || v[1].charAt(0) === '\n') G2.push([]);
+    chiusa = /\n$/.test(v[1]);
+    G2[G2.length - 1].push([v[0], v[1].replace(/^\n+|\n+$/g, '')]);
+  }
+  return G2.map(g => { const P = pezziRiga(g); return riga(g[0][0], P.map(p => p[1]).join(''), P); }).sort((a, b) => a.t - b.t);
+}
+function id3(b) {   // {sylt: righe a tempo, uslt: [testi]} dal tag ID3v2 (b comincia con «ID3»)
+  const v = b[3], fl = b[5];
+  let d = b.subarray(10, 10 + ss32(b, 6)), p = 0, sylt = null;
+  const uslt = [], hs = v === 2 ? 6 : 10;
+  if (fl & 0x80 && v < 4) d = unsync(d);
+  if (fl & 0x40 && v >= 3) p = v === 4 ? ss32(d, 0) : u32(d, 0) + 4;
+  while (p + hs <= d.length) {
+    const fid = v === 2 ? String.fromCharCode(d[p], d[p + 1], d[p + 2]) : nome4(d, p);
+    const sz = v === 2 ? (d[p + 3] << 16) | (d[p + 4] << 8) | d[p + 5] : v === 4 ? ss32(d, p + 4) : u32(d, p + 4);
+    if (!/^[A-Z0-9]{3,4}$/.test(fid) || sz <= 0 || p + hs + sz > d.length) break;
+    let fr = d.subarray(p + hs, p + hs + sz);
+    if (v === 4) { if (d[p + 9] & 0x02) fr = unsync(fr); if (d[p + 9] & 0x01) fr = fr.subarray(4); }
+    if ((fid === 'USLT' || fid === 'ULT') && fr.length > 4) {
+      const x = decodifica(fr[0], fr.subarray(stringa(fr[0], fr, 4)[1])).replace(/\0/g, '');   // dopo lingua e descrizione
+      if (x.trim()) uslt.push(x);
+    } else if ((fid === 'SYLT' || fid === 'SLT') && fr.length > 6 && !sylt && (fr[4] === 1 || fr[4] === 2) && fr[5] <= 2) {
+      const enc = fr[0], fmt = fr[4], voci = [];
+      let i = stringa(enc, fr, 6)[1];
+      while (i < fr.length) {
+        const s = stringa(enc, fr, i);
+        i = s[1];
+        if (i + 4 > fr.length) break;
+        const n = u32(fr, i); i += 4;
+        voci.push([fmt === 2 ? n / 1000 : n * 1152 / 44100, s[0]]);   // millisecondi o fotogrammi MPEG
+      }
+      if (voci.length) sylt = syltRighe(voci);
+    }
+    p += hs + sz;
+  }
+  return {sylt, uslt};
+}
+async function mp4(blob) {   // il testo (©lyr) di un M4A
+  for (let off = 0, n = 0; n < 200 && off + 8 <= blob.size; n++) {
+    const h = await leggi(blob, off, 16);
+    let sz = u32(h, 0), hs = 8;
+    if (sz === 1 && h.length >= 16) { sz = u32(h, 8) * 4294967296 + u32(h, 12); hs = 16; } else if (sz === 0) sz = blob.size - off;
+    if (sz < 8) break;
+    if (nome4(h, 4) === 'moov') {
+      if (sz > 64e6) return '';
+      const m = await leggi(blob, off + hs, sz - hs);
+      for (let i = 4; i + 4 <= m.length; i++) {
+        if (m[i] !== 0xa9 || m[i + 1] !== 0x6c || m[i + 2] !== 0x79 || m[i + 3] !== 0x72) continue;
+        const dd = m.subarray(i + 4, i - 4 + u32(m, i - 4));
+        if (dd.length >= 16 && nome4(dd, 4) === 'data') return utf8(dd.subarray(16, u32(dd, 0)));
+      }
+      return '';
+    }
+    off += sz;
+  }
+  return '';
+}
+async function flac(blob) {   // SYNCEDLYRICS, LYRICS, UNSYNCEDLYRICS dai commenti di un FLAC
+  for (let off = 4, n = 0; n < 64; n++) {
+    const h = await leggi(blob, off, 4);
+    if (h.length < 4) break;
+    const lun = (h[1] << 16) | (h[2] << 8) | h[3];
+    off += 4;
+    if ((h[0] & 0x7f) === 4) {
+      const d = await leggi(blob, off, lun), T = {};
+      let p = 4 + le32(d, 0);
+      const quanti = le32(d, p); p += 4;
+      for (let k = 0; k < quanti && p + 4 <= d.length; k++) {
+        const lc = le32(d, p), s = utf8(d.subarray(p + 4, p + 4 + lc)), e = s.indexOf('=');
+        p += 4 + lc;
+        if (e > 0) { const c = s.slice(0, e).trim().toUpperCase(); if (!(c in T)) T[c] = s.slice(e + 1); }
+      }
+      return ['SYNCEDLYRICS', 'LYRICS', 'UNSYNCEDLYRICS'].map(c => T[c]).filter(x => x && x.trim());
+    }
+    off += lun;
+    if (h[0] & 0x80) break;
+  }
+  return [];
+}
+async function dalFile(blob) {
+  try {
+    if (!blob || !blob.size) return null;
+    const h = await leggi(blob, 0, 10);
+    if (h[0] === 0x49 && h[1] === 0x44 && h[2] === 0x33) {
+      const n = ss32(h, 6);
+      if (n <= 0 || n > 32e6) return null;
+      const x = id3(await leggi(blob, 0, 10 + n));
+      return daTesti(x.sylt, x.uslt, 'file');
+    }
+    if (nome4(h, 4) === 'ftyp') return daTesti(null, [await mp4(blob)].filter(x => x.trim()), 'file');
+    if (nome4(h, 0) === 'fLaC') return daTesti(null, await flac(blob), 'file');
+  } catch (e) { }
+  return null;
+}
+async function daLrclib(b) {   // null: LRCLIB non risponde (si riprova un'altra volta)
+  const qs = o => Object.keys(o).filter(k => o[k]).map(k => k + '=' + encodeURIComponent(o[k])).join('&');
+  const prendi = async u => {
+    const r = await A.fetchT(u, {cache: 'no-store'}, 12000);
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error('LRCLIB ' + r.status);
+    return r.json();
+  };
+  const d = Math.round(b.durata || 0), vicino = x => !d || !(x.duration > 0) || Math.abs(x.duration - d) <= SCARTO;
+  const scegli = L => { const v = Array.isArray(L) ? L.filter(x => x && typeof x === 'object') : []; return v.find(x => x.syncedLyrics && vicino(x)) || v.find(x => x.plainLyrics && vicino(x)) || v.find(x => x.plainLyrics) || v.find(x => x.instrumental) || null; };
+  let rec = null;
+  try {
+    rec = await prendi(LRCLIB + 'get?' + qs({track_name: b.titolo, artist_name: b.artista, album_name: b.album, duration: d}));
+    if (!rec || !(rec.syncedLyrics || rec.plainLyrics || rec.instrumental)) rec = scegli(await prendi(LRCLIB + 'search?' + qs({track_name: b.titolo, artist_name: b.artista})));
+    // un titolo scritto male («Canzone - Artista (Lyrics) 🎵»): la ricerca libera con titolo e artista semplici
+    const libero = (A.nrm(b.titolo) + ' ' + A.nrm(b.artista)).trim();
+    if (!rec && libero) rec = scegli(await prendi(LRCLIB + 'search?' + qs({q: libero})));
+  } catch (e) { return null; }
+  if (!rec) return {stato: 'nessuno', fonte: 'lrclib', v: 't0', dal: 'telefono'};
+  if (rec.instrumental && !rec.syncedLyrics && !rec.plainLyrics) return {stato: 'strumentale', fonte: 'lrclib', v: 'ts', dal: 'telefono'};
+  const sinc = rec.syncedLyrics && vicino(rec) ? lrc(rec.syncedLyrics) : [];
+  if (sinc.some(r => r.testo)) return finito({stato: 'ok', fonte: 'lrclib', righe: sinc});
+  const sem = rec.plainLyrics ? semplici(rec.plainLyrics) : [];
+  return sem.length ? finito({stato: 'ok', fonte: 'lrclib', righe: sem}) : {stato: 'nessuno', fonte: 'lrclib', v: 't0', dal: 'telefono'};
+}
+// senza il Mac: il file sul telefono, poi LRCLIB (con la rete). null se nessuno dei due risponde adesso
+async function senzaMac(b) {
+  if (b.id) {
+    const f = await A.archivio.prendi('files', b.id).catch(() => null);
+    const j = await dalFile(f);
+    if (j) return j;
+  }
+  if (G.navigator.onLine === false || !b.titolo) return null;
+  return daLrclib(b);
+}
+// «nessun testo» trovato dal telefono si ricorda a parte (n:…): con il Mac di nuovo collegato si chiede a lui, che ha
+// anche i file .lrc e il suo lavoro su tutta la libreria
+const chiaveNo = k => 'n:' + k.slice(2);
+async function salvaTrovato(k, j) {
+  if (j.stato === 'nessuno' && j.dal === 'telefono') return A.archivio.salvaTesto(chiaveNo(k), j);
+  return A.archivio.salvaTesto(k, j);
+}
+
 /* ---------- caricare ---------- */
+const FINITI = ['ok', 'strumentale', 'nessuno'];
 async function chiedi(b) {
   const k = chiave(b);
   if (X.chiesti.has(k)) return X.chiesti.get(k);
   const p = (async () => {
-    try {
-      const x = await A.json(url(b, true), {}, 25000);
-      if (x.ok && x.j && x.j.stato) {
-        if (x.j.allineamento !== 'dal vivo' && x.j.stato !== 'nessuno') A.archivio.salvaTesto(k, x.j);
-        return x.j;
-      }
-    } catch (e) { }
-    return (await A.archivio.testo(k)) || {stato: 'errore'};
+    if (A.macBuono()) {
+      try {
+        const x = await A.json(url(b, true), {}, 25000);
+        if (x.ok && x.j && x.j.stato) {
+          if (x.j.allineamento !== 'dal vivo' && FINITI.indexOf(x.j.stato) >= 0) A.archivio.salvaTesto(k, x.j);
+          return x.j;
+        }
+      } catch (e) { }
+    }
+    const c = (await A.archivio.testo(k)) || (await A.archivio.testo(chiaveNo(k)));
+    if (c) return c;
+    const j = await senzaMac(b);
+    if (j) { salvaTrovato(k, j); return j; }
+    return {stato: 'errore'};
   })();
   X.chiesti.set(k, p);
   p.finally(() => setTimeout(() => X.chiesti.delete(k), 1500));
@@ -108,7 +395,8 @@ async function aggiorna(forza) {
   clearTimeout(X.poll);
   const j = X.j, tr = j && j.traduzione;
   // il testo che si scrive mentre si ascolta (o la traduzione) si richiede solo mentre si guarda: al ritorno riparte
-  if (j && !G.document.hidden && (j.allineamento === 'dal vivo' || (tr && tr.stato === 'in corso'))) X.poll = setTimeout(() => aggiorna(true), j.allineamento === 'dal vivo' ? 2000 : 3000);
+  // «in arrivo»: il Mac sta ancora cercando il testo su LRCLIB (risponde entro 4 s, poi la ricerca continua da sola)
+  if (j && !G.document.hidden && (j.stato === 'in arrivo' || j.allineamento === 'dal vivo' || (tr && tr.stato === 'in corso'))) X.poll = setTimeout(() => aggiorna(true), j.allineamento === 'dal vivo' || j.stato === 'in arrivo' ? 2000 : 3000);
 }
 function mostra(j, k) {
   if (k && X.k !== k) return;
@@ -125,7 +413,8 @@ function mostra(j, k) {
   const tutte = j && j.stato === 'ok' ? (conTempo ? R : (j.righe || [])) : [];
   let h = '';
   if (!j || j.stato !== 'ok') {
-    const msg = {carico: 'Carico il testo…', 'nessun brano': '', strumentale: 'Brano strumentale', errore: 'Il testo non si può caricare: il Mac non risponde',
+    const msg = {carico: 'Carico il testo…', 'in arrivo': 'Cerco il testo…', 'nessun brano': '', strumentale: 'Brano strumentale',
+      errore: 'Il testo di questo brano non è ancora sul telefono, e senza rete non si può cercare',
       nessuno: j && j.allineamento === 'dal vivo' ? 'Il Mac sta scrivendo il testo mentre ascolti…' : 'Nessun testo per questo brano'}[j && j.stato] || 'Nessun testo';
     h = '<p class="vuoto">' + A.esc(msg) + '</p>';
   } else {
@@ -206,24 +495,83 @@ function sincronia(passo) {   // ±0,1 s; null = di nuovo a zero
   X.riga = -2;
   return X.ritardo;
 }
-// i testi dei prossimi brani, sul telefono per quando il Mac non c'è (uno alla volta, solo con il Mac collegato)
+// il testo di un brano del Mac per la scorta: dal Mac se risponde, se no dal file o da LRCLIB. true: fatto (anche
+// «nessun testo» o strumentale); false: da riprovare (il Mac lo sta ancora cercando, LRCLIB non risponde)
+async function metti(t, presi) {
+  const k = 's:' + t.sid;
+  if (A.mac.su) {
+    let j = null;
+    try { const x = await A.json(A.XAPI + 'testi/' + encodeURIComponent(t.sid), {}, 20000); j = x.ok && x.j; } catch (e) { }
+    if (!j || FINITI.indexOf(j.stato) < 0 || j.allineamento === 'dal vivo') return false;   // «in arrivo»: al prossimo giro
+    await A.archivio.salvaTesto(k, j);
+    return true;
+  }
+  if (presi && presi.has(chiaveNo(k))) return true;   // il telefono l'ha già cercato: senza il Mac non c'è
+  const j = await senzaMac({id: t.id, sid: t.sid, titolo: t.title, artista: t.artist || '', album: t.album || '', durata: t.duration || 0});
+  if (!j) return false;
+  await salvaTrovato(k, j);
+  return true;
+}
+// i testi dei prossimi brani, sul telefono prima che servano (uno alla volta)
 async function prossimi(ids) {
-  if (X.occupato || !A.mac.su) return;
+  if (X.occupato) return;
   X.occupato = true;
   try {
     for (const id of ids || []) {
       const t = A.lib.brano(id);
       if (!t || !t.remote || X.avanti.has(id)) continue;
       X.avanti.add(id);
-      const k = 's:' + t.sid;
-      if (await A.archivio.testo(k)) continue;
-      try {
-        const x = await A.json(A.XAPI + 'testi/' + encodeURIComponent(t.sid), {}, 20000);
-        if (x.ok && x.j && (x.j.stato === 'ok' || x.j.stato === 'strumentale') && x.j.allineamento !== 'dal vivo') A.archivio.salvaTesto(k, x.j);
-      } catch (e) { }
+      if (await A.archivio.testo('s:' + t.sid)) continue;
+      if (!A.mac.su && G.navigator.onLine === false && !A.lib.saved.has(id)) continue;
+      await metti(t, null);
     }
   } finally { X.occupato = false; }
 }
+
+/* ---------- LA SCORTA: il testo di OGNI brano sul telefono, per il karaoke senza Mac e senza rete. Un brano alla
+   volta, con l'app a schermo (nascosta iOS la chiude se lavora troppo): dal Mac quando risponde (veloce: ha già i
+   testi), se no dal file e da LRCLIB (un brano ogni 1,5 s: LRCLIB è gratuito, non va affollato). Prima i preferiti e
+   i più ascoltati. Si spegne in «Sul telefono» (am-testi-scorta). ---------- */
+const S = {gira: false, con: -1, mancano: -1, t: 0};
+const scortaAccesa = () => ls.get('am-testi-scorta', true) !== false;
+async function scorta() {
+  clearTimeout(S.t); S.t = 0;
+  if (S.gira || !scortaAccesa() || !A.archivio.pronto() || !A.lib || !A.lib.saved) return;
+  if (G.document.hidden) return;
+  S.gira = true;
+  let rimasti = 0;
+  try {
+    const presi = new Set(await A.archivio.chiaviTesti());
+    const mac = A.mac.su;
+    const vuoti = Array.from(A.lib.saved).map(id => A.lib.brano(id))
+      .filter(t => t && t.remote && t.sid && !presi.has('s:' + t.sid) && (mac || !presi.has('n:' + t.sid)));
+    vuoti.sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (b.plays || 0) - (a.plays || 0));
+    S.con = presi.size;
+    S.mancano = rimasti = vuoti.length;
+    A.emetti('testi');
+    for (const t of vuoti) {
+      if (G.document.hidden || !scortaAccesa() || A.mac.su !== mac) break;
+      if (!mac && G.navigator.onLine === false) break;
+      if (await metti(t, presi)) {
+        rimasti--; S.mancano--;
+        if (!presi.has('n:' + t.sid)) S.con++;
+        if ((S.con & 15) === 0) A.emetti('testi');
+      }
+      await A.pausa(mac ? 120 : 1500);
+    }
+  } catch (e) {
+    A.diario('scorta dei testi', {err: String(e && e.message || e)});
+  } finally {
+    S.gira = false;
+    A.emetti('testi');
+    // ancora da fare («in arrivo» dal Mac, app nascosta): si riprova tra un minuto; finita, tra mezz'ora (brani nuovi)
+    S.t = setTimeout(scorta, rimasti > 0 ? 60000 : 30 * 60000);
+  }
+}
+function scortaScegli(on) { ls.set('am-testi-scorta', !!on); if (on) scorta(); A.emetti('testi'); }
+A.su('mac', su => { if (su) setTimeout(scorta, 5000); });
+A.su('archivio', () => setTimeout(scorta, 5000));
+setTimeout(scorta, 20000);   // dopo l'avvio: la libreria è letta
 A.su('brano', () => { if (X.vis) aggiorna(false); });
 A.su('rc', () => { if (X.vis) aggiorna(false); });
 if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => {
@@ -232,7 +580,11 @@ if (G.document && G.document.addEventListener) G.document.addEventListener('visi
   aggiorna(false);
   disegna(true);
 });
+if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => { if (!G.document.hidden && !S.gira) { clearTimeout(S.t); S.t = setTimeout(scorta, 4000); } });
 
 A.testo = {apri, chiudi, aggiorna, sceltaLingua, sincronia, prossimi, righe, rigaDi, luce, LINGUE, lingua: trad,
-  scelta: () => X.scelta, ritardo: () => X.ritardo, aperto: () => X.vis};
+  scelta: () => X.scelta, ritardo: () => X.ritardo, aperto: () => X.vis,
+  // karaoke senza Mac
+  lrc, eLrc, semplici, stima, id3, dalFile, daLrclib, senzaMac, scorta, scortaScegli,
+  scortaStato: () => ({acceso: scortaAccesa(), gira: S.gira, con: S.con, mancano: S.mancano})};
 })(window);

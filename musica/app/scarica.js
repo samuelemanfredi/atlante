@@ -3,7 +3,9 @@
    e più ascoltati, poi il resto per artista e album; dei doppioni uno solo; i brani tolti a mano non tornano da soli;
    con lo spazio finito ci si ferma per un giorno. Un brano ascoltato per 10 s passa davanti; i prossimi 3 della coda
    si prendono subito. CON L'APP NASCOSTA SOLO QUELLO CHE SERVE ALLA MUSICA: i prossimi 3 brani (sotto i 40 MB);
-   la libreria riprende quando l'app torna a schermo (iOS chiude le app nascoste che usano troppa memoria). */
+   la libreria riprende quando l'app torna a schermo (iOS chiude le app nascoste che usano troppa memoria).
+   CON IL MAC SPENTO SI SCARICA DAL CLOUD: i brani che il cloud ha (AAC più leggero); quando il Mac torna, quei brani si
+   sostituiscono con il suo file (am-dacloud). */
 (function (G) {
 'use strict';
 const A = G.A, ls = A.ls;
@@ -14,12 +16,16 @@ if (!ls.get('am-tutto-2', false)) {   // (31/10) acceso di nuovo una volta dove 
 }
 const D = {coda: ls.get('am-dlq', []), auto: new Set(ls.get('am-auto', [])), tolti: new Set(ls.get('am-tolti', [])),
   tutto: ls.get('am-tutto', true), ora: null, presi: new Set(), gira: false, attesa: false, disco: false, t: 0, salvaT: 0,
-  fatti: 0, blocco: null};
+  fatti: 0, blocco: null, daCloud: new Set(ls.get('am-dacloud', []))};
 const T = () => A.lib.T;
+// da dove si scarica: il Mac (il suo file) o, con il Mac spento, il cloud (solo i brani che ha)
+const cloudSu = () => !!(A.cloudPronto && A.cloudPronto() && !A.cloudGiu());
+const rete = () => A.mac.su || cloudSu();
+const raggiungibile = t => !!t && (A.mac.su || A.cloudHa(t.sid));
 const pieno = () => Date.now() - ls.get('am-pieno', 0) < PIENO;
 function salva(subito) {
   clearTimeout(D.salvaT);
-  const f = () => { ls.set('am-dlq', D.coda); ls.set('am-auto', Array.from(D.auto)); };
+  const f = () => { ls.set('am-dlq', D.coda); ls.set('am-auto', Array.from(D.auto)); ls.set('am-dacloud', Array.from(D.daCloud)); };
   if (subito) f(); else D.salvaT = setTimeout(f, 1500);
 }
 const tuttoScelto = () => { try { return G.localStorage.getItem('am-tutto') !== null; } catch (e) { return true; } };
@@ -40,7 +46,7 @@ function ordina(brani, o) {
 }
 
 function tutto() {
-  if (!D.tutto || !A.archivio.pronto() || !A.mac.su || A.mac.scan || !A.mac.n || pieno()) return;
+  if (!D.tutto || !A.archivio.pronto() || !rete() || A.mac.scan || !(A.mac.su ? A.mac.n : T().size) || pieno()) return;
   const io = A.io || {};
   if (!io.ruolo && !tuttoScelto()) return;   // prima di sapere chi è questo dispositivo (forse il Mac mini stesso)
   if (io.stessoMac && !tuttoScelto()) return;
@@ -94,10 +100,10 @@ function tieni(id) {
 }
 // i 3 brani dopo quello che suona, subito (con l'app nascosta solo se piccoli)
 function prossimi(ids) {
-  if (!A.archivio.pronto() || !A.mac.su || pieno()) return;
+  if (!A.archivio.pronto() || !rete() || pieno()) return;
   for (const id of ids || []) {
     const t = T().get(id);
-    if (t && t.remote && !A.lib.sulTelefono(id) && !D.tolti.has(id) && !(t.size > DL_MAX) && !(G.document.hidden && t.size > DL_NASCOSTA)) prendi(id);
+    if (t && t.remote && raggiungibile(t) && !A.lib.sulTelefono(id) && !D.tolti.has(id) && !(t.size > DL_MAX) && !(G.document.hidden && t.size > DL_NASCOSTA)) prendi(id);
   }
 }
 function prendi(id) {
@@ -111,18 +117,22 @@ function prendi(id) {
   });
 }
 let catena = Promise.resolve();   // un file alla volta: la rete resta alla musica
-function uno(id) { const p = catena.then(() => unoAdesso(id)); catena = p.catch(() => { }); return p; }
-async function unoAdesso(id) {
-  if (A.lib.sulTelefono(id)) return 'ok';
+function uno(id, meglio) { const p = catena.then(() => unoAdesso(id, meglio)); catena = p.catch(() => { }); return p; }
+// meglio: il brano è sul telefono dal cloud e ora si prende il file del Mac
+async function unoAdesso(id, meglio) {
+  if (A.lib.sulTelefono(id) && !meglio) return 'ok';
   const t = T().get(id); if (!t) return 'wait'; if (!t.remote) return 'ok';
   if (t.size > DL_MAX) return 'grande';
-  if (!A.mac.su) return 'net';
+  const cloud = !A.mac.su;
+  if (meglio && cloud) return 'net';
+  if (cloud && !A.cloudHa(t.sid)) return 'net';
   const c = new AbortController(); let tm = setTimeout(() => c.abort(), 20000);
   try {
     // no-store: il salvataggio non passa dalla cache HTTP (non rallenta lo streaming dello stesso brano)
-    const r = await fetch(A.urlMac(t.sid), {cache: 'no-store', signal: c.signal});
+    const r = await fetch(cloud ? A.urlCloud(t.sid) : A.urlMac(t.sid), {cache: 'no-store', signal: c.signal});
     clearTimeout(tm);
-    if (r.status === 404) return 'disk';
+    if (cloud && (r.status === 429 || r.status >= 500)) { let j = null; try { j = await r.json(); } catch (e) { } A.cloudSegnaGiu(r, j, 'scarica'); return 'net'; }
+    if (r.status === 404) return cloud ? 'net' : 'disk';
     if (!r.ok) return 'net';
     const n = +(r.headers.get('content-length') || 0);
     if (n > DL_MAX) { try { c.abort(); } catch (e) { } return 'grande'; }
@@ -131,6 +141,7 @@ async function unoAdesso(id) {
     clearTimeout(tm);
     await A.archivio.metti('files', b, id);
     A.lib.saved.add(id); D.fatti++;
+    if (cloud) D.daCloud.add(id); else D.daCloud.delete(id);
     A.lib.tieniCopertina(t);
     return 'ok';
   } catch (e) {
@@ -144,23 +155,33 @@ function segnaPieno() {
   if (A.toast) A.toast('Spazio esaurito sul telefono: i download riprendono domani');
 }
 async function gira() {
-  if (D.gira || !A.mac.su || !D.coda.length || !A.archivio.pronto()) return;
+  if (D.gira || !rete() || !(D.coda.length || (A.mac.su && D.daCloud.size)) || !A.archivio.pronto()) return;
   D.gira = true; D.attesa = false; D.disco = false; clearTimeout(D.t); D.t = 0;
   let falliti = 0, riletto = false;
   blocca(true);
   try {
-    while (A.mac.su) {
+    while (rete()) {
       if (G.document.hidden) break;   // con l'app nascosta la libreria aspetta
-      let id = null;
+      let id = null, meglio = false;
       for (let k = 0; k < D.coda.length; k++) {
         const x = D.coda[k], t = T().get(x);
         if (A.lib.sulTelefono(x) || (t && !t.remote)) { D.coda.splice(k--, 1); continue; }
-        if (t && !D.presi.has(x)) { id = x; break; }
+        if (t && !D.presi.has(x) && raggiungibile(t)) { id = x; break; }
+      }
+      // finita la coda, con il Mac: i brani presi dal cloud diventano il file del Mac (non quello che suona adesso)
+      if (!id && A.mac.su) {
+        const ora = A.motore ? A.motore.stato().id : null;
+        for (const x of Array.from(D.daCloud)) {
+          const t = T().get(x);
+          if (!t || !t.remote || !A.lib.saved.has(x) || D.tolti.has(x)) { D.daCloud.delete(x); continue; }
+          if (x !== ora && !D.presi.has(x)) { id = x; meglio = true; break; }
+        }
       }
       if (!id) break;
       D.ora = id; A.emetti('download', id);
-      const r = await uno(id);
+      const r = await uno(id, meglio);
       D.ora = null;
+      if (meglio && r !== 'ok' && r !== 'net') D.daCloud.delete(id);   // il Mac non ce l'ha: resta quello del cloud
       const k = D.coda.indexOf(id);
       if (r === 'ok' || r === 'grande') { if (k >= 0) D.coda.splice(k, 1); falliti = 0; D.disco = false; }
       else if (r === 'full') { D.coda.length = 0; segnaPieno(); }
@@ -175,7 +196,7 @@ async function gira() {
     }
   } finally {
     salva(true); D.gira = false; blocca(false);
-    if (D.attesa && D.coda.length) D.t = setTimeout(() => { D.t = 0; if (A.mac.su && !D.disco) gira(); else A.lib.catalogo(); }, 30000);
+    if (D.attesa && D.coda.length) D.t = setTimeout(() => { D.t = 0; if (rete() && !D.disco) gira(); else A.lib.catalogo(); }, 30000);
     A.emetti('download');
   }
 }
@@ -188,7 +209,7 @@ async function blocca(on) {
 }
 async function togli(ids) {   // «Rimuovi dal telefono»: non torna da solo
   for (const id of ids) {
-    A.lib.saved.delete(id); D.tolti.add(id); D.auto.delete(id);
+    A.lib.saved.delete(id); D.tolti.add(id); D.auto.delete(id); D.daCloud.delete(id);
     const k = D.coda.indexOf(id); if (k >= 0) D.coda.splice(k, 1);
     await A.archivio.togli('files', id).catch(() => { });
   }
@@ -219,7 +240,13 @@ async function cancella() {
   return n;
 }
 G.document && G.document.addEventListener && G.document.addEventListener('visibilitychange', () => { if (!G.document.hidden) gira(); });
+// l'elenco del cloud aggiornato (anche con il Mac spento): si scarica da lì quello che ha
+A.su('cloud', () => { if (!A.mac.su) { tutto(); gira(); } });
+// il Mac di nuovo collegato: la coda riparte subito (prima aspettava di riaprire l'app)
+A.su('mac', su => { if (su) setTimeout(gira, 1000); });
 
 A.scarica = {ordina, tutto, metti, scegliTutto, tieni, prossimi, gira, togli, ferma, cancella, D,
-  stato: () => ({coda: D.coda.length, ora: D.ora, attesa: D.attesa, disco: D.disco, tutto: D.tutto, pieno: pieno(), fatti: D.fatti})};
+  stato: () => ({coda: D.coda.length, ora: D.ora, attesa: D.attesa, disco: D.disco, tutto: D.tutto, pieno: pieno(), fatti: D.fatti,
+    cloud: !A.mac.su && cloudSu(), dalCloud: !A.mac.su && cloudSu() ? D.coda.filter(x => { const t = T().get(x); return t && A.cloudHa(t.sid); }).length : 0,
+    daCloud: D.daCloud.size})};
 })(window);

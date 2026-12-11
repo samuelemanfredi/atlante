@@ -55,6 +55,13 @@ Il disegno segue `audio.currentTime` a ogni fotogramma solo mentre il testo si v
 quindi il testo non può mai fermare la musica. Un tocco su una riga porta la musica lì. Mentre il Mac trascrive dal
 vivo (Whisper), le righe nuove arrivano da sole.
 
+**Karaoke senza Mac (11/12/2026).** La «scorta» mette sul telefono il testo di ogni brano scaricato, uno alla volta e
+solo con l'app a schermo: dal Mac quando risponde, se no dal file stesso (tag ID3 SYLT/USLT, MP4 ©lyr, FLAC) e da
+LRCLIB chiesto dal telefono (lrclib.net risponde anche alle pagine; un brano ogni 1,5 s). Stesse regole del Mac: un
+testo a tempo vale solo con la durata giusta (±3 s), le parole senza tempi si stimano dalle sillabe. «Nessun testo»
+trovato dal telefono si tiene a parte (`n:<id>`): con il Mac di nuovo collegato si chiede a lui. Si spegne in «Sul
+telefono» (`am-testi-scorta`).
+
 ## Telecomando tra dispositivi (app/telecomando.js)
 
 - Ogni app aperta manda al Mac il suo stato (brano, posizione, coda) ogni 5 s mentre suona (10 s ferma, 30 s
@@ -94,9 +101,9 @@ vivo (Whisper), le righe nuove arrivano da sole.
 | `app/archivio.js` | IndexedDB `atlante-musica` (meta, files, covers, playlists): lo stesso schema di prima |
 | `app/rete.js` | richieste con tempo massimo, Mac e cloud (gettone, brani disponibili, «cloud giù»), le fonti di un brano |
 | `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca |
-| `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3) |
+| `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3; Mac spento: dal cloud, poi sostituiti dal file del Mac) |
 | `app/liste.js` | playlist, preferiti, sincronizzazione con l'account, playlist del Mac e di Atlante |
-| `app/testo.js` | testo sincronizzato |
+| `app/testo.js` | testo sincronizzato; karaoke senza Mac (scorta, tag del file, LRCLIB dal telefono) |
 | `app/telecomando.js` | stato, comandi, telecomando, diario al Mac e al cloud, ascolti |
 | `app/moduli.js` | scheda «Altro», moduli in riquadro, `window.AM`, chiamate, posizione |
 | `app/ui.js` | interfaccia: Libreria, Cerca, Altro, lettore, coda, schede, timer |

@@ -86,5 +86,7 @@ function apriTesti() {
   return testiDB;
 }
 A.archivio.testo = k => entro((async () => { try { const d = await apriTesti(); const x = await rq(d.transaction('testi').objectStore('testi').get(k)); return x && x.j; } catch (e) { return null; } })(), TESTO_MAX, null);
+// le chiavi dei testi sul telefono (per la scorta: quali brani ce l'hanno già), [] se l'archivio non risponde
+A.archivio.chiaviTesti = () => entro((async () => { try { const d = await apriTesti(); return await rq(d.transaction('testi').objectStore('testi').getAllKeys()); } catch (e) { return []; } })(), 15000, []);
 A.archivio.salvaTesto = async (k, j) => { try { const d = await apriTesti(); d.transaction('testi', 'readwrite').objectStore('testi').put({j, t: Date.now()}, k); } catch (e) { } };
 })(window);
