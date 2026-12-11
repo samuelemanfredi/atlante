@@ -189,7 +189,7 @@ function mondo(dir, o) {
     altri: o.altri || [], testi: o.testi || {}, versione: 'Tue, 08 Dec 2026 10:00:00 GMT', ruolo: o.ruolo == null ? 'proprietario' : o.ruolo,
     cloudBrani: new Set(o.cloudBrani || []), blobs: new Map(), nBlob: 0, revocati: 0, storia: [], aperte: [],
     ricaricata: 0, scrittureNascoste: [], idbAttesa: [], idbMuto: !!o.idbMuto, audio: [], suonati: [], buco: 0, bucoMax: 0,
-    ponteMs: 0, diarioCloud: [], aggiornato: 1, vCat: 1};
+    ponteMs: 0, diarioCloud: [], aggiornato: 1, vCat: 1, scaricatiCloud: [], chiestiLrclib: [], lrclib: o.lrclib || {}};
   W.brani = new Map((o.brani || BRANI).map(b => [String(b.id), b]));
   if (o.ls) Object.keys(o.ls).forEach(k => memoria.ls.set(k, JSON.stringify(o.ls[k])));
   const errore = (nome, msg) => { const e = nome === 'TypeError' ? new TypeError(msg) : new Error(msg); if (nome !== 'TypeError') e.name = nome; e.finto = true; return e; };
@@ -753,8 +753,22 @@ function mondo(dir, o) {
       const p = u.slice(CLOUD.length);
       if (/^disponibili\?g=/.test(p)) return {dove: 'cloud', stato: 200, json: {brani: Array.from(W.cloudBrani)}};
       if (/^diario\?g=/.test(p)) { W.diarioCloud.push(corpo); return {dove: 'cloud', stato: 200, json: {ok: true}}; }
+      if ((x = /^file\/([^?]+)\?g=g-prova$/.exec(p))) {   // «Scarica» con il Mac spento: il file dal cloud
+        const sid = decodeURIComponent(x[1]), b = W.brani.get(sid);
+        W.scaricatiCloud.push(sid);
+        return b && W.cloudBrani.has(sid) ? {dove: 'cloud', stato: 200, blob: W.fileMac(b), testa: {'content-length': String(b.size || 1000)}} : {dove: 'cloud', stato: 404, json: {}};
+      }
       W.sconosciute.push(metodo + ' ' + u);
       return {dove: 'cloud', stato: 404, json: {errore: 'non c\'è'}};
+    }
+    // LRCLIB chiesto dal telefono (karaoke senza Mac): risponde W.lrclib (titolo → record), se no 404 / elenco vuoto
+    if (u.indexOf('https://lrclib.net/api/') === 0) {
+      W.chiestiLrclib.push(u);
+      const q = {};
+      (u.split('?')[1] || '').split('&').forEach(c => { const i = c.indexOf('='); if (i > 0) q[c.slice(0, i)] = decodeURIComponent(c.slice(i + 1)); });
+      const rec = W.lrclib[q.track_name || q.q || ''];
+      if (/\/api\/get\?/.test(u)) return rec ? {dove: 'lrclib', stato: 200, json: rec} : {dove: 'lrclib', stato: 404, json: {code: 404}};
+      return {dove: 'lrclib', stato: 200, json: rec ? [rec] : []};
     }
     if (/^[a-z]+:/i.test(u)) { W.sconosciute.push(metodo + ' ' + u); return {dove: 'fuori', stato: 404}; }   // nessun sito esterno
     if (u === 'index.html' && metodo === 'HEAD') return {dove: 'mac', stato: 200, testa: {'last-modified': W.versione, 'content-length': '20000'}};
@@ -796,7 +810,7 @@ function mondo(dir, o) {
       text: () => P.resolve(rr.json !== undefined ? JSON.stringify(rr.json) : ''),
       blob: () => P.resolve(rr.blob || new BlobF([], {}))};
   }
-  const statoRete = dove => (dove === 'mac' ? W.rete.mac : dove === 'cloud' ? W.rete.cloud : 'ok');
+  const statoRete = dove => (dove === 'mac' ? W.rete.mac : dove === 'cloud' ? W.rete.cloud : dove === 'lrclib' ? W.rete.lrclib || 'ok' : 'ok');
   function fetchF(url, opt) {
     opt = opt || {};
     const metodo = String(opt.method || 'GET').toUpperCase(), u = String(url);
@@ -1231,10 +1245,124 @@ function run(argv) {
       W.scrittureNascoste.slice(scritte, scritte + 5).join(', '));
     W.mostra();
     W.avanza(100);
-    ok(!W.tutti('#npTesto .r').length && /Carico il testo|non si può caricare/.test(W.testo('#npTesto')), 'al ritorno il testo è ancora quello di prima: «' +
+    ok(!W.tutti('#npTesto .r').length && /Carico il testo|Nessun testo/.test(W.testo('#npTesto')), 'al ritorno il testo è ancora quello di prima: «' +
       W.testo('#npTesto').slice(0, 80) + '»');
-    W.avanza(26000);   // il Mac non risponde e sul telefono non c'è: lo dice, non resta su «Carico…»
-    ok(/non si può caricare/.test(W.testo('#npTesto')), 'il testo che non arriva: «' + W.testo('#npTesto').slice(0, 80) + '»');
+    W.avanza(3000);   // il Mac aveva già detto «nessun testo» (con i prossimi brani): resta quello, LRCLIB non si richiede
+    ok(/Nessun testo per questo brano/.test(W.testo('#npTesto')), 'il testo che non c\'è: «' + W.testo('#npTesto').slice(0, 80) + '»');
+    ok(!W.chiestiLrclib.length, 'LRCLIB richiesto dopo il «nessun testo» del Mac: ' + W.chiestiLrclib[0]);
+    pulito(W);
+  });
+
+  // 11/12/2026, Samuele: «Trova anche un modo di mantenere il karaoke in locale senza bisogno del Mac»
+  prova('karaoke senza Mac: la scorta prende da LRCLIB i testi di tutti i brani sul telefono, poi suonano anche senza rete', () => {
+    const fs = {}, metas = BRANI.slice(0, 4).map(metaDi);
+    metas.forEach(m => { fs[m.id] = {size: 1e6, type: 'audio/mpeg', _durata: m.duration}; });
+    const mem = memoriaCon(BRANI.map(metaDi), fs, NON_TUTTO);
+    const W = nuovo({memoria: mem, mac: 'giu', lrclib: {
+      Cielo: {trackName: 'Cielo', duration: 35, syncedLyrics: '[ar:Lucio Dalla]\n[00:01.00]Cielo che ci guardi\n[00:05.50]e non dici niente\n[00:12.00]Cielo che ci guardi'},
+      Duna: {trackName: 'Duna', duration: 90, syncedLyrics: '[00:01.00]fuori tempo', plainLyrics: 'Sabbia e vento\n\nancora sabbia'},
+      Alba: {trackName: 'Alba', duration: 30, instrumental: true}}});
+    W.Blob.prototype.constructor = W.Blob;
+    Object.keys(fs).forEach(k => Object.setPrototypeOf(fs[k], W.Blob.prototype));
+    W.carica();
+    W.avanza(40000);   // la scorta parte dopo 20 s: un brano ogni 1,5 s
+    const T = W.archivio('am-testi', 'testi'), j = k => (T.get(k) || {}).j || {};
+    ok(j('s:3').stato === 'ok' && j('s:3').fonte === 'lrclib' && j('s:3').righe.length === 3, 'Cielo: ' + JSON.stringify(j('s:3')).slice(0, 200));
+    const r0 = j('s:3').righe[0];
+    ok(r0.t === 1 && r0.parole && r0.parole.length === 4 && r0.parole[0].t === 1 && r0.parole[3].t > r0.parole[2].t && r0.parole[3].fine <= 5.5,
+      'parole stimate della prima riga: ' + JSON.stringify(r0));
+    ok(j('s:4').stato === 'ok' && j('s:4').righe.length === 3 && j('s:4').righe[0].t === null, 'Duna (durata diversa: il testo senza tempi): ' + JSON.stringify(j('s:4')).slice(0, 200));
+    ok(j('s:1').stato === 'strumentale', 'Alba strumentale: ' + JSON.stringify(j('s:1')));
+    ok(T.has('n:2') && !T.has('s:2'), 'Brezza senza testo: ' + JSON.stringify(Array.from(T.keys())));
+    ok(!W.chiestiLrclib.some(u => /Eco|Faro/.test(u)), 'chiesti i testi di brani che non sono sul telefono');
+    const chiesti = W.chiestiLrclib.length;
+    W.avanza(70000);
+    ok(W.chiestiLrclib.length === chiesti, 'la scorta richiede brani già fatti: ' + W.chiestiLrclib.slice(chiesti, chiesti + 3).join(' '));
+    // ora anche senza rete: il testo si vede subito, con la luce sulle parole
+    W.rete.lrclib = 'giu';
+    W.N.onLine = false;
+    apriBrani(W);
+    W.tocca(W.riga('r3'));
+    ok(W.finche(() => W.suona() && W.id() === 'r3', 1500) >= 0, 'Cielo dal telefono non suona: ' + stato(W));
+    W.tocca('#mini .mtap');
+    W.tocca('#npBtTesto');
+    W.avanza(300);
+    ok(W.tutti('#npTesto .r').length === 3 && W.tutti('#npTesto .r .w').length >= 8, 'testo senza rete: «' + W.testo('#npTesto').slice(0, 120) + '»');
+    ok(/Testo da LRCLIB/.test(W.testo('#npTesto')), 'manca la fonte: «' + W.testo('#npTesto').slice(-60) + '»');
+    pulito(W);
+  });
+
+  prova('karaoke: con il Mac la scorta prende i testi dal Mac (non da LRCLIB) e li tiene sul telefono', () => {
+    const fs = {};
+    BRANI.slice(0, 3).map(metaDi).forEach(m => { fs[m.id] = {size: 1e6, type: 'audio/mpeg', _durata: m.duration}; });
+    const mem = memoriaCon(BRANI.map(metaDi), fs, NON_TUTTO);
+    const W = nuovo({memoria: mem, testi: {'1': TESTO1, '2': {stato: 'in arrivo'}}});
+    W.Blob.prototype.constructor = W.Blob;
+    Object.keys(fs).forEach(k => Object.setPrototypeOf(fs[k], W.Blob.prototype));
+    W.carica();
+    W.avanza(30000);
+    const T = W.archivio('am-testi', 'testi');
+    ok(T.has('s:1') && T.has('s:3') && !T.has('s:2'), 'testi dal Mac: ' + JSON.stringify(Array.from(T.keys())));
+    ok(['1', '2', '3'].every(x => W.chiestiTesti.indexOf(x) >= 0) && W.chiestiTesti.indexOf('4') < 0, 'chiesti al Mac: ' + W.chiestiTesti.join(','));
+    ok(!W.chiestiLrclib.length, 'con il Mac collegato il telefono chiede a LRCLIB: ' + W.chiestiLrclib[0]);
+    W.testi['2'] = TESTO2;   // «in arrivo»: il Mac l'ha trovato, al prossimo giro (un minuto) arriva
+    W.avanza(65000);
+    ok(T.has('s:2'), 'il testo «in arrivo» non è arrivato al giro dopo');
+    W.tocca('#tabs button[data-t="libreria"]');
+    W.tocca('#view [data-a="vai"][data-p="scaricati"]');
+    W.avanza(500);
+    ok(/Karaoke senza rete: 3 brani pronti sul telefono\./.test(W.testo('#view')), '«Sul telefono»: «' + W.testo('#view').slice(0, 400) + '»');
+    pulito(W);
+  });
+
+  prova('karaoke dal file del brano: LRC (ritornello, offset, parole a tempo), SYLT e USLT dei tag ID3', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    const X = W.A.testo;
+    const R = X.lrc('[ti:Prova]\n[offset:+500]\n[00:10.00][00:30.00]Ritornello qui\n[00:20.50]<00:20.50>Una <00:21.00>riga <00:22.00>bella <00:23.00>\nsenza tempo');
+    ok(R.length === 3 && R[0].t === 9.5 && R[2].t === 29.5 && R[0].testo === 'Ritornello qui', 'LRC: ' + JSON.stringify(R));
+    ok(R[1].parole && R[1].parole.length === 3 && R[1].parole[1].t === 20.5 && R[1].fine === 22.5 && R[1].testo === 'Una riga bella', 'parole a tempo: ' + JSON.stringify(R[1]));
+    ok(X.eLrc('[00:01.00]a\n[00:02.00]b\nc') && !X.eLrc('solo testo\naltra riga'), 'riconoscere un LRC');
+    // un tag ID3v2.3: USLT (UTF-16 con BOM) e SYLT (latin-1, millisecondi, righe che cominciano con «\n»)
+    const by = [];
+    const str = x => { for (const c of x) by.push(c.charCodeAt(0)); };
+    const u32 = n => { by.push((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255); };
+    const frame = (id, corpo) => { str(id); u32(corpo.length); by.push(0, 0); corpo.forEach(b => by.push(b)); };
+    const uslt = [1, 105, 116, 97, 0xff, 0xfe, 0, 0, 0xff, 0xfe];
+    for (const c of 'Già vista\nancora') { uslt.push(c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8); }
+    const sylt = [0, 105, 116, 97, 2, 1, 0];
+    [['Ciao ', 1000], ['mondo', 1500], ['\nSecondo ', 4000], ['verso', 4600]].forEach(v => { for (const c of v[0]) sylt.push(c.charCodeAt(0)); sylt.push(0, (v[1] >>> 24) & 255, (v[1] >>> 16) & 255, (v[1] >>> 8) & 255, v[1] & 255); });
+    const corpo = [];
+    by.length = 0;
+    frame('USLT', uslt); frame('SYLT', sylt);
+    corpo.push.apply(corpo, by);
+    const n = corpo.length, tag = [73, 68, 51, 3, 0, 0, (n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127].concat(corpo);
+    const x = X.id3(new Uint8Array(tag));
+    ok(x.uslt.length === 1 && x.uslt[0] === 'Già vista\nancora', 'USLT: ' + JSON.stringify(x.uslt));
+    ok(x.sylt && x.sylt.length === 2 && x.sylt[0].testo === 'Ciao mondo' && x.sylt[0].t === 1 && x.sylt[1].t === 4 && x.sylt[1].parole[1].t === 4.6,
+      'SYLT: ' + JSON.stringify(x.sylt));
+    const S = X.stima([{t: 1, testo: 'una due tre quattro'}, {t: 9, testo: 'fine'}]);
+    ok(S[0].parole.length === 4 && S[0].parole[0].t === 1 && S[0].parole[3].fine < 9 && S[0].parole[3].fine > 2.5, 'parole stimate: ' + JSON.stringify(S[0]));
+    pulito(W);
+  });
+
+  // 11/12/2026, Samuele: «Crea una versione che mi faccia scaricare anche localmente tutta la libreria del Mac»
+  prova('Mac spento: «Scarica tutta la musica» prende dal cloud i brani che ha; tornato il Mac, li sostituisce con il suo file', () => {
+    const ora = BASE / 1000;
+    const ls = {'am-cloud': {url: CLOUD, g: 'g-prova', scade: ora + 80 * 86400, preso: BASE - 3600e3, disp: ['2', '3'], letto: BASE - 3600e3, giu: 0},
+      'am-io': {ruolo: 'proprietario', persona: null}, 'am-tutto': true, 'am-tutto-2': true, 'am-testi-scorta': false};
+    const mem = memoriaCon(BRANI.map(metaDi), {}, ls);
+    const W = nuovo({memoria: mem, mac: 'giu', cloudBrani: ['2', '3']});
+    W.carica();
+    W.avanza(15000);
+    ok(W.scaricatiCloud.indexOf('2') >= 0 && W.scaricatiCloud.indexOf('3') >= 0, 'dal cloud: ' + W.scaricatiCloud.join(','));
+    ok(W.A.lib.saved.has('r2') && W.A.lib.saved.has('r3') && W.A.lib.saved.size === 2, 'sul telefono: ' + Array.from(W.A.lib.saved).join(','));
+    ok(W.A.scarica.stato().daCloud === 2, 'brani dal cloud ricordati: ' + W.A.scarica.stato().daCloud);
+    W.rete.mac = 'ok';
+    W.mostra && W.nascondi && (W.nascondi(), W.mostra());
+    W.avanza(60000);
+    ok(W.A.lib.saved.size === 6, 'tornato il Mac, non scarica il resto: ' + Array.from(W.A.lib.saved).join(','));
+    ok(W.richieste.indexOf('GET api/musica/file/2') >= 0 && W.richieste.indexOf('GET api/musica/file/3') >= 0, 'i brani del cloud non diventano il file del Mac');
+    ok(W.A.scarica.stato().daCloud === 0, 'ancora segnati come dal cloud: ' + W.A.scarica.stato().daCloud);
     pulito(W);
   });
 

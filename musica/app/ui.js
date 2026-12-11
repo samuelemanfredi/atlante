@@ -393,6 +393,7 @@ PAG.scaricati = r => {
   return barra('Sul telefono') + '<h1 class="lt">Sul telefono</h1><p class="sotto-lt">' + nBrani(tr.length) + ': suonano anche senza rete</p>' +
     '<div class="box" id="dlBox">' + statoDownload() + '</div>' +
     '<div class="riga-sw"><span class="l">Scarica tutta la musica</span><button class="sw' + (A.scarica.D.tutto ? ' on' : '') + '" data-a="dl-tutto" role="switch" aria-checked="' + !!A.scarica.D.tutto + '" aria-label="Scarica tutta la musica"></button></div>' +
+    (A.testo ? '<div class="riga-sw"><span class="l">Testi per il karaoke senza rete</span><button class="sw' + (A.testo.scortaStato().acceso ? ' on' : '') + '" data-a="testi-scorta" role="switch" aria-checked="' + !!A.testo.scortaStato().acceso + '" aria-label="Testi per il karaoke senza rete"></button></div>' : '') +
     (A.scarica.D.coda.length ? '<button class="pulsante" data-a="dl-ferma">' + ic('close') + 'Ferma i download</button>' : '') +
     (A.lib.saved.size ? '<button class="pulsante rosso" data-a="dl-cancella">' + ic('trash') + 'Cancella i brani scaricati</button>' : '') +
     (tr.length ? bottoni(l) : '') + '<div class="vl" id="vlS"></div>';
@@ -401,7 +402,11 @@ function statoDownload() {
   const s = A.scarica.stato(), t = s.ora && A.lib.brano(s.ora), r = [];
   if (s.coda) r.push('<p><b>In coda: ' + nBrani(s.coda) + '</b>' + (t ? ' · adesso «' + esc(t.title) + '»' : '') + '</p>');
   else r.push('<p><b>Niente da scaricare adesso.</b></p>');
-  if (!A.mac.su) r.push('<p>Il Mac non risponde: i download riprendono quando torna.</p>');
+  if (!A.mac.su && s.cloud && s.dalCloud) r.push('<p>Il Mac non risponde: intanto scarico dal cloud i brani che ha (' + nBrani(s.dalCloud) + '); il resto quando torna il Mac.</p>');
+  else if (!A.mac.su) r.push('<p>Il Mac non risponde: i download riprendono quando torna.</p>');
+  if (A.mac.su && s.daCloud) r.push('<p>' + nBrani(s.daCloud) + ' presi dal cloud: li sostituisco con il file del Mac.</p>');
+  const k = A.testo && A.testo.scortaStato();
+  if (k && k.acceso && k.con >= 0) r.push('<p>Karaoke senza rete: ' + nBrani(k.con) + ' pronti sul telefono' + (k.mancano > 0 ? ', ne cerco ancora ' + num(k.mancano) + (A.mac.su ? ' dal Mac' : ' da LRCLIB e dai file') : '') + '.</p>');
   if (s.pieno) r.push('<p>Lo spazio sul telefono è finito: i download riprovano tra un giorno. Per averne di più libera spazio, o togli dei brani.</p>');
   if (s.disco) r.push('<p>Il Mac non trova alcuni file: il disco della musica è collegato?</p>');
   if (s.attesa && !s.disco) r.push('<p>Qualche brano non arriva: riprovo tra poco.</p>');
@@ -531,6 +536,7 @@ AZ['rc-esci'] = () => A.rc.scegli(null);
 AZ['testo-lingua'] = () => menuLingua();
 AZ['testo-meno'] = () => { const r = A.testo.sincronia(-0.1); toast('Testo ' + fmtRitardo(r)); };
 AZ['testo-piu'] = () => { const r = A.testo.sincronia(0.1); toast('Testo ' + fmtRitardo(r)); };
+AZ['testi-scorta'] = () => { const on = !A.testo.scortaStato().acceso; A.testo.scortaScegli(on); toast(on ? 'Metto sul telefono i testi di tutti i brani scaricati' : 'Testi solo dei brani che ascolti'); render(true); };
 AZ['dl-tutto'] = () => { const on = !A.scarica.D.tutto; A.scarica.scegliTutto(on); toast(on ? 'Scarico tutta la musica su questo dispositivo' : 'Scarico solo i brani che scegli'); render(true); };
 AZ['dl-ferma'] = () => { const n = A.scarica.ferma(); toast('Download fermati' + (n ? ': ' + nBrani(n) + ' tolti dalla coda' : '') + '. Quelli scaricati restano'); render(true); };
 AZ['dl-cancella'] = () => scheda('<div class="sh-t"><span class="tx"><b>Cancellare i brani scaricati?</b><span>Si libera lo spazio del telefono; i brani restano sul Mac e suonano quando risponde. I download si fermano.</span></span></div>',
@@ -920,6 +926,7 @@ function avvia() {
   A.su('copertina', () => { clearTimeout(covT); covT = setTimeout(() => { ridisegnaV(); NP.cop = ''; disegnaLettore(); }, 250); });
   let dlT = 0;
   A.su('download', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
+  A.su('testi', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
   A.su('modulo', k => { if (k) { chiudiLettore(); guardia(); } });
   D.addEventListener('visibilitychange', () => { if (!D.hidden) { if (daRifare) render(true); disegnaLettore(); pillola(); } });
   render();
@@ -931,7 +938,7 @@ function avvia() {
 function pillola() {   // quanti brani stanno arrivando sul telefono (in alto a destra)
   if (D.hidden) return;
   const s = A.scarica.stato(), p = $('dlpill');
-  const on = s.coda > 0 && A.mac.su && !s.pieno;
+  const on = s.coda > 0 && (A.mac.su || !!s.ora) && !s.pieno;
   p.hidden = !on || pagineCon('scaricati');
   if (on) $('dlN').textContent = num(s.coda);
   if (pagineCon('scaricati')) { const b = $('dlBox'); if (b) { b.innerHTML = statoDownload(); spazio(); } }
