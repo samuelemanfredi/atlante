@@ -1,4 +1,5 @@
-/* Atlante Musica – l'avvio: crea il motore con i due elementi <audio> (la musica e, su iPhone e iPad, il ponte), lo
+/* Atlante Musica – l'avvio: crea il motore con gli elementi <audio> (i due lettori della musica, uguali, e su iPhone e
+   iPad il ponte), lo
    collega alla schermata bloccata e al sistema (app nascosta, chiamate e Siri, cuffie, primo tocco), ricorda la coda e
    il punto, prepara i brani dopo, si aggiorna da solo QUANDO LA MUSICA NON SERVE, e tiene la scatola nera per le
    chiusure improvvise. Gira per ultimo: le altre parti (dati, rete, interfaccia) sono già caricate. */
@@ -95,19 +96,41 @@ async function avvia() {
   // silenzioso, qualunque sia il modo in cui è partita
   if (A.isIOS) { try { if (N.audioSession) N.audioSession.type = 'playback'; } catch (e) { } }
 
-  const lettore = D.getElementById('au'), ponte = D.getElementById('auP');
+  const lettore = D.getElementById('au'), lettore2 = D.getElementById('au2'), ponte = D.getElementById('auP');
   const fr = fruscio();
   if (ponte) { ponte.src = fr; ponte.loop = true; ponte.muted = false; }
   // il ponte solo su iPhone e iPad (come prima, 07/12): lì iOS sospende un'app nascosta che tace. Se mai disturbasse la
   // musica (un iOS che non lascia suonare due lettori insieme) si spegne per una settimana su questo dispositivo
   const PONTE_NO = 'am-ponte-no', SETTIMANA = 7 * 86400000;
+  // la dissolvenza tra i brani (PROGETTO.md, «La dissolvenza»): 12 s, solo tra due brani sul telefono (il file con la
+  // dissolvenza scritta dentro), mai per podcast e brani da fuori, né per brani corti. Se su questo telefono dà un guaio
+  // (un lettore che ferma l'altro, uno che non parte o si ferma in secondo piano) si spegne da sola per una settimana:
+  // solo con l'app nascosta, o del tutto
+  const XF = A.dissolvenza = {
+    SECONDI: 12, NO: 'am-dissolvenza-no', NASCOSTA_NO: 'am-dissolvenza-nascosta-no',
+    accesa: () => ls.get('am-dissolvenza', true) !== false,
+    scegli(on) { ls.set('am-dissolvenza', !!on); A.diario(on ? 'dissolvenza accesa' : 'dissolvenza spenta da te'); },
+    fino: k => { const t = +ls.get(k, 0) || 0; return Date.now() - t < SETTIMANA ? t + SETTIMANA : 0; },   // la guardia: fino a quando
+    secondi(a, b) {
+      if (!lettore2 || !XF.accesa() || XF.fino(XF.NO) || (D.hidden && XF.fino(XF.NASCOSTA_NO))) return 0;
+      const x = A.lib.brano(a), y = A.lib.brano(b);
+      if (!x || !y || !A.fonti.sulTelefono(a) || !A.fonti.sulTelefono(b)) return 0;   // (podcast e brani da fuori non sono sul telefono)
+      return (!(x.duration > 0) || x.duration >= 45) && (!(y.duration > 0) || y.duration >= 30) ? XF.SECONDI : 0;
+    },
+    spegni(tipo, m) {
+      ls.set(tipo === 'tutto' ? XF.NO : XF.NASCOSTA_NO, Date.now());
+      A.diario('dissolvenza spenta per una settimana su questo dispositivo', {tipo, m});
+    }
+  };
   const amb = {
-    lettore, ponte: A.isIOS && ponte ? ponte : null,
+    lettore, lettore2, ponte: A.isIOS && ponte ? ponte : null,
     ora: () => Date.now(),
     dopo: (f, ms) => setTimeout(f, ms), annulla: h => clearTimeout(h),
     nascosta: () => !!D.hidden,
     sessione: () => { try { return (N.audioSession && N.audioSession.state) || ''; } catch (e) { return ''; } },
-    risolvi: (id, cb) => A.fonti.risolvi(id, cb),
+    risolvi: (id, cb, piano) => A.fonti.risolvi(id, cb, piano),
+    dissolvenza: (a, b) => XF.secondi(a, b),
+    spegniDissolvenza: (tipo, m) => XF.spegni(tipo, m),
     rilascia: f => A.fonti.rilascia(f),
     fallita: (id, f, mot) => A.fonti.fallita(id, f, mot),
     sulTelefono: id => A.fonti.sulTelefono(id),

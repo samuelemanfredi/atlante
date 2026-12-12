@@ -287,9 +287,44 @@ A.lib = {T, GONE, EXT, saved, unisci, gemelli, gemelloSalvato, sulTelefono, avvi
   versione: () => versione,
   salva: t => { if (t && !t.ext) return A.archivio.metti('meta', t).catch(() => { }); }};
 
+/* ---------- la dissolvenza scritta nel file sul telefono (dissolvenza.js; PROGETTO.md, «La dissolvenza») ----------
+   piano (dal motore): {entrata, uscita} = i secondi di dissolvenza da scrivere in testa e in coda. Il file scritto è un
+   Blob fatto di pezzi dell'originale più i pochi byte cambiati; porta con sé pulita(): la testa senza l'entrata (l'uscita
+   resta) e pulita(true): il file com'è. Se scriverlo non si può (un M4A), va storto o tarda oltre COTTURA_MAX: il file
+   com'è. Mai un errore e mai un'attesa lunga: al più senza dissolvenza, mai senza musica. */
+const COTTURA_MAX = 1200;
+const fonteFile = b => ({fonte: 'tel', url: URL.createObjectURL(b), blob: true});
+function fonteCotta(b, r) {
+  const DS = G.AtlanteDissolvenza;
+  const f = Object.assign(fonteFile(DS.blob(b, r.pezzi)), {entrata: r.entrata || 0, uscita: r.uscita || null});
+  f.pulita = tutta => {
+    if (tutta || !r.uscita) return fonteFile(b);
+    const p = Object.assign(fonteFile(DS.blob(b, r.puliti)), {entrata: 0, uscita: r.uscita});
+    p.pulita = () => fonteFile(b);
+    return p;
+  };
+  return f;
+}
+function cuoci(id, b, piano, cb) {
+  const DS = G.AtlanteDissolvenza;
+  if (!DS || !piano || !(piano.entrata > 0 || piano.uscita > 0)) { cb(fonteFile(b)); return; }
+  const t0 = Date.now();
+  let fatto = false, h = 0;
+  const fine = (r, perche) => {
+    if (fatto) return;
+    fatto = true; clearTimeout(h);
+    let f = null;
+    if (r) { try { f = fonteCotta(b, r); } catch (e) { perche = 'errore: ' + (e && e.message || e); } }
+    if (perche) A.diario('dissolvenza: il file com\'è', {id, m: perche, ms: Date.now() - t0});
+    cb(f || fonteFile(b));
+  };
+  h = setTimeout(() => fine(null, 'lento'), COTTURA_MAX);
+  try { DS.prepara(b, piano).then(r => fine(r), e => fine(null, 'errore: ' + (e && e.message || e))); } catch (e) { fine(null, 'errore: ' + (e && e.message || e)); }
+}
+
 /* ---------- da dove suona un brano (per il motore) ---------- */
 A.fonti = {
-  risolvi(id, cb) {
+  risolvi(id, cb, piano) {   // piano: la dissolvenza da scrivere nel file sul telefono (vedi sopra)
     const t = A.lib.brano(id), lista = [];
     if (!t) { cb(lista); return; }
     if (t.ext) { if (t.url) lista.push({fonte: 'ext', url: t.url}); cb(lista); return; }
@@ -302,8 +337,8 @@ A.fonti = {
     };
     if (!sulTelefono(id)) { resto(); return; }
     fileDi(id).then(b => {
-      if (b) lista.push({fonte: 'tel', url: URL.createObjectURL(b), blob: true});
-      resto();
+      if (!b) { resto(); return; }
+      cuoci(id, b, piano, f => { lista.push(f); resto(); });
     }, resto);
   },
   rilascia(f) { if (f && f.blob) try { URL.revokeObjectURL(f.url); } catch (e) { } },

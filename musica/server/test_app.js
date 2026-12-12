@@ -303,12 +303,46 @@ function mondo(dir, o) {
     return a.length ? new RealDate(...a) : new RealDate(BASE + W.ora);
   }
   DateF.now = () => BASE + W.ora; DateF.UTC = RealDate.UTC; DateF.parse = RealDate.parse; DateF.prototype = RealDate.prototype;
+  // un Blob con i suoi pezzi: slice() e arrayBuffer() danno i byte veri (_dati, o zeri per i file finti senza); un Blob fatto
+  // di pezzi di un brano (il file con la dissolvenza scritta) dura quanto il brano
   function BlobF(parti, opz) {
     let n = 0;
-    (parti || []).forEach(p => { n += p == null ? 0 : typeof p === 'string' ? p.length : p.byteLength != null ? p.byteLength : p.size || 0; });
-    this.size = n; this.type = (opz && opz.type) || '';
+    const pz = [];
+    (parti || []).forEach(p => {
+      if (p == null) return;
+      n += typeof p === 'string' ? p.length : p.byteLength != null ? p.byteLength : p.size || 0;
+      pz.push(p);
+      if (this._durata == null && p._durata) this._durata = p._durata;
+    });
+    this.size = n; this.type = (opz && opz.type) || ''; this._parti = pz;
   }
-  W.Blob = BlobF;
+  function byteBlob(b, a, n) {   // n byte dal byte a
+    const out = new Uint8Array(Math.max(0, Math.min(n, b.size - a)));
+    if (!out.length) return out;
+    if (b._di) return byteBlob(b._di, b._da + a, out.length);
+    if (b._dati) { out.set(b._dati.subarray(a, a + out.length)); return out; }
+    let o = 0;
+    (b._parti || []).forEach(p => {
+      const k = typeof p === 'string' ? p.length : p.byteLength != null ? p.byteLength : p.size || 0;
+      const da = Math.max(a, o), fino = Math.min(a + out.length, o + k);
+      if (da < fino) {
+        const x = typeof p === 'string' ? Uint8Array.from(p.slice(da - o, fino - o), c => c.charCodeAt(0) & 255)
+          : p instanceof ArrayBuffer ? new Uint8Array(p, da - o, fino - da) : ArrayBuffer.isView(p) ? new Uint8Array(p.buffer, p.byteOffset + da - o, fino - da)
+          : byteBlob(p, da - o, fino - da);
+        out.set(x, da - a);
+      }
+      o += k;
+    });
+    return out;
+  }
+  BlobF.prototype.slice = function (a, z, tipo) {
+    const n = this.size, x = v => (v < 0 ? Math.max(0, n + v) : Math.min(v, n));
+    a = a == null ? 0 : x(a); z = z == null ? n : x(z);
+    const s = new BlobF([], {type: tipo || ''}); s.size = Math.max(0, z - a); s._di = this; s._da = a; s._durata = this._durata;
+    return s;
+  };
+  BlobF.prototype.arrayBuffer = function () { W.letti += this.size; return P.resolve(byteBlob(this, 0, this.size).buffer); };
+  W.Blob = BlobF; W.byte = b => byteBlob(b, 0, b.size); W.letti = 0;
   function URLF(u, base) {
     let s = String(u);
     if (!/^[a-z][\w+.-]*:/i.test(s)) {
@@ -635,6 +669,7 @@ function mondo(dir, o) {
     _asc: {}, addEventListener(t, f, o) { aggiungi(G, t, f, o); }, removeEventListener(t, f, o) { togli(G, t, f, o); },
     dispatchEvent(ev) { manda(G, ev); return true; }
   };
+  G.Blob = BlobF; G.Promise = P;
   W.G = G; W.D = D; W.ms = MS; W.N = N;
 
   /* ---------- il lettore audio, come su iPhone (vedi test_motore.js) ---------- */
@@ -851,7 +886,7 @@ function mondo(dir, o) {
     while ((x = re.exec(pagina))) script.push(x[1]);
     if (!script.length) throw new Error('index.html senza gli script dell\'app');
     W.script = script;
-    W.L = D.getElementById('au'); W.P = D.getElementById('auP');
+    W.L = D.getElementById('au'); W.L2 = D.getElementById('au2'); W.P = D.getElementById('auP');
     for (const s of script) {
       const src = TRASFORMATI[s] || (TRASFORMATI[s] = trasforma(leggi(dir + '/' + s), s));
       let f;
@@ -877,7 +912,7 @@ function mondo(dir, o) {
     W.audio.forEach(scorri);
     const st = W.m && W.m.stato();
     if (st && st.voluta && !st.interrotta && !st.serveTocco) {
-      if (udibile(W.L)) { W.bucoMax = Math.max(W.bucoMax, W.buco); W.buco = 0; } else W.buco += DT;
+      if (udibile(W.L) || (W.L2 && udibile(W.L2))) { W.bucoMax = Math.max(W.bucoMax, W.buco); W.buco = 0; } else W.buco += DT;
     } else { W.bucoMax = Math.max(W.bucoMax, W.buco); W.buco = 0; }
     if (W.P && udibile(W.P) && W.nascosta) W.ponteMs += DT;
     if (W.nascosta && !W.audio.some(udibile)) {
@@ -931,7 +966,8 @@ function mondo(dir, o) {
     if (W.poll) { W.annulla(W.poll.t); W.poll = null; }
     W.audio.forEach(e => { if (/^api\/musica\/file\//.test(e._src)) e._stalloA = e._t + (buffer == null ? 2 : buffer); });
   };
-  W.suona = () => udibile(W.L);
+  W.musica = () => (W.m && W.m.lettore ? W.m.lettore() : W.L);   // il lettore di adesso (dopo una dissolvenza, l'altro)
+  W.suona = () => udibile(W.musica());
   W.id = () => W.m.stato().id;
   W.diario = e => W.A.diarioUltime(400).filter(x => x.e === e);
   W.ultimeVoci = n => W.A.diarioUltime(n || 30).map(v => {
@@ -1742,6 +1778,109 @@ function run(argv) {
     W.cadeMac();
     W.tocca(W.riga('r5'));
     ok(W.finche(() => W.suona() && W.id() === 'r5', 1000) >= 0 && /^blob:/.test(W.L.src), 'senza Mac il brano scaricato non suona: ' + stato(W));
+    pulito(W);
+  });
+
+  // 12/12/2026, Samuele: «Hai tolto anche il crossfade progressivo / Rimettilo»
+  // un MP3 finto ma vero per chi lo legge: MPEG-1 Layer III, 32 kHz, 32 kbit/s, mono, fotogrammi da 144 byte (36 ms), volume
+  // (global_gain) 170 in tutti e due i granuli, part2_3_length e big_values > 0 (musica, non silenzio), dati a zero
+  const mp3Finto = sec => {
+    const n = Math.ceil(sec * 32000 / 1152), L = 144, b = new Uint8Array(n * L);
+    const metti = (o, pos, v, k) => { for (let i = k - 1; i >= 0; i--, pos++) if ((v >> i) & 1) b[o + (pos >> 3)] |= 128 >> (pos & 7); return pos; };
+    for (let f = 0; f < n; f++) {
+      const o = f * L;
+      b[o] = 0xFF; b[o + 1] = 0xFB; b[o + 2] = 0x18; b[o + 3] = 0xC4;
+      let pos = 18;   // main_data_begin, private_bits, scfsi
+      for (let g = 0; g < 2; g++) { pos = metti(o + 4, pos, 400, 12); pos = metti(o + 4, pos, 100, 9); pos = metti(o + 4, pos, 170, 8); pos += 30; }
+    }
+    return b;
+  };
+  const volumeDi = (b, f) => { let v = 0; for (let i = 0; i < 8; i++) { const pos = (f * 144 + 4) * 8 + 39 + i; v = (v << 1) | ((b[pos >> 3] >> (7 - (pos & 7))) & 1); } return v; };
+
+  prova('dissolvenza tra i brani sul telefono: la libreria scrive il file, il brano dopo entra sull\'altro lettore, anche in un\'altra app; si spegne in «Altro»', () => {
+    const lunghi = BRANI.map(b => Object.assign({}, b, {duration: b.id <= 4 ? 60 : b.duration}));
+    const fs = {};
+    lunghi.slice(0, 4).forEach(b => { const d = mp3Finto(b.duration); fs['r' + b.id] = {size: d.length, type: 'audio/mpeg', _durata: b.duration, _dati: d}; });
+    const W = nuovo({memoria: memoriaCon(lunghi.map(metaDi), fs, NON_TUTTO), brani: lunghi});
+    W.Blob.prototype.constructor = W.Blob;
+    Object.keys(fs).forEach(k => Object.setPrototypeOf(fs[k], W.Blob.prototype));
+    W.carica(); W.avanza(1300);
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    ok(W.finche(() => W.suona() && W.id() === 'r1', 2000) >= 0, 'Alba non suona: ' + stato(W));
+    W.avanza(2000); W.nascondi(); W.azzeraBuchi();
+    // 12 s prima della fine di Alba entra Brezza, sull'altro lettore
+    ok(W.finche(() => W.id() === 'r2', 60000) >= 0, 'Brezza non arriva: ' + stato(W));
+    const p1 = W.diario('dissolvenza: parte');
+    ok(p1.length === 1 && p1[0].verso === 'r2' && p1[0].X === 12, 'la dissolvenza non è partita: ' + JSON.stringify(p1));
+    ok(W.musica() === W.L2 && W.suona() && /^blob:/.test(W.L2.src), 'Brezza non suona dall\'altro lettore: ' + W.L2.src);
+    ok(W.udibile(W.L), 'Alba non sta uscendo insieme a Brezza');
+    // il file scritto: lungo uguale, cambia solo il volume, nei primi 12 s (l'entrata) e negli ultimi 12 (l'uscita)
+    const cotto = W.byte(W.blobs.get(W.L2.src)), orig = fs.r2._dati, nf = orig.length / 144, X = Math.ceil(12 / 0.036);
+    ok(cotto.length === orig.length, 'lunghezza cambiata: ' + cotto.length + ' invece di ' + orig.length);
+    let fuori = 0;
+    for (let i = 0; i < orig.length; i++) if (cotto[i] !== orig[i]) { const f = Math.floor(i / 144), k = i % 144; if ((f >= X && f < nf - X - 1) || k < 4 || k >= 21) fuori++; }
+    ok(!fuori, fuori + ' byte cambiati fuori dal volume dei 12 s in testa e in coda');
+    const v = f => volumeDi(cotto, f);
+    ok(v(0) < 140 && v(Math.round(X / 2)) >= 166 && v(Math.round(X / 2)) <= 169 && v(X + 5) === 170 && v(Math.floor(nf / 2)) === 170 && v(nf - 1) < 140,
+      'volume nel file scritto: inizio ' + v(0) + ', 6 s ' + v(Math.round(X / 2)) + ', metà ' + v(Math.floor(nf / 2)) + ', fine ' + v(nf - 1));
+    // poi Cielo: 2 dissolvenze, senza buchi e senza sospensioni
+    ok(W.finche(() => W.id() === 'r3' && W.diario('dissolvenza finita').length === 2, 60000) >= 0, 'Cielo non arriva: ' + stato(W));
+    ok(W.diario('dissolvenza').length === 2 && !W.diario('dissolvenza annullata').length, 'passaggi: ' + W.diario('dissolvenza').length);
+    ok(W.buchi() <= 100, 'buco di ' + W.buchi() + ' ms');
+    ok(W.sospensioni === 0, 'iOS ha sospeso l\'app');
+    // «Altro»: l'interruttore. Spento: Duna arriva come sempre, alla fine di Cielo (che finisce la sua uscita già scritta)
+    W.mostra();
+    W.tocca('#tabs button[data-t="altro"]'); W.avanza(200);
+    const sw = () => W.uno('#view [data-a="dissolvenza"]');
+    ok(sw() && sw().classList.contains('on') && /12 s tra due brani sul telefono/.test(W.testo('#view')), 'l\'interruttore della dissolvenza: «' + W.testo('#view').slice(0, 200) + '»');
+    W.tocca(sw()); W.avanza(300);
+    ok(W.G.localStorage.getItem('am-dissolvenza') === 'false' && !sw().classList.contains('on'), 'l\'interruttore non si spegne');
+    ok(W.finche(() => W.id() === 'r4' && W.suona(), 70000) >= 0, 'Duna non arriva: ' + stato(W));
+    ok(W.diario('dissolvenza: parte').length === 2 && W.buchi() <= 300, 'con la dissolvenza spenta: ' + W.diario('dissolvenza: parte').length + ' dissolvenze, buco ' + W.buchi());
+    ok(volumeDi(W.byte(W.blobs.get(W.musica().src)), 0) === 170, 'Duna (scritta per entrare) parte dalla testa scritta, non da quella pulita');
+    W.tocca(sw()); W.avanza(300);
+    ok(W.G.localStorage.getItem('am-dissolvenza') === 'true' && sw().classList.contains('on'), 'l\'interruttore non si riaccende');
+    pulito(W);
+  });
+
+  prova('dissolvenza: solo tra due brani sul telefono abbastanza lunghi, mai per i podcast; le guardie di una settimana', () => {
+    const lunghi = BRANI.map(b => Object.assign({}, b, {duration: b.id <= 4 ? 60 : b.duration}));
+    const fs = {};
+    lunghi.filter(b => b.id !== 4).forEach(b => { fs['r' + b.id] = {size: 1e5, type: 'audio/mpeg', _durata: b.duration}; });   // Duna solo sul Mac
+    const W = nuovo({memoria: memoriaCon(lunghi.map(metaDi), fs, NON_TUTTO), brani: lunghi});
+    W.Blob.prototype.constructor = W.Blob;
+    Object.keys(fs).forEach(k => Object.setPrototypeOf(fs[k], W.Blob.prototype));
+    W.carica(); W.avanza(1500);
+    const X = W.A.dissolvenza, x = (a, b) => X.secondi(a, b);
+    const est = W.A.lib.esterno({id: 'p1', url: 'https://podcast.esempio/p1.mp3', title: 'Puntata', parlato: true});
+    ok(x('r1', 'r2') === 12 && x('r3', 'r5') === 12, 'tra brani sul telefono: ' + x('r1', 'r2') + ', ' + x('r3', 'r5'));
+    ok(x('r1', 'r4') === 0 && x('r4', 'r1') === 0, 'con un brano solo sul Mac: ' + x('r1', 'r4') + ', ' + x('r4', 'r1'));
+    ok(x('r5', 'r1') === 0 && x('r1', 'r6') === 0, 'brani corti (40 s che esce, 22 s che entra): ' + x('r5', 'r1') + ', ' + x('r1', 'r6'));
+    ok(x('r1', est.id) === 0 && x(est.id, 'r1') === 0 && x('r1', 'r99') === 0, 'podcast o brano che non c\'è');
+    // le guardie: «nascosta» solo con l'app nascosta, «tutto» sempre; per una settimana
+    X.spegni('nascosta', 'prova');
+    ok(x('r1', 'r2') === 12, 'guardia di secondo piano a schermo acceso');
+    W.nascondi();
+    ok(x('r1', 'r2') === 0, 'guardia di secondo piano in secondo piano');
+    W.mostra();
+    W.tocca('#tabs button[data-t="altro"]'); W.avanza(200);
+    ok(/Solo con l'app aperta fino al/.test(W.testo('#view')), 'la guardia non si vede in «Altro»: «' + W.testo('#view').slice(0, 300) + '»');
+    X.spegni('tutto', 'prova');
+    ok(x('r1', 'r2') === 0, 'guardia «tutto»');
+    const ieri = k => W.G.localStorage.setItem(k, JSON.stringify(BASE + W.ora - 7 * 86400000 + 1000));   // spenta quasi una settimana fa
+    ieri(X.NO); ieri(X.NASCOSTA_NO);
+    W.nascondi();
+    ok(x('r1', 'r2') === 0, 'la guardia è finita prima di una settimana');
+    W.avanza(2000);
+    ok(x('r1', 'r2') === 12, 'dopo una settimana la dissolvenza non torna: ' + x('r1', 'r2'));
+    ok(W.diario('dissolvenza spenta per una settimana su questo dispositivo').length === 2, 'le guardie non sono nel diario');
+    W.mostra();
+    // un file che non si lascia leggere (un archivio bloccato): dopo poco il brano parte lo stesso, senza dissolvenza
+    fs.r1.slice = () => ({size: 10, arrayBuffer: () => new W.Promessa(() => { })});
+    W.m.suona(['r1', 'r2'], 0);
+    ok(W.finche(() => W.suona() && W.id() === 'r1', 2500) >= 0, 'con il file che non si legge Alba non parte: ' + stato(W));
+    ok(W.diario('dissolvenza: il file com\'è').some(v => v.m === 'lento' && v.id === 'r1'), 'il file lento non è nel diario');
     pulito(W);
   });
 

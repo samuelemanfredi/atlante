@@ -465,12 +465,25 @@ PAG.altro = r => {
     '<button class="nr" data-a="dispositivi">' + ic('dispositivi') + '<span class="l">Riproduci su… <small>' + esc(RC() ? A.rc.nome() : 'questo ' + DEV.nome) + '</small></span></button>' +
     '<button class="nr" data-a="timer">' + ic('timer') + '<span class="l">Timer di spegnimento' + (tm ? ' <small>' + esc(tm) + '</small>' : '') + '</span></button>' +
     '<button class="nr" data-a="vai" data-p="stato">' + ic('info') + '<span class="l">Stato dell\'app</span></button></div>';
+  if (A.dissolvenza) {
+    const X = A.dissolvenza, on = X.accesa(), g = statoDissolvenza();
+    h += '<div class="riga-sw"><span class="l">Dissolvenza tra i brani</span><button class="sw' + (on ? ' on' : '') + '" data-a="dissolvenza" role="switch" aria-checked="' + on + '" aria-label="Dissolvenza tra i brani"></button></div>' +
+      '<p class="consiglio">' + esc(on ? (g || X.SECONDI + ' s tra due brani sul telefono (MP3); gli altri cambiano come sempre') : 'Spenta: i brani cambiano senza dissolvenza') + '</p>';
+  }
   A.moduli.visibili().forEach(g => {
     h += '<h2 class="h2">' + esc(g.g) + '</h2><div class="mods">' + g.m.map(x => '<button class="mod" data-a="modulo" data-k="' + esc(x.k) + '"><span class="mi" style="background:' + esc(x.c) + '1f">' + esc(x.i) + '</span>' +
       '<span class="mt">' + esc(x.t) + '</span><span class="md">' + esc(x.d) + '</span>' + (x.k === 'gestione' && n ? '<span class="num">' + n + '</span>' : '') + '</button>').join('') + '</div>';
   });
   return h + '<p class="consiglio" style="text-align:center;font-size:13px">Atlante Musica · ' + esc(versione()) + '</p>';
 };
+// la guardia della dissolvenza (si spegne da sola per una settimana se su questo telefono ha dato un guaio)
+function statoDissolvenza() {
+  const X = A.dissolvenza, g = d => new Date(d).toLocaleDateString('it', {day: 'numeric', month: 'long'});
+  const tutto = X.fino(X.NO), nasc = X.fino(X.NASCOSTA_NO);
+  if (tutto) return 'In pausa fino al ' + g(tutto) + ': su questo telefono un lettore ha fermato l\'altro';
+  if (nasc) return 'Solo con l\'app aperta fino al ' + g(nasc) + ': in secondo piano su questo telefono non partiva';
+  return '';
+}
 function versione() { const s = D.querySelector('script[src*="app/ui.js"]'), m = s && /v=([\w-]+)/.exec(s.getAttribute('src')); return m ? 'versione ' + m[1] : 'versione di prova'; }
 PAG.stato = r => {
   r.titolo = 'Stato';
@@ -484,6 +497,7 @@ PAG.stato = r => {
     ['Musica', st.voluta ? (st.suona ? 'suona' : st.attesa === 'rete' ? 'aspetta la rete' : st.serveTocco ? 'aspetta un tocco' : 'riparte…') : 'in pausa'],
     ['Da dove', ({tel: 'file sul telefono', mac: 'dal Mac', cloud: 'dal cloud', ext: 'da Internet'})[st.fonte] || '—'],
     ['Ponte (app nascosta)', !A.isIOS ? 'non serve qui' : st.ponteVia ? 'spento per una settimana su questo telefono' : 'pronto'],
+    ['Dissolvenza', !A.dissolvenza ? '—' : !A.dissolvenza.accesa() ? 'spenta' : (statoDissolvenza() || 'accesa') + (st.dissolvenza ? ' · adesso: ' + (st.dissolvenza === 'prova' ? 'il brano dopo sta entrando' : 'il brano di prima sta uscendo') : '')],
     ['Versione', versione()]
   ];
   const diario = A.diarioUltime(40).slice().reverse().map(v => {
@@ -540,6 +554,7 @@ AZ['testo-meno'] = () => { const r = A.testo.sincronia(-0.1); toast('Testo ' + f
 AZ['testo-piu'] = () => { const r = A.testo.sincronia(0.1); toast('Testo ' + fmtRitardo(r)); };
 AZ['karaoke-riaccendi'] = () => { A.testo.riaccendi(); modoLettore('testo'); toast('Karaoke riacceso, in versione leggera'); };
 AZ['testi-scorta'] = () => { const on = !A.testo.scortaStato().acceso; A.testo.scortaScegli(on); toast(on ? 'Metto sul telefono i testi di tutti i brani scaricati' : 'Testi solo dei brani che ascolti'); render(true); };
+AZ.dissolvenza = () => { const on = !A.dissolvenza.accesa(); A.dissolvenza.scegli(on); toast(on ? 'Dissolvenza tra i brani accesa' : 'Dissolvenza spenta: i brani cambiano senza'); render(true); };
 AZ['dl-tutto'] = () => { const on = !A.scarica.D.tutto; A.scarica.scegliTutto(on); toast(on ? 'Scarico tutta la musica su questo dispositivo' : 'Scarico solo i brani che scegli'); render(true); };
 AZ['dl-ferma'] = () => { const n = A.scarica.ferma(); toast('Download fermati' + (n ? ': ' + nBrani(n) + ' tolti dalla coda' : '') + '. Quelli scaricati restano'); render(true); };
 AZ['dl-cancella'] = () => scheda('<div class="sh-t"><span class="tx"><b>Cancellare i brani scaricati?</b><span>Si libera lo spazio del telefono; i brani restano sul Mac e suonano quando risponde. I download si fermano.</span></span></div>',
@@ -699,7 +714,7 @@ async function menuDispositivi() {
     voci.push({t: d.nome, sotto: b.titolo ? (s.suona ? '▶︎ ' : 'In pausa · ') + b.titolo + (b.artista ? ' – ' + b.artista : '') : 'Niente in riproduzione', i: A.rc.id() === d.id ? 'check' : (d.tipo === 'mac' || d.tipo === 'pc' ? 'computer' : 'telefono'), ok: A.rc.id() === d.id,
       f: () => menuUnDispositivo(d)});
   });
-  const au = $('au');
+  const au = (M().lettore && M().lettore()) || $('au');   // il lettore che suona adesso (dopo una dissolvenza è l'altro)
   if (au && au.webkitShowPlaybackTargetPicker) voci.push({t: 'AirPlay e altoparlanti', sotto: 'Casse, TV e cuffie Bluetooth', i: 'airplay', f: () => { try { au.webkitShowPlaybackTargetPicker(); } catch (e) { toast('Scegli l\'uscita dal Centro di Controllo'); } }});
   if (!L.length) voci.push({t: 'Nessun altro dispositivo', sotto: 'Apri Atlante Musica sugli altri dispositivi (stesso account)', off: true});
   scheda('<div class="sh-t"><span class="tx"><b>Riproduci su…</b><span>I dispositivi con Atlante aperto, del tuo account</span></span></div>', voci);
