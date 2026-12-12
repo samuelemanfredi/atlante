@@ -13,8 +13,51 @@ const LINGUE = [['it', 'Italiano'], ['en', 'English'], ['es', 'Español'], ['fr'
   ['da', 'Dansk'], ['no', 'Norsk'], ['fi', 'Suomi'], ['el', 'Ελληνικά'], ['tr', 'Türkçe'], ['ru', 'Русский'], ['uk', 'Українська'],
   ['hr', 'Hrvatski'], ['sq', 'Shqip'], ['ar', 'العربية'], ['he', 'עברית'], ['hi', 'हिन्दी'], ['zh', '中文'], ['ja', '日本語'],
   ['ko', '한국어'], ['vi', 'Tiếng Việt'], ['id', 'Bahasa Indonesia'], ['th', 'ไทย']];
-const X = {el: null, k: '', j: null, righe: [], riga: -2, libero: 0, raf: 0, vis: false, poll: 0, chiesti: new Map(), rifare: false,
+const X = {el: null, k: '', j: null, righe: [], riga: -2, libero: 0, raf: 0, tim: 0, vis: false, poll: 0, chiesti: new Map(), rifare: false,
   scelta: ls.get('am-trad', 'auto'), ritardo: +ls.get('am-testo-ritardo', 0) || 0, avanti: new Set(), occupato: false};
+
+/* ---------- LA GUARDIA DEL KARAOKE (12/12/2026, Samuele: «toglilo SOLO quando l'app potrebbe funzionare male e
+   chiudersi, altrimenti lascialo attivo nel modo meno problematico per la ram del telefono»).
+   Il karaoke resta acceso. Cambia solo se iOS ha CHIUSO L'APP DI COLPO MENTRE IL KARAOKE ERA APERTO E A SCHERMO (la
+   memoria del telefono finita: «Si è verificato ripetutamente un errore»). Lo dice la scatola nera dell'avvio
+   (am-vivo, scritta ogni 3 s, all'apertura e alla chiusura del karaoke, con «karaoke»: la vecchia app scriveva «testo»
+   per il suo, e le sue chiusure non contano per questo):
+   - la prima volta: karaoke LEGGERO per un giorno (le righe senza la luce parola per parola, ridisegnate 4 volte al
+     secondo invece che a ogni fotogramma, niente traduzione, la scorta dei testi ferma);
+   - la seconda nello stesso giorno: karaoke IN PAUSA per un giorno, con «Riaccendi» (che lo riaccende leggero).
+   Passato un giorno senza chiusure torna pieno da solo. Una chiusura con l'app nascosta non conta: in tasca il karaoke
+   non disegna, e iOS chiude le app nascoste quando gli serve memoria per altre. ---------- */
+const GIORNO = 86400000;
+const K = {crolli: [], nuovo: false};
+(function () {
+  // am-vivo qui è ancora quella dell'ultima apertura: avvio.js gira dopo e la riscrive
+  const g = ls.get('am-karaoke', null), v = ls.get('am-vivo', null), ora = Date.now();
+  K.crolli = (g && Array.isArray(g.crolli) ? g.crolli : []).filter(t => typeof t === 'number' && ora - t < GIORNO);
+  if (v && !v.uscita && v.karaoke && !v.nascosta && ora - (+v.t || 0) < GIORNO && K.crolli.indexOf(+v.t) < 0) {
+    K.crolli.push(+v.t);
+    K.nuovo = true;
+  }
+  ls.set('am-karaoke', {crolli: K.crolli});
+})();
+function modo() {   // 'pieno', 'leggero' o 'pausa'
+  const ora = Date.now(), n = K.crolli.filter(t => ora - t < GIORNO).length;
+  return n >= 2 ? 'pausa' : n === 1 ? 'leggero' : 'pieno';
+}
+function finoA() {   // quando cambia da solo: la pausa diventa leggero, il leggero torna pieno (0: è già pieno)
+  const ora = Date.now(), c = K.crolli.filter(t => ora - t < GIORNO).sort((a, b) => a - b);   // solo le chiusure che contano ancora
+  return c.length ? (c.length >= 2 ? c[c.length - 2] : c[c.length - 1]) + GIORNO : 0;
+}
+function quando(t) {   // «alle 14:05» oppure «alle 14:05 di domani»
+  const d = new Date(t), o = new Date(), domani = new Date(o.getFullYear(), o.getMonth(), o.getDate() + 1);
+  return 'alle ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + (d >= domani ? ' di domani' : '');
+}
+function riaccendi() {   // «Riaccendi» (c'è solo nella pausa): al karaoke leggero; un'altra chiusura lo rimette in pausa
+  K.crolli = K.crolli.slice().sort((a, b) => a - b).slice(-1);
+  ls.set('am-karaoke', {crolli: K.crolli});
+  A.diario('karaoke riacceso a mano', {modo: modo()});
+}
+const segnaVivo = () => { try { if (A.avvio && A.avvio.vivo) A.avvio.vivo(); } catch (e) { } };
+if (K.nuovo) A.diario('karaoke: iOS ha chiuso l\'app mentre era aperto', {modo: modo(), chiusure: K.crolli.length});
 
 /* ---------- tempi (senza DOM: lo provano le prove) ---------- */
 function righe(j) {   // le righe con tempo, in ordine; la fine di ogni riga (dalla fonte, se no la riga dopo)
@@ -57,7 +100,7 @@ function brano() {
 }
 function chiave(b) { return b.sid ? 's:' + b.sid : 'e:' + A.low(b.titolo) + '|' + A.low(b.artista); }
 function url(b, conPos) {
-  const lingua = trad(), q = [];
+  const lingua = modo() === 'pieno' ? trad() : '', q = [];   // leggero: niente traduzione
   if (lingua) q.push('lingua=' + lingua);
   if (b.sid) {
     if (conPos) q.push('pos=' + Math.round(tempo()));
@@ -76,6 +119,7 @@ function tempo() {
    durata coincide con quella del brano (±3 s); le parole senza tempi si stimano dentro la riga dalle sillabe. Senza
    DOM: lo provano le prove. ---------- */
 const SILLABA = 0.28, SCARTO = 3, RIGHE_MAX = 5000, TESTO_MAX = 256 * 1024, LRCLIB = 'https://lrclib.net/api/';
+const RIQUADRO_MAX = 512 * 1024;   // un riquadro del testo (USLT, SYLT, ©lyr) più grande non è un testo: non si legge
 const LRC_T = /^\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]\s*/;
 const LRC_P = /<(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)>/;
 const LRC_META = /^\[([a-z#]+):(.*)\]$/i;
@@ -177,7 +221,10 @@ function daTesti(sylt, testi, fonte) {   // vince quello a tempo: SYLT, poi un t
   return sem && sem.length ? finito({stato: 'ok', fonte, righe: sem}) : null;
 }
 
-/* il testo dentro il file (byte letti a pezzi dal Blob: niente file intero in memoria) */
+/* il testo dentro il file, LEGGERO PER LA MEMORIA DEL TELEFONO: dal Blob si leggono solo le intestazioni dei riquadri
+   e i riquadri del testo. La copertina dentro il file (spesso 1-5 MB) e le tabelle dell'audio non entrano mai in
+   memoria: la scorta passa così migliaia di brani uno dopo l'altro (12/12/2026, Samuele: «lascialo attivo nel modo meno
+   problematico per la ram del telefono») */
 const leggi = (blob, a, n) => (blob.slice(a, a + n).arrayBuffer ? blob.slice(a, a + n).arrayBuffer() : new G.Response(blob.slice(a, a + n)).arrayBuffer()).then(b => new Uint8Array(b));
 const ss32 = (b, i) => ((b[i] & 0x7f) << 21) | ((b[i + 1] & 0x7f) << 14) | ((b[i + 2] & 0x7f) << 7) | (b[i + 3] & 0x7f);
 const u32 = (b, i) => ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3];
@@ -251,25 +298,70 @@ function id3(b) {   // {sylt: righe a tempo, uslt: [testi]} dal tag ID3v2 (b com
   }
   return {sylt, uslt};
 }
-async function mp4(blob) {   // il testo (©lyr) di un M4A
-  for (let off = 0, n = 0; n < 200 && off + 8 <= blob.size; n++) {
-    const h = await leggi(blob, off, 16);
-    let sz = u32(h, 0), hs = 8;
-    if (sz === 1 && h.length >= 16) { sz = u32(h, 8) * 4294967296 + u32(h, 12); hs = 16; } else if (sz === 0) sz = blob.size - off;
-    if (sz < 8) break;
-    if (nome4(h, 4) === 'moov') {
-      if (sz > 64e6) return '';
-      const m = await leggi(blob, off + hs, sz - hs);
-      for (let i = 4; i + 4 <= m.length; i++) {
-        if (m[i] !== 0xa9 || m[i + 1] !== 0x6c || m[i + 2] !== 0x79 || m[i + 3] !== 0x72) continue;
-        const dd = m.subarray(i + 4, i - 4 + u32(m, i - 4));
-        if (dd.length >= 16 && nome4(dd, 4) === 'data') return utf8(dd.subarray(16, u32(dd, 0)));
-      }
-      return '';
+// ID3v2 un riquadro alla volta: dei riquadri si leggono solo USLT e SYLT (con la loro intestazione), poi id3() li legge
+// come un tag piccolo. Con la «desincronizzazione» su tutto il tag (ID3v2.2 e 2.3, rara) i riquadri si trovano solo
+// leggendolo intero: allora solo se è piccolo (al più 1 MB: senza una copertina grande)
+async function id3DalFile(blob, h) {
+  const v = h[3], fl = h[5], n = ss32(h, 6), fine = 10 + n, hs = v === 2 ? 6 : 10;
+  if (n <= 0 || n > 32e6 || v < 2 || v > 4) return null;
+  if (fl & 0x80 && v < 4) return n <= 1048576 ? id3(await leggi(blob, 0, fine)) : null;
+  let p = 10;
+  if (fl & 0x40 && v >= 3) {
+    const e = await leggi(blob, 10, 4);
+    p += v === 4 ? ss32(e, 0) : u32(e, 0) + 4;
+  }
+  const parti = [];
+  for (let k = 0; k < 1000 && p + hs <= fine; k++) {
+    const t = await leggi(blob, p, hs);
+    if (t.length < hs) break;
+    const fid = v === 2 ? String.fromCharCode(t[0], t[1], t[2]) : nome4(t, 0);
+    const sz = v === 2 ? (t[3] << 16) | (t[4] << 8) | t[5] : v === 4 ? ss32(t, 4) : u32(t, 4);
+    if (!/^[A-Z0-9]{3,4}$/.test(fid) || sz <= 0 || p + hs + sz > fine) break;   // fine dei riquadri (o riempitivo)
+    if (/^(USLT|SYLT|ULT|SLT)$/.test(fid) && sz <= RIQUADRO_MAX) {
+      parti.push(t);
+      parti.push(await leggi(blob, p + hs, sz));
     }
+    p += hs + sz;   // gli altri (la copertina APIC, i titoli…) si saltano senza leggerli
+  }
+  let m = 0;
+  for (const x of parti) m += x.length;
+  const b = new Uint8Array(10 + m);
+  b.set([0x49, 0x44, 0x33, v, 0, 0, (m >> 21) & 127, (m >> 14) & 127, (m >> 7) & 127, m & 127]);
+  let o = 10;
+  for (const x of parti) { b.set(x, o); o += x.length; }
+  return id3(b);
+}
+// la prima scatola MP4 di nome «nome» tra i byte a e b del file: [dove cominciano i suoi dati, dove finisce], o null.
+// Si leggono solo le intestazioni (16 byte): le scatole grandi (l'audio, le sue tabelle, la copertina) si saltano
+async function scatola(blob, a, b, nome) {
+  for (let off = a, n = 0; n < 200 && off + 8 <= b; n++) {
+    const h = await leggi(blob, off, 16);
+    if (h.length < 8) break;
+    let sz = u32(h, 0), hs = 8;
+    if (sz === 1 && h.length >= 16) { sz = u32(h, 8) * 4294967296 + u32(h, 12); hs = 16; } else if (sz === 0) sz = b - off;
+    if (sz < hs) break;
+    if (nome4(h, 4) === nome) return [off + hs, Math.min(b, off + sz)];
     off += sz;
   }
-  return '';
+  return null;
+}
+async function mp4(blob) {   // il testo (©lyr) di un M4A: moov → udta → meta → ilst → ©lyr → data
+  const moov = await scatola(blob, 0, blob.size, 'moov');
+  if (!moov) return '';
+  let meta = null;
+  const udta = await scatola(blob, moov[0], moov[1], 'udta');
+  if (udta) meta = await scatola(blob, udta[0], udta[1], 'meta');
+  if (!meta) meta = await scatola(blob, moov[0], moov[1], 'meta');
+  if (!meta) return '';
+  // «meta» di solito è una FullBox (4 byte di versione e opzioni prima delle scatole che contiene); in qualche file no
+  const p = await leggi(blob, meta[0], 8);
+  const dentro = p.length >= 8 && /^(hdlr|ilst)$/.test(nome4(p, 4)) ? meta[0] : meta[0] + 4;
+  const ilst = await scatola(blob, dentro, meta[1], 'ilst');
+  if (!ilst) return '';
+  const lyr = await scatola(blob, ilst[0], ilst[1], '\xa9lyr');
+  if (!lyr || lyr[1] - lyr[0] < 16 || lyr[1] - lyr[0] > RIQUADRO_MAX) return '';
+  const d = await leggi(blob, lyr[0], lyr[1] - lyr[0]);
+  return nome4(d, 4) === 'data' ? utf8(d.subarray(16, Math.min(d.length, u32(d, 0)))) : '';
 }
 async function flac(blob) {   // SYNCEDLYRICS, LYRICS, UNSYNCEDLYRICS dai commenti di un FLAC
   for (let off = 4, n = 0; n < 64; n++) {
@@ -298,10 +390,8 @@ async function dalFile(blob) {
     if (!blob || !blob.size) return null;
     const h = await leggi(blob, 0, 10);
     if (h[0] === 0x49 && h[1] === 0x44 && h[2] === 0x33) {
-      const n = ss32(h, 6);
-      if (n <= 0 || n > 32e6) return null;
-      const x = id3(await leggi(blob, 0, 10 + n));
-      return daTesti(x.sylt, x.uslt, 'file');
+      const x = await id3DalFile(blob, h);
+      return x ? daTesti(x.sylt, x.uslt, 'file') : null;
     }
     if (nome4(h, 4) === 'ftyp') return daTesti(null, [await mp4(blob)].filter(x => x.trim()), 'file');
     if (nome4(h, 0) === 'fLaC') return daTesti(null, await flac(blob), 'file');
@@ -377,7 +467,7 @@ async function chiedi(b) {
   return p;
 }
 async function aggiorna(forza) {
-  if (!X.vis || !X.el) return;
+  if (!X.vis || !X.el || modo() === 'pausa') return;
   const b = brano();
   if (!b) { X.k = ''; mostra({stato: 'nessun brano'}, ''); return; }
   const k = chiave(b);
@@ -393,7 +483,7 @@ async function aggiorna(forza) {
     mostra(j, k);
   }
   clearTimeout(X.poll);
-  const j = X.j, tr = j && j.traduzione;
+  const j = X.j, tr = modo() === 'pieno' && j && j.traduzione;
   // il testo che si scrive mentre si ascolta (o la traduzione) si richiede solo mentre si guarda: al ritorno riparte
   // «in arrivo»: il Mac sta ancora cercando il testo su LRCLIB (risponde entro 4 s, poi la ricerca continua da sola)
   if (j && !G.document.hidden && (j.stato === 'in arrivo' || j.allineamento === 'dal vivo' || (tr && tr.stato === 'in corso'))) X.poll = setTimeout(() => aggiorna(true), j.allineamento === 'dal vivo' || j.stato === 'in arrivo' ? 2000 : 3000);
@@ -403,13 +493,15 @@ function mostra(j, k) {
   const uguale = X.j && j && X.j.v && j.v === X.j.v && JSON.stringify(X.j.traduzione || null) === JSON.stringify(j.traduzione || null) && X.j.stato === j.stato;
   X.j = j;
   if (uguale && !X.rifare) return;
-  if (G.document.hidden) { X.rifare = true; return; }   // a schermo spento non si disegna: lo si fa al ritorno
+  // a karaoke chiuso o a schermo spento non si disegna: lo si fa al ritorno
+  if (!X.vis || !X.el || G.document.hidden) { X.rifare = true; return; }
   X.rifare = false;
-  const L = X.el, su = L.scrollTop;
+  const L = X.el, su = L.scrollTop, lieve = modo() !== 'pieno';
   const {tempo: conTempo, R} = j && j.stato === 'ok' ? righe(j) : {tempo: false, R: []};
   X.righe = conTempo ? R : [];
   X.riga = -2;
-  const tr = j && j.traduzione && Array.isArray(j.traduzione.righe) ? j.traduzione.righe : null;
+  // leggero: le righe senza le parole una per una e senza traduzione (meno pezzi nella pagina, niente luce che scorre)
+  const tr = !lieve && j && j.traduzione && Array.isArray(j.traduzione.righe) ? j.traduzione.righe : null;
   const tutte = j && j.stato === 'ok' ? (conTempo ? R : (j.righe || [])) : [];
   let h = '';
   if (!j || j.stato !== 'ok') {
@@ -420,14 +512,15 @@ function mostra(j, k) {
   } else {
     const fonti = (j.righe || []);
     tutte.forEach((r, i) => {
-      const P = conTempo && r.parole && r.parole.length ? r.parole : null;
+      const P = !lieve && conTempo && r.parole && r.parole.length ? r.parole : null;
       const corpo = P ? P.map((p, w) => '<span class="w" data-w="' + w + '">' + A.esc(p.testo) + '</span>').join('') : A.esc(r.testo || '…');
       const ti = tr ? tr[fonti.indexOf(r)] : '';
       h += '<p class="r' + (conTempo ? ' t' : '') + (/[֐-ࣿ]/.test(r.testo) ? ' rtl' : '') + '" data-i="' + i + '">' + corpo +
         (ti && ti !== r.testo ? '<span class="tr">' + A.esc(ti) + '</span>' : '') + '</p>';
     });
     const nota = [j.fonte === 'voce' ? 'Trascritto dalla voce' : j.fonte === 'lrclib' ? 'Testo da LRCLIB' : j.fonte === 'file' ? 'Testo dal file del brano' : '',
-      !conTempo ? 'Senza tempi' : '', j.traduzione && j.traduzione.stato === 'in corso' ? 'Traduzione in corso…' : ''].filter(Boolean).join(' · ');
+      !conTempo ? 'Senza tempi' : '', !lieve && j.traduzione && j.traduzione.stato === 'in corso' ? 'Traduzione in corso…' : '',
+      lieve ? 'Karaoke leggero fino ' + quando(finoA()) + ': iOS ha chiuso l\'app mentre era aperto' : ''].filter(Boolean).join(' · ');
     if (nota) h += '<p class="nota">' + A.esc(nota) + '</p>';
   }
   L.innerHTML = h;
@@ -437,13 +530,18 @@ function mostra(j, k) {
 }
 
 /* ---------- disegnare: solo mentre si vede ---------- */
+function ferma() {
+  if (X.raf) G.cancelAnimationFrame(X.raf);
+  if (X.tim) clearTimeout(X.tim);
+  X.raf = 0; X.tim = 0;
+}
 function disegna(subito) {
   // un solo giro di disegno alla volta: chi lo richiama (testo nuovo, ritorno a schermo) toglie quello in attesa
-  if (X.raf) G.cancelAnimationFrame(X.raf);
-  X.raf = 0;
+  ferma();
   if (!X.vis || !X.el || G.document.hidden) return;
   const R = X.righe;
   if (!R.length) return;   // testo senza tempi (o nessun testo): niente da muovere
+  const lieve = modo() !== 'pieno';
   const L = X.el, t = tempo() + X.ritardo, i = rigaDi(R, t);
   if (i !== X.riga || subito) {
     L.querySelectorAll('.r.on').forEach(p => p.classList.remove('on'));
@@ -458,14 +556,24 @@ function disegna(subito) {
       try { L.scrollTo({top: su, behavior: subito ? 'auto' : 'smooth'}); } catch (e) { L.scrollTop = su; }
     }
   }
-  if (i >= 0 && R[i].parole && R[i].parole.length) {
+  if (!lieve && i >= 0 && R[i].parole && R[i].parole.length) {
     const p = L.querySelector('.r[data-i="' + i + '"]');
     if (p) {
       const q = luce(R[i].parole, R[i].fine, t), W = p.children;
       for (let w = 0; w < q.length && w < W.length; w++) W[w].style.setProperty('--p', (q[w] * 100).toFixed(1) + '%');
     }
   }
-  X.raf = G.requestAnimationFrame(() => disegna(false));
+  // pieno: a ogni fotogramma (la luce scorre sulle parole); leggero: 4 volte al secondo, basta per la riga accesa
+  if (lieve) X.tim = setTimeout(() => disegna(false), 250);
+  else X.raf = G.requestAnimationFrame(() => disegna(false));
+}
+function mostraPausa() {   // il karaoke in pausa: niente testo da cercare né da disegnare, e il tasto per riaccenderlo
+  ferma(); clearTimeout(X.poll);
+  X.righe = []; X.riga = -2; X.k = ''; X.j = null; X.rifare = true;
+  X.el.classList.remove('pausa'); X.el.classList.remove('senza-tempo');
+  X.el.innerHTML = '<p class="vuoto">Karaoke in pausa fino ' + A.esc(quando(finoA())) + '</p>' +
+    '<p class="nota kp">iOS ha chiuso l\'app due volte mentre il karaoke era aperto: per un giorno la memoria del telefono resta tutta alla musica. Poi si riaccende da solo.</p>' +
+    '<button class="pulsante" data-a="karaoke-riaccendi">Riaccendi adesso</button>';
 }
 function apri(el) {
   X.el = el; X.vis = true;
@@ -484,10 +592,21 @@ function apri(el) {
     el.addEventListener('touchmove', libero, {passive: true});
     el.addEventListener('wheel', libero, {passive: true});
   }
-  aggiorna(false);
-  disegna(true);
+  if (modo() === 'pausa') mostraPausa();
+  else {
+    if (X.rifare && X.j) mostra(X.j, X.k);   // il testo di prima, tolto dalla pagina alla chiusura
+    aggiorna(false);
+    disegna(true);
+  }
+  segnaVivo();
 }
-function chiudi() { X.vis = false; clearTimeout(X.poll); if (X.raf) G.cancelAnimationFrame(X.raf); X.raf = 0; }
+function chiudi() {
+  X.vis = false; clearTimeout(X.poll); ferma();
+  // a karaoke chiuso righe e parole escono dalla pagina (meno memoria): riaprendolo si ridisegnano dal testo tenuto da parte
+  if (X.el) X.el.innerHTML = '';
+  X.righe = []; X.riga = -2; X.rifare = true;
+  segnaVivo();
+}
 function sceltaLingua(c) { X.scelta = c; ls.set('am-trad', c); X.k = ''; X.chiesti.clear(); aggiorna(true); }
 function sincronia(passo) {   // ±0,1 s; null = di nuovo a zero
   X.ritardo = passo == null ? 0 : Math.max(-3, Math.min(3, Math.round((X.ritardo + passo) * 100) / 100));
@@ -514,7 +633,7 @@ async function metti(t, presi) {
 }
 // i testi dei prossimi brani, sul telefono prima che servano (uno alla volta)
 async function prossimi(ids) {
-  if (X.occupato) return;
+  if (X.occupato || modo() === 'pausa') return;
   X.occupato = true;
   try {
     for (const id of ids || []) {
@@ -536,7 +655,8 @@ const S = {gira: false, con: -1, mancano: -1, t: 0};
 const scortaAccesa = () => ls.get('am-testi-scorta', true) !== false;
 async function scorta() {
   clearTimeout(S.t); S.t = 0;
-  if (S.gira || !scortaAccesa() || !A.archivio.pronto() || !A.lib || !A.lib.saved) return;
+  // karaoke leggero o in pausa (iOS ha chiuso l'app mentre era aperto): la scorta aspetta che torni pieno
+  if (S.gira || !scortaAccesa() || modo() !== 'pieno' || !A.archivio.pronto() || !A.lib || !A.lib.saved) return;
   if (G.document.hidden) return;
   S.gira = true;
   let rimasti = 0;
@@ -550,7 +670,7 @@ async function scorta() {
     S.mancano = rimasti = vuoti.length;
     A.emetti('testi');
     for (const t of vuoti) {
-      if (G.document.hidden || !scortaAccesa() || A.mac.su !== mac) break;
+      if (G.document.hidden || !scortaAccesa() || modo() !== 'pieno' || A.mac.su !== mac) break;
       if (!mac && G.navigator.onLine === false) break;
       if (await metti(t, presi)) {
         rimasti--; S.mancano--;
@@ -576,7 +696,8 @@ A.su('brano', () => { if (X.vis) aggiorna(false); });
 A.su('rc', () => { if (X.vis) aggiorna(false); });
 if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => {
   if (G.document.hidden || !X.vis) return;
-  if (X.rifare) mostra(X.j, X.k);   // il testo arrivato a schermo spento (brano cambiato in tasca)
+  if (modo() === 'pausa') { mostraPausa(); return; }
+  if (X.rifare && X.j) mostra(X.j, X.k);   // il testo arrivato a schermo spento (brano cambiato in tasca)
   aggiorna(false);
   disegna(true);
 });
@@ -584,6 +705,8 @@ if (G.document && G.document.addEventListener) G.document.addEventListener('visi
 
 A.testo = {apri, chiudi, aggiorna, sceltaLingua, sincronia, prossimi, righe, rigaDi, luce, LINGUE, lingua: trad,
   scelta: () => X.scelta, ritardo: () => X.ritardo, aperto: () => X.vis,
+  // la guardia: 'pieno', 'leggero' o 'pausa'; fino a quando; «Riaccendi»; aperto e acceso (per la scatola nera)
+  modo, fino: () => quando(finoA()), riaccendi, attivo: () => X.vis && modo() !== 'pausa',
   // karaoke senza Mac
   lrc, eLrc, semplici, stima, id3, dalFile, daLrclib, senzaMac, scorta, scortaScegli,
   scortaStato: () => ({acceso: scortaAccesa(), gira: S.gira, con: S.con, mancano: S.mancano})};

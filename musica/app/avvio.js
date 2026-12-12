@@ -141,7 +141,7 @@ async function avvia() {
   // il sistema: app nascosta o a schermo, interruzioni (telefonate, Siri, sveglie), cuffie, primo tocco
   D.addEventListener('visibilitychange', () => {
     m.visibilita();
-    if (!D.hidden) { controllaVersione(); if (!A.mac.su) A.lib.catalogo(); }
+    if (!D.hidden) { vivo(); controllaVersione(); if (!A.mac.su) A.lib.catalogo(); }
     else { salvaCoda(m); vivo(); }
   });
   try { if (N.audioSession) N.audioSession.addEventListener('statechange', () => m.sessioneCambiata()); } catch (e) { }
@@ -217,12 +217,15 @@ async function avvia() {
 function vivo() {
   try {
     const st = A.motore.stato();
+    // «karaoke»: aperto e acceso (se iOS chiude l'app così, a schermo, la guardia del karaoke lo alleggerisce). Non «testo»:
+    // la vecchia app scriveva «testo» per il suo karaoke, e le sue chiusure non devono contare per questo
     ls.set('am-vivo', {t: Date.now(), suona: !!st.voluta && !(A.rc && A.rc.attivo()), id: st.id || '', pos: Math.round(st.t * 10) / 10,
-      fonte: st.fonte, attesa: st.attesa, ponte: st.ponte, nascosta: !!D.hidden, mac: !!A.mac.su, x: A.moduli ? A.moduli.aperto() : ''});
+      fonte: st.fonte, attesa: st.attesa, ponte: st.ponte, nascosta: !!D.hidden, mac: !!A.mac.su, x: A.moduli ? A.moduli.aperto() : '',
+      karaoke: !!(A.testo && A.testo.attivo && A.testo.attivo())});
   } catch (e) { }
 }
 
-A.avvio = {avvia, ripristina, salvaCoda, codaSalvata, controllaVersione, fruscio, VER};
+A.avvio = {avvia, ripristina, salvaCoda, codaSalvata, controllaVersione, fruscio, VER, vivo};
 const parti = () => avvia().catch(e => A.diario('errore all\'avvio', {err: String(e && e.message || e)}));
 if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', parti); else parti();
 })(window);

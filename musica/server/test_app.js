@@ -182,7 +182,7 @@ const BRANI = [
 function mondo(dir, o) {
   o = o || {};
   const memoria = o.memoria || {ls: new Map(), idb: {}};
-  const W = {o, memoria, ora: 0, Q: [], compiti: [], eccezioni: [], nonGestite: new Set(), raf: [], nRaf: 0, rafNascosti: 0,
+  const W = {o, memoria, ora: +o.ora || 0, Q: [], compiti: [], eccezioni: [], nonGestite: new Set(), raf: [], nRaf: 0, rafNascosti: 0,
     nascosta: false, sospesa: false, sospensioni: 0, silenzio: 0, inGesto: false, inEnded: false, consentiFino: 0,
     sessione: 'active', rete: {mac: o.mac || 'ok', cloud: o.statoCloud || 'ok'}, richieste: [], sconosciute: [],
     stati: [], comandiAltri: [], comandiCoda: [], poll: null, pollChiamate: null, ascolti: [], chiestiTesti: [], listeInviate: [], seqListe: 0,
@@ -244,7 +244,7 @@ function mondo(dir, o) {
     a.forEach((x, i) => P.resolve(x).then(v => { r[i] = v; if (--n === 0) ok(r); }, ko));
   });
   P.race = l => new P((ok, ko) => { Array.from(l).forEach(x => P.resolve(x).then(ok, ko)); });
-  W.P = P;
+  W.P = W.Promessa = P;   // W.P diventa poi il lettore «ponte»: le prove usano W.Promessa
   function __co(g) {
     return new P((ok, ko) => {
       const passo = (metodo, x) => {
@@ -1342,6 +1342,209 @@ function run(argv) {
       'SYLT: ' + JSON.stringify(x.sylt));
     const S = X.stima([{t: 1, testo: 'una due tre quattro'}, {t: 9, testo: 'fine'}]);
     ok(S[0].parole.length === 4 && S[0].parole[0].t === 1 && S[0].parole[3].fine < 9 && S[0].parole[3].fine > 2.5, 'parole stimate: ' + JSON.stringify(S[0]));
+    pulito(W);
+  });
+
+  // 12/12/2026, Samuele: «Ora è sparito il karaoke, toglilo SOLO quando l'app potrebbe funzionare male e chiudersi,
+  // altrimenti lascialo attivo nel modo meno problematico per la ram del telefono». Conta solo la chiusura di iOS con il
+  // karaoke aperto e a schermo (la memoria del telefono finita); in tasca il karaoke non disegna, e quella non conta
+  prova('karaoke sempre acceso: leggero dopo una chiusura di iOS a karaoke aperto, in pausa solo alla seconda, poi torna da solo', () => {
+    const testi = {'1': TESTO1, '2': TESTO2}, CROLLO = 'karaoke: iOS ha chiuso l\'app mentre era aperto';
+    const vivo = W => JSON.parse(W.memoria.ls.get('am-vivo') || '{}');
+    const accesa = W => { const r = W.uno('#npTesto .r.on'); return r ? +r.dataset.i : -1; };
+    const chiestiTesti = W => W.richieste.filter(u => /api\/extra\/testi/.test(u));
+    // riaperta un minuto dopo la chiusura (o «dopo» ms): «Tocca per riprendere», poi il lettore, che si riapre sul testo
+    const riapri = (prima, dopo) => {
+      const W = nuovo({memoria: prima.memoria, testi, ora: prima.ora + (dopo || 60000)}).carica();
+      W.avanza(2000);
+      W.tocca('#tocca');
+      ok(W.finche(() => W.suona(), 1500) >= 0, 'riaperta, la musica non riparte: ' + stato(W));
+      W.tocca('#mini .mtap');
+      W.avanza(300);
+      return W;
+    };
+    // 0. il telefono com'è: la vecchia app chiusa di colpo con il suo karaoke a schermo (la sua scatola nera dice
+    // «testo»). Non conta: il karaoke nuovo parte pieno
+    const VECCHIA = {t: BASE - 60000, suona: true, id: 'r1', pos: 12, tel: false, dl: true, np: true, testo: true, x: '', mixer: 'running',
+      fuori: false, nascosta: false, srv: true};
+    const W = nuovo({ls: Object.assign({'am-vivo': VECCHIA}, NON_TUTTO), testi}).carica();
+    W.avanza(1300);
+    ok(W.A.testo.modo() === 'pieno' && !W.diario(CROLLO).length, 'una chiusura della vecchia app conta per il karaoke nuovo: ' + W.A.testo.modo());
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    W.avanza(1000);
+    W.tocca('#mini .mtap');
+    W.tocca('#npBtTesto');
+    W.avanza(300);
+    ok(W.A.testo.modo() === 'pieno' && W.tutti('#npTesto .r').length === 5 && W.tutti('#npTesto .r .w').length === 2 && !W.$('npLingua').hidden,
+      'karaoke pieno: ' + W.A.testo.modo() + ' «' + W.testo('#npTesto').slice(0, 80) + '»');
+    ok(chiestiTesti(W).some(u => /testi\/1\?lingua=it/.test(u)), 'pieno: la traduzione non si chiede: ' + chiestiTesti(W).join(' '));
+    ok(vivo(W).karaoke === true && vivo(W).nascosta === false, 'la scatola nera non sa che il karaoke è aperto: ' + JSON.stringify(vivo(W)));
+    // 1. in tasca, con il karaoke aperto, iOS chiude l'app: non conta
+    W.nascondi();
+    W.avanza(3500);
+    ok(vivo(W).nascosta === true, 'la scatola nera non sa che l\'app è nascosta: ' + JSON.stringify(vivo(W)));
+    const T = riapri(W);
+    ok(T.A.testo.modo() === 'pieno' && !T.diario(CROLLO).length, 'una chiusura in tasca toglie il karaoke pieno: ' + T.A.testo.modo());
+    ok(T.tutti('#npTesto .r .w').length === 2, 'riaperta, il karaoke non è pieno: «' + T.testo('#npTesto').slice(0, 80) + '»');
+    T.avanza(3500);
+    pulito(T);
+    // 2. a schermo, con il karaoke aperto, iOS chiude l'app (la memoria finita): il karaoke resta, leggero. Riaperta
+    // due ore dopo
+    const W2 = riapri(T, 2 * 3600e3);
+    ok(W2.A.testo.modo() === 'leggero' && W2.diario(CROLLO).length === 1, 'dopo la chiusura a karaoke aperto: ' + W2.A.testo.modo() + ', nel diario ' +
+      W2.diario(CROLLO).length);
+    ok(W2.tutti('#npTesto .r').length === 5 && !W2.tutti('#npTesto .w').length, 'leggero: righe ' + W2.tutti('#npTesto .r').length +
+      ', parole una per una ' + W2.tutti('#npTesto .w').length);
+    ok(/Karaoke leggero fino alle \d\d:\d\d/.test(W2.testo('#npTesto')), 'leggero: manca la nota: «' + W2.testo('#npTesto').slice(-120) + '»');
+    ok(W2.$('npLingua').hidden && !W2.$('npTBar').hidden, 'leggero: la traduzione si sceglie ancora, o manca la sincronia');
+    ok(chiestiTesti(W2).length && !chiestiTesti(W2).some(u => /lingua=/.test(u)), 'leggero: chiesta la traduzione: ' + chiestiTesti(W2).join(' '));
+    W2.tocca('#npTesto .r[data-i="0"]');   // un tocco su una riga porta la musica lì, anche leggero
+    const fotogrammi = W2.nRaf;
+    ok(W2.finche(() => W2.L.currentTime >= 6.5, 10000) >= 0, 'la musica non va avanti');
+    W2.avanza(300);
+    ok(accesa(W2) === 1, 'leggero: a ' + W2.L.currentTime.toFixed(1) + ' s è accesa la riga ' + accesa(W2) + ' invece della 2ª');
+    ok(W2.nRaf === fotogrammi, 'leggero: disegnato a ogni fotogramma (' + (W2.nRaf - fotogrammi) + ')');
+    W2.schermata('pause');
+    W2.avanza(25000);   // la scorta dei testi parte 20 s dopo l'avvio: leggero aspetta
+    ok(W2.A.testo.scortaStato().con === -1, 'leggero: la scorta dei testi è partita');
+    W2.schermata('play');
+    W2.avanza(3500);
+    ok(W2.suona() && vivo(W2).karaoke === true, 'leggero: la scatola nera non conta il karaoke: ' + JSON.stringify(vivo(W2)));
+    pulito(W2);
+    // 3. di nuovo nello stesso giorno: karaoke in pausa (la musica va), con «Riaccendi adesso»
+    const W3 = riapri(W2), d3 = W3.diario(CROLLO);   // il diario resta sul telefono: c'è anche la chiusura di prima
+    ok(W3.A.testo.modo() === 'pausa' && d3.length === 2 && d3[1].chiusure === 2 && d3[1].modo === 'pausa', 'dopo la seconda chiusura: ' +
+      W3.A.testo.modo() + ' ' + JSON.stringify(d3));
+    ok(/Karaoke in pausa fino alle \d\d:\d\d/.test(W3.testo('#npTesto')) && W3.uno('#npTesto [data-a="karaoke-riaccendi"]'),
+      'pausa: «' + W3.testo('#npTesto').slice(0, 160) + '»');
+    ok(W3.$('npTBar').hidden && !W3.tutti('#npTesto .r').length, 'pausa: restano le righe o i tasti del testo');
+    W3.tocca('#npNext');   // il brano dopo: il karaoke resta in pausa, e il suo testo non si chiede
+    ok(W3.finche(() => W3.suona() && W3.id() === 'r2', 1500) >= 0, 'pausa: il brano dopo non suona: ' + stato(W3));
+    W3.avanza(3500);
+    ok(/Karaoke in pausa/.test(W3.testo('#npTesto')) && !W3.tutti('#npTesto .r').length, 'pausa, brano dopo: «' + W3.testo('#npTesto').slice(0, 80) + '»');
+    ok(W3.suona() && vivo(W3).karaoke === false, 'pausa: la musica si è fermata, o la scatola nera conta il karaoke: ' + JSON.stringify(vivo(W3)));
+    ok(!chiestiTesti(W3).length, 'pausa: chiesti dei testi: ' + chiestiTesti(W3).join(' '));
+    W3.tocca('[data-a="np-chiudi"]');
+    W3.tocca('#tabs button[data-t="libreria"]');
+    W3.tocca('#view [data-a="vai"][data-p="scaricati"]');
+    W3.avanza(500);
+    ok(/Karaoke in pausa fino alle \d\d:\d\d( di domani)?: iOS ha chiuso l'app mentre era aperto/.test(W3.testo('#view')),
+      '«Sul telefono»: «' + W3.testo('#view').slice(0, 400) + '»');
+    W3.tocca('#mini .mtap');
+    W3.avanza(300);
+    // un giorno dopo la prima chiusura, con l'app rimasta aperta: torna leggero, fino a un giorno dopo la seconda
+    const cr = JSON.parse(W3.memoria.ls.get('am-karaoke')).crolli.slice().sort((a, b) => a - b);
+    const hhmm = t => { const d = new Date(t); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); };
+    W3.ora = cr[0] + 24 * 3600e3 + 60000 - BASE;
+    W3.avanza(100);
+    ok(cr.length === 2 && W3.A.testo.modo() === 'leggero' && W3.A.testo.fino().indexOf(hhmm(cr[1] + 24 * 3600e3)) >= 0,
+      'un giorno dopo la prima chiusura: ' + W3.A.testo.modo() + ' fino ' + W3.A.testo.fino() + ' (un giorno dopo la seconda: ' + hhmm(cr[1] + 24 * 3600e3) + ')');
+    W3.tocca('#npTesto [data-a="karaoke-riaccendi"]');
+    W3.avanza(300);
+    ok(W3.A.testo.modo() === 'leggero' && W3.tutti('#npTesto .r').length === 3 && W3.diario('karaoke riacceso a mano').length === 1,
+      'Riaccendi: ' + W3.A.testo.modo() + ' «' + W3.testo('#npTesto').slice(0, 80) + '»');
+    ok(!W3.$('npTBar').hidden && W3.$('npLingua').hidden, 'riacceso: mancano i tasti della sincronia, o c\'è la traduzione');
+    W3.avanza(3500);
+    ok(vivo(W3).karaoke === true, 'riacceso: la scatola nera non conta il karaoke');
+    // un giorno dopo l'ultima chiusura, con l'app rimasta aperta: torna pieno senza riaprirla (luce a ogni fotogramma)
+    W3.ora += 24 * 3600e3;
+    W3.avanza(300);
+    const f3 = W3.nRaf;
+    W3.avanza(500);
+    ok(W3.A.testo.modo() === 'pieno' && W3.nRaf > f3, 'un giorno dopo, con l\'app aperta: ' + W3.A.testo.modo() + ', fotogrammi ' + (W3.nRaf - f3));
+    W3.tocca('[data-a="np-chiudi"]');
+    W3.tocca('#mini .mtap');
+    W3.avanza(300);
+    ok(!W3.$('npLingua').hidden && !/Karaoke leggero/.test(W3.testo('#npTesto')) && W3.tutti('#npTesto .r').length === 3,
+      'un giorno dopo, riaperto il lettore: «' + W3.testo('#npTesto').slice(0, 120) + '»');
+    pulito(W3);
+    // 4. riaperta più di un giorno dopo l'ultima chiusura: pieno, scorta compresa
+    const W4 = nuovo({memoria: W3.memoria, testi, ora: W3.ora + 25 * 3600e3}).carica();
+    W4.avanza(1300);
+    ok(W4.A.testo.modo() === 'pieno' && W4.diario(CROLLO).length === 2 && JSON.parse(W4.memoria.ls.get('am-karaoke')).crolli.length === 0,
+      'dopo un giorno: ' + W4.A.testo.modo() + ' ' + W4.memoria.ls.get('am-karaoke'));
+    apriBrani(W4);
+    W4.tocca(W4.riga('r1'));
+    W4.avanza(1000);
+    W4.tocca('#mini .mtap');
+    W4.avanza(300);
+    ok(W4.tutti('#npTesto .r .w').length === 2 && !W4.$('npLingua').hidden && !/Karaoke leggero/.test(W4.testo('#npTesto')),
+      'dopo un giorno il karaoke non è pieno: «' + W4.testo('#npTesto').slice(0, 80) + '»');
+    W4.avanza(21000);
+    ok(W4.A.testo.scortaStato().con >= 0, 'dopo un giorno la scorta dei testi non riparte');
+    pulito(W4);
+  });
+
+  prova('karaoke rotto (il suo script non è partito): il lettore si apre lo stesso, sulla copertina, e la musica va', () => {
+    const W = nuovo({ls: Object.assign({'am-np-modo': 'testo'}, NON_TUTTO), primaDellAvvio: G => { delete G.A.testo; }}).carica();
+    W.avanza(1300);
+    ok(W.$('npBtTesto').hidden, 'senza il karaoke c\'è ancora il suo tasto');
+    apriBrani(W);
+    W.tocca(W.riga('r2'));
+    ok(W.finche(() => W.suona() && W.id() === 'r2', 1500) >= 0, 'senza il karaoke non suona: ' + stato(W));
+    W.tocca('#mini .mtap');
+    W.avanza(300);
+    ok(W.$('np').classList.contains('on') && !W.$('npArt').hidden && W.$('npTesto').hidden && W.$('npTBar').hidden,
+      'senza il karaoke il lettore non si apre sulla copertina');
+    ok(W.memoria.ls.get('am-np-modo') === '"testo"', 'la scelta del testo si è persa: ' + W.memoria.ls.get('am-np-modo'));
+    W.tocca('#npNext');
+    ok(W.finche(() => W.suona() && W.id() === 'r3', 1500) >= 0, 'senza il karaoke il brano dopo non suona: ' + stato(W));
+    W.avanza(3500);
+    ok(JSON.parse(W.memoria.ls.get('am-vivo')).karaoke === false, 'scatola nera: ' + W.memoria.ls.get('am-vivo'));
+    pulito(W);
+  });
+
+  prova('karaoke dal file, leggero per la memoria: dal brano si leggono poche centinaia di byte, mai la copertina né l\'audio', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    const unisci = L => { let n = 0; L.forEach(x => { n += x.length; }); const b = new Uint8Array(n); let o = 0; L.forEach(x => { b.set(x, o); o += x.length; }); return b; };
+    const byte = s => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return b; };
+    const n32 = (n, ss) => new Uint8Array(ss ? [(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127] : [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+    // un file finto che conta i byte letti davvero (quelli che entrano in memoria)
+    const file = b => {
+      const f = {size: b.length, letti: 0, slice(a, z) {
+        const s = b.subarray(Math.max(0, a), Math.min(b.length, z == null ? b.length : z));
+        return {size: s.length, arrayBuffer: () => { f.letti += s.length; return W.Promessa.resolve(s.slice().buffer); }};
+      }};
+      return f;
+    };
+    const leggi = f => { let r = 'niente'; W.A.testo.dalFile(f).then(x => { r = x; }); W.drena(); return r; };
+    const COPERTINA = new Uint8Array(2e6), AUDIO = new Uint8Array(1e6);
+    // MP3: il tag ID3 (v2.3 e v2.4) con la copertina (2 MB) prima dei testi, poi l'audio
+    const sylt = [0, 105, 116, 97, 2, 1, 0];
+    [['Ciao ', 1000], ['mondo', 1500], ['\nSecondo ', 4000], ['verso', 4600]].forEach(v => {
+      for (const c of v[0]) sylt.push(c.charCodeAt(0));
+      sylt.push(0); Array.prototype.push.apply(sylt, Array.from(n32(v[1])));
+    });
+    const uslt = unisci([new Uint8Array([0, 105, 116, 97, 0]), byte('Una riga\naltra riga')]);
+    const apic = unisci([byte('\0image/jpeg\0\x03\0'), COPERTINA]);
+    const mp3 = (v, conTesto) => {
+      const fr = (id, c) => unisci([byte(id), n32(c.length, v === 4), new Uint8Array(2), c]);
+      const corpo = unisci([fr('APIC', apic)].concat(conTesto ? [fr('USLT', uslt), fr('SYLT', new Uint8Array(sylt))] : [], [new Uint8Array(512)]));
+      return unisci([byte('ID3'), new Uint8Array([v, 0, 0]), n32(corpo.length, true), corpo, AUDIO]);
+    };
+    [3, 4].forEach(v => {
+      const f = file(mp3(v, true)), j = leggi(f);
+      ok(j && j.stato === 'ok' && j.fonte === 'file' && j.righe.length === 2 && j.righe[0].testo === 'Ciao mondo' && j.righe[1].t === 4,
+        'ID3v2.' + v + ': ' + JSON.stringify(j).slice(0, 200));
+      ok(f.letti < 4096, 'ID3v2.' + v + ': letti ' + f.letti + ' byte su ' + f.size + ' (la copertina?)');
+    });
+    const senza = file(mp3(3, false));
+    ok(leggi(senza) === null && senza.letti < 4096, 'MP3 senza testo: letti ' + senza.letti + ' byte');
+    // un tag «desincronizzato» per intero (ID3v2.3) si legge solo se è piccolo: con la copertina dentro no
+    const des = mp3(3, true);
+    des[5] = 0x80;
+    const fd = file(des);
+    ok(leggi(fd) === null && fd.letti < 4096, 'tag desincronizzato grande: letti ' + fd.letti + ' byte');
+    // M4A: l'audio (mdat) prima di tutto, la copertina (covr) prima del testo (©lyr)
+    const box = (nome, c) => unisci([n32(8 + c.length), byte(nome), c]);
+    const lyr = box('data', unisci([new Uint8Array([0, 0, 0, 1, 0, 0, 0, 0]), byte('[00:01.00]Prima riga\n[00:03.00]Seconda riga')]));
+    const ilst = box('ilst', unisci([box('covr', box('data', unisci([new Uint8Array(8), COPERTINA]))), box('\xa9lyr', lyr)]));
+    const moov = box('moov', unisci([box('mvhd', new Uint8Array(100)), box('trak', new Uint8Array(300000)),
+      box('udta', box('meta', unisci([new Uint8Array(4), box('hdlr', new Uint8Array(25)), ilst])))]));
+    const fm = file(unisci([box('ftyp', byte('M4A \0\0\0\0isomM4A ')), box('mdat', AUDIO), moov])), jm = leggi(fm);
+    ok(jm && jm.stato === 'ok' && jm.righe.length === 2 && jm.righe[1].testo === 'Seconda riga' && jm.righe[1].t === 3, 'M4A: ' + JSON.stringify(jm).slice(0, 200));
+    ok(fm.letti < 4096, 'M4A: letti ' + fm.letti + ' byte su ' + fm.size + ' (la copertina, l\'audio?)');
     pulito(W);
   });
 

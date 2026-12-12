@@ -60,7 +60,18 @@ solo con l'app a schermo: dal Mac quando risponde, se no dal file stesso (tag ID
 LRCLIB chiesto dal telefono (lrclib.net risponde anche alle pagine; un brano ogni 1,5 s). Stesse regole del Mac: un
 testo a tempo vale solo con la durata giusta (±3 s), le parole senza tempi si stimano dalle sillabe. «Nessun testo»
 trovato dal telefono si tiene a parte (`n:<id>`): con il Mac di nuovo collegato si chiede a lui. Si spegne in «Sul
-telefono» (`am-testi-scorta`).
+telefono» (`am-testi-scorta`). Dal file si leggono solo le intestazioni e i riquadri del testo (qualche centinaio di
+byte): la copertina dentro il file (spesso 2-5 MB) e l'audio non entrano mai in memoria.
+
+**La guardia del karaoke (12/12/2026).** Il karaoke resta sempre acceso; cambia solo se iOS chiude l'app di colpo
+mentre il karaoke è aperto e a schermo (la memoria del telefono finita). Lo dice la scatola nera (`am-vivo`, con
+`karaoke`: non `testo`, che la vecchia app scriveva per il suo), scritta ogni 3 s, all'apertura e alla chiusura del karaoke e a ogni cambio di schermo; le chiusure stanno in
+`am-karaoke`. Una chiusura nelle ultime 24 ore: karaoke **leggero** (righe senza la luce parola per parola, ridisegnate
+4 volte al secondo invece che a ogni fotogramma, niente traduzione, scorta ferma). Due: karaoke **in pausa** (la
+musica va; «Riaccendi adesso» lo riaccende leggero). Passato un giorno torna pieno da solo, anche con l'app aperta.
+Una chiusura con l'app nascosta non conta: in tasca il karaoke non disegna, e iOS chiude le app nascoste quando serve
+memoria ad altre. A karaoke chiuso righe e parole escono dalla pagina. Se lo script del karaoke non parte, il lettore
+si apre sulla copertina e il tasto del testo non c'è.
 
 ## Telecomando tra dispositivi (app/telecomando.js)
 
@@ -117,8 +128,9 @@ telefono» (`am-testi-scorta`).
   interruzioni, rete del Mac e del cloud che cadono, schermata bloccata) con gli scenari veri del diario.
 - `server/test_app.js`: l'app intera (index.html e tutti gli script) su un iPhone simulato con un Mac finto: si apre
   subito e suona; schermata bloccata; in un'altra app e a schermo bloccato senza disegnare; telecomando nei due
-  sensi; testo sincronizzato; Mac spento; archivio del telefono bloccato (anche senza Mac); chiusa da iOS mentre
-  suonava; nessun modulo riaperto all'avvio; interfaccia rotta; niente codice da fuori nella pagina; aggiornamento solo
+  sensi; testo sincronizzato; karaoke senza Mac; la guardia del karaoke (leggero, pausa, «Riaccendi», un giorno dopo
+  pieno; la chiusura in tasca non conta); karaoke rotto; testo dal file senza leggere copertina e audio; Mac spento;
+  archivio del telefono bloccato (anche senza Mac); chiusa da iOS mentre suonava; nessun modulo riaperto all'avvio; interfaccia rotta; niente codice da fuori nella pagina; aggiornamento solo
   quando la musica non serve. Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
 - `server/test_sicurezza.js` e `server/test_condividi.js`: i pezzi dell'app uno per uno (copertine, nomi da fuori,
   gettone delle chiamate, indirizzo, controllo remoto solo verso Atlante Accessi, «Condividi l'app», copia offline).

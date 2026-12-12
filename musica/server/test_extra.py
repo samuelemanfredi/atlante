@@ -13110,11 +13110,25 @@ class TestMotoreApp(unittest.TestCase):
 
 class TestAppIntera(unittest.TestCase):
     """La nuova app intera (index.html e app/*.js) con un iPhone simulato e un Mac finto: si apre subito e suona, in
-    un'altra app e a schermo bloccato, comandata da un altro dispositivo, testo sincronizzato, Mac spento, archivio del
-    telefono bloccato, niente codice da fuori nella pagina, nessun modulo riaperto da solo all'avvio. test_app.js."""
+    un'altra app e a schermo bloccato, comandata da un altro dispositivo, testo sincronizzato, karaoke (anche senza Mac,
+    leggero o in pausa solo dopo le chiusure di iOS a karaoke aperto), Mac spento, archivio del telefono bloccato, niente
+    codice da fuori nella pagina, nessun modulo riaperto da solo all'avvio. test_app.js."""
 
     def test_app(self):
         _prova_jxa(self, "test_app.js", [os.path.abspath(os.path.join(QUI, ".."))], timeout=900)
+
+    def test_karaoke_non_copre_il_titolo(self):
+        """Lo spazio sopra e sotto il testo (per portare al centro la prima e l'ultima riga) sta dentro quello che scorre
+        (::before e ::after), non nel padding del riquadro: un padding alto non si restringe, il riquadro usciva dal suo
+        spazio e la barra «Traduzione / ± 0,1 s» finiva sopra il titolo del brano (12/12/2026)."""
+        with open(os.path.join(QUI, "..", "index.html"), encoding="utf-8") as f:
+            css = f.read()
+        regola = re.search(r"#npTesto\{([^}]*)\}", css)
+        self.assertTrue(regola, "manca lo stile del riquadro del testo (#npTesto)")
+        self.assertNotRegex(regola.group(1), r"padding[^;]*vh", "#npTesto con un padding in vh: il riquadro copre la barra del testo e il titolo")
+        self.assertRegex(css, r"#npTesto::before\{height:\d+vh\}", "manca lo spazio sopra il testo (#npTesto::before)")
+        self.assertRegex(css, r"#npTesto::after\{height:\d+vh\}", "manca lo spazio sotto il testo (#npTesto::after)")
+        self.assertRegex(css, r"#npTesto::before,#npTesto::after\{content:'';display:block\}")
 
 
 def _versione_app():

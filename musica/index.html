@@ -184,9 +184,14 @@ input{font:inherit;color:inherit}
 #npArt{display:flex;align-items:center;justify-content:center;flex:1;min-height:0}
 #npArt .cv{width:min(100%,46vh,420px);height:auto;aspect-ratio:1;border-radius:12px;box-shadow:0 18px 40px rgba(0,0,0,.28);transition:transform .35s cubic-bezier(.2,.8,.2,1)}
 #np.pausa #npArt .cv{transform:scale(.86)}
-#npTesto{position:relative;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:30vh 2px 40vh;scrollbar-width:none;
+#npTesto{position:relative;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:0 2px;scrollbar-width:none;
   -webkit-mask-image:linear-gradient(transparent,#000 12%,#000 82%,transparent);mask-image:linear-gradient(transparent,#000 12%,#000 82%,transparent)}
 #npTesto::-webkit-scrollbar{display:none}
+/* lo spazio per portare al centro la prima e l'ultima riga sta DENTRO quello che scorre: un padding alto non si restringe,
+   il riquadro usciva dal suo spazio e la barra «Traduzione / ± 0,1 s» finiva sopra il titolo del brano */
+#npTesto::before,#npTesto::after{content:'';display:block}
+#npTesto::before{height:30vh}
+#npTesto::after{height:40vh}
 #npTesto .r{font-size:27px;font-weight:700;line-height:1.25;margin:0 0 20px;color:var(--fg3);transition:color .25s,transform .25s;transform-origin:left center;cursor:pointer}
 #npTesto .r.on{color:var(--fg)}
 #npTesto .r.on .w{background:linear-gradient(90deg,var(--fg) var(--p,0%),var(--fg3) var(--p,0%));-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -196,6 +201,7 @@ input{font:inherit;color:inherit}
 #npTesto .tr{display:block;font-size:17px;font-weight:500;color:var(--fg2);margin-top:4px}
 #npTesto .vuoto{color:var(--fg2);font-size:19px;text-align:center;margin-top:10vh}
 #npTesto .nota{font-size:13px;color:var(--fg2);font-weight:400}
+#npTesto .kp{text-align:center;margin:12px 24px 4px;font-size:15px}
 .npt-bar{display:flex;gap:8px;justify-content:center;padding:6px 0 2px}
 .npt-bar button{font-size:13px;color:var(--fg2);background:var(--fill);border-radius:14px;padding:5px 12px}
 #npCoda{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;margin:0 -22px}
@@ -343,18 +349,18 @@ body.xnav #xp iframe{height:calc(100% - var(--tab) - var(--sb))}
 <div id="sheet" hidden><div class="sb" data-a="sheet-chiudi"></div><div class="sc" id="sheetC" role="dialog" aria-modal="true"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="app/base.js?v=58cc863150"></script>
-<script src="app/archivio.js?v=58cc863150"></script>
-<script src="app/rete.js?v=58cc863150"></script>
-<script src="app/libreria.js?v=58cc863150"></script>
-<script src="app/scarica.js?v=58cc863150"></script>
-<script src="app/liste.js?v=58cc863150"></script>
-<script src="app/motore.js?v=58cc863150"></script>
-<script src="app/testo.js?v=58cc863150"></script>
-<script src="app/telecomando.js?v=58cc863150"></script>
-<script src="app/moduli.js?v=58cc863150"></script>
-<script src="app/ui.js?v=58cc863150"></script>
-<script src="app/avvio.js?v=58cc863150"></script>
+<script src="app/base.js?v=7259a1e013"></script>
+<script src="app/archivio.js?v=7259a1e013"></script>
+<script src="app/rete.js?v=7259a1e013"></script>
+<script src="app/libreria.js?v=7259a1e013"></script>
+<script src="app/scarica.js?v=7259a1e013"></script>
+<script src="app/liste.js?v=7259a1e013"></script>
+<script src="app/motore.js?v=7259a1e013"></script>
+<script src="app/testo.js?v=7259a1e013"></script>
+<script src="app/telecomando.js?v=7259a1e013"></script>
+<script src="app/moduli.js?v=7259a1e013"></script>
+<script src="app/ui.js?v=7259a1e013"></script>
+<script src="app/avvio.js?v=7259a1e013"></script>
 <!-- la posizione condivisa gira qui nell'app (la condivisione dal vivo continua mentre si ascolta): usa IO, toast, fetchT… di app/moduli.js -->
 <script src="x/posizione.js" async></script>
 </body>
