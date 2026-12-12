@@ -405,8 +405,10 @@ function statoDownload() {
   if (!A.mac.su && s.cloud && s.dalCloud) r.push('<p>Il Mac non risponde: intanto scarico dal cloud i brani che ha (' + nBrani(s.dalCloud) + '); il resto quando torna il Mac.</p>');
   else if (!A.mac.su) r.push('<p>Il Mac non risponde: i download riprendono quando torna.</p>');
   if (A.mac.su && s.daCloud) r.push('<p>' + nBrani(s.daCloud) + ' presi dal cloud: li sostituisco con il file del Mac.</p>');
-  const k = A.testo && A.testo.scortaStato();
-  if (k && k.acceso && k.con >= 0) r.push('<p>Karaoke senza rete: ' + nBrani(k.con) + ' pronti sul telefono' + (k.mancano > 0 ? ', ne cerco ancora ' + num(k.mancano) + (A.mac.su ? ' dal Mac' : ' da LRCLIB e dai file') : '') + '.</p>');
+  const k = A.testo && A.testo.scortaStato(), km = A.testo && A.testo.modo();
+  if (km && km !== 'pieno') r.push('<p>Karaoke ' + (km === 'pausa' ? 'in pausa' : 'leggero') + ' fino ' + esc(A.testo.fino()) +
+    ': iOS ha chiuso l\'app mentre era aperto. Intanto i testi per il karaoke senza rete non si raccolgono.</p>');
+  else if (k && k.acceso && k.con >= 0) r.push('<p>Karaoke senza rete: ' + nBrani(k.con) + ' pronti sul telefono' + (k.mancano > 0 ? ', ne cerco ancora ' + num(k.mancano) + (A.mac.su ? ' dal Mac' : ' da LRCLIB e dai file') : '') + '.</p>');
   if (s.pieno) r.push('<p>Lo spazio sul telefono è finito: i download riprovano tra un giorno. Per averne di più libera spazio, o togli dei brani.</p>');
   if (s.disco) r.push('<p>Il Mac non trova alcuni file: il disco della musica è collegato?</p>');
   if (s.attesa && !s.disco) r.push('<p>Qualche brano non arriva: riprovo tra poco.</p>');
@@ -536,6 +538,7 @@ AZ['rc-esci'] = () => A.rc.scegli(null);
 AZ['testo-lingua'] = () => menuLingua();
 AZ['testo-meno'] = () => { const r = A.testo.sincronia(-0.1); toast('Testo ' + fmtRitardo(r)); };
 AZ['testo-piu'] = () => { const r = A.testo.sincronia(0.1); toast('Testo ' + fmtRitardo(r)); };
+AZ['karaoke-riaccendi'] = () => { A.testo.riaccendi(); modoLettore('testo'); toast('Karaoke riacceso, in versione leggera'); };
 AZ['testi-scorta'] = () => { const on = !A.testo.scortaStato().acceso; A.testo.scortaScegli(on); toast(on ? 'Metto sul telefono i testi di tutti i brani scaricati' : 'Testi solo dei brani che ascolti'); render(true); };
 AZ['dl-tutto'] = () => { const on = !A.scarica.D.tutto; A.scarica.scegliTutto(on); toast(on ? 'Scarico tutta la musica su questo dispositivo' : 'Scarico solo i brani che scegli'); render(true); };
 AZ['dl-ferma'] = () => { const n = A.scarica.ferma(); toast('Download fermati' + (n ? ': ' + nBrani(n) + ' tolti dalla coda' : '') + '. Quelli scaricati restano'); render(true); };
@@ -740,16 +743,21 @@ function chiudiLettore() {
   NP.aperto = false;
   const np = $('np'); np.classList.remove('on'); np.setAttribute('aria-hidden', 'true');
   D.documentElement.style.overflow = '';
-  if (A.testo.aperto()) A.testo.chiudi();
+  if (A.testo && A.testo.aperto()) A.testo.chiudi();
 }
 function modoLettore(m, subito) {
-  NP.modo = m; ls.set('am-np-modo', m);
+  const K = A.testo;   // il karaoke: se il suo script non è partito il tasto non c'è e il lettore va lo stesso
+  if (m === 'testo' && !K) m = 'copertina'; else ls.set('am-np-modo', m);
+  NP.modo = m;
   $('npArt').hidden = m !== 'copertina';
-  $('npTesto').hidden = m !== 'testo'; $('npTBar').hidden = m !== 'testo';
+  $('npTesto').hidden = m !== 'testo';
+  // in pausa niente sincronia; leggero e in pausa niente traduzione (la guardia del karaoke)
+  $('npTBar').hidden = m !== 'testo' || !K || K.modo() === 'pausa';
+  $('npLingua').hidden = !K || K.modo() !== 'pieno';
   $('npCoda').hidden = m !== 'coda';
   $('npBtTesto').classList.toggle('on', m === 'testo');
   $('npBtCoda').classList.toggle('on', m === 'coda');
-  if (m === 'testo' && NP.aperto) A.testo.apri($('npTesto')); else if (A.testo.aperto()) A.testo.chiudi();
+  if (m === 'testo' && NP.aperto) K.apri($('npTesto')); else if (K && K.aperto()) K.chiudi();
   if (m === 'coda') disegnaCoda(true);
   if (!subito) disegnaLettore();
 }
@@ -903,6 +911,7 @@ function avvia() {
   D.querySelector('.nph .round').innerHTML = ic('more');
   $('npPrev').innerHTML = ic('prev'); $('npNext').innerHTML = ic('next'); $('npSh').innerHTML = ic('shuffle'); $('npRp').innerHTML = ic('repeat');
   $('npBtTesto').innerHTML = ic('testo'); $('npBtCoda').innerHTML = ic('coda'); $('npBtDisp').innerHTML = ic('dispositivi'); $('npBtTimer').innerHTML = ic('timer');
+  $('npBtTesto').hidden = !A.testo;   // il karaoke si toglie solo se il suo script non è partito
   $('dlpill').innerHTML = ic('down') + '<span id="dlN"></span>';
 
   A.su('brano', () => { segnaCorrente(); disegnaLettore(); if (NP.modo === 'coda') disegnaCoda(true); });
