@@ -289,8 +289,10 @@ body.xnav #xp iframe{height:calc(100% - var(--tab) - var(--sb))}
 </style>
 </head>
 <body>
-<!-- la musica: un solo lettore. Il ponte (quasi silenzio in giro continuo) solo su iPhone e iPad, con l'app nascosta -->
+<!-- la musica: due lettori uguali (il secondo solo per la dissolvenza tra i brani: il brano dopo entra lì e da lì
+     continua). Il ponte (quasi silenzio in giro continuo) solo su iPhone e iPad, con l'app nascosta -->
 <audio id="au" preload="auto" x-webkit-airplay="allow"></audio>
+<audio id="au2" preload="auto" x-webkit-airplay="allow"></audio>
 <audio id="auP" preload="auto" loop x-webkit-airplay="deny"></audio>
 
 <main id="view" aria-live="off"></main>
@@ -349,18 +351,19 @@ body.xnav #xp iframe{height:calc(100% - var(--tab) - var(--sb))}
 <div id="sheet" hidden><div class="sb" data-a="sheet-chiudi"></div><div class="sc" id="sheetC" role="dialog" aria-modal="true"></div></div>
 <div id="toast" role="status" aria-live="polite"></div>
 
-<script src="app/base.js?v=7259a1e013"></script>
-<script src="app/archivio.js?v=7259a1e013"></script>
-<script src="app/rete.js?v=7259a1e013"></script>
-<script src="app/libreria.js?v=7259a1e013"></script>
-<script src="app/scarica.js?v=7259a1e013"></script>
-<script src="app/liste.js?v=7259a1e013"></script>
-<script src="app/motore.js?v=7259a1e013"></script>
-<script src="app/testo.js?v=7259a1e013"></script>
-<script src="app/telecomando.js?v=7259a1e013"></script>
-<script src="app/moduli.js?v=7259a1e013"></script>
-<script src="app/ui.js?v=7259a1e013"></script>
-<script src="app/avvio.js?v=7259a1e013"></script>
+<script src="app/base.js?v=c3f3c95221"></script>
+<script src="app/archivio.js?v=c3f3c95221"></script>
+<script src="app/rete.js?v=c3f3c95221"></script>
+<script src="app/libreria.js?v=c3f3c95221"></script>
+<script src="app/scarica.js?v=c3f3c95221"></script>
+<script src="app/liste.js?v=c3f3c95221"></script>
+<script src="app/dissolvenza.js?v=c3f3c95221"></script>
+<script src="app/motore.js?v=c3f3c95221"></script>
+<script src="app/testo.js?v=c3f3c95221"></script>
+<script src="app/telecomando.js?v=c3f3c95221"></script>
+<script src="app/moduli.js?v=c3f3c95221"></script>
+<script src="app/ui.js?v=c3f3c95221"></script>
+<script src="app/avvio.js?v=c3f3c95221"></script>
 <!-- la posizione condivisa gira qui nell'app (la condivisione dal vivo continua mentre si ascolta): usa IO, toast, fetchT… di app/moduli.js -->
 <script src="x/posizione.js" async></script>
 </body>

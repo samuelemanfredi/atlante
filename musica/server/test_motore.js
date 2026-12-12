@@ -9,7 +9,10 @@
 //  - un'interruzione (telefonata, Siri) ferma tutto e non lascia suonare finché non finisce;
 //  - cambiare src mette in pausa e rifiuta il play() in sospeso (AbortError); a fine brano «pause» e poi «ended»;
 //  - un brano dal Mac o dal cloud arriva in qualche centinaio di ms; il Mac può cadere a metà (2 s di dati e poi fermo);
-//  - opzione «unoSolo»: far suonare un elemento ferma gli altri (il caso in cui il ponte disturba la musica).
+//  - opzione «unoSolo»: far suonare un elemento ferma gli altri (il caso in cui il ponte disturba la musica);
+//  - due lettori per la musica (la dissolvenza): il secondo va sbloccato con un tocco come il primo (opzione
+//    «secondoBloccato»: non si sblocca mai); i file sul telefono tornano con la dissolvenza scritta dentro se il
+//    motore la chiede (piano), con «muta» secondi di silenzio in fondo.
 ObjC.import('Foundation');
 
 function leggi(p) {
@@ -25,7 +28,8 @@ function creaIPhone(o) {
     timers: [], micro: [], compiti: [], alRisveglio: [], inGesto: false, inEnded: false, consentiFino: 0,
     unoSolo: !!o.unoSolo, rete: {mac: 'ok', cloud: 'ok'}, durate: o.durate || {}, telefono: new Set(o.telefono || []),
     cloudHa: new Set(o.cloud || []), giuFino: {mac: 0, cloud: 0}, blob: 0, rilasciati: 0, diario: [], suonati: [],
-    buco: 0, bucoMax: 0, ponteMs: 0, musicaMs: 0, ponteSpento: 0, m: null};
+    buco: 0, bucoMax: 0, ponteMs: 0, musicaMs: 0, ponteSpento: 0, m: null,
+    xf: o.dissolvenza || 0, xfNo: false, xfNascostaNo: false, guardie: [], cotti: [], insiemeMs: 0, risolviMs: o.risolviMs || {}};
   const err = n => ({name: n, message: n});
   function dopo(fn, ms) { const h = {t: I.ora + Math.max(0, +ms || 0), fn, n: ++I.seq}; I.timers.push(h); return h; }
   function annulla(h) { const k = I.timers.indexOf(h); if (k >= 0) I.timers.splice(k, 1); }
@@ -50,7 +54,7 @@ function creaIPhone(o) {
     if (/^blob:(ponte|silenzio)/.test(u)) return {latenza: 10, esito: 'ok', durata: 10};
     const r = /^(?:blob:|https:\/\/)(\w+)\/([^#]+)/.exec(u) || [];
     const tipo = r[1], id = r[2], d = I.durate[id] || 30;
-    if (tipo === 'tel') return {latenza: 20, esito: 'ok', durata: d};
+    if (tipo === 'tel') return (o.telMuto || []).includes(id) ? {esito: 'muto'} : {latenza: 20, esito: 'ok', durata: d};
     if (tipo === 'ext') return {latenza: 300, esito: 'ok', durata: d};
     const st = I.rete[tipo] || 'ok';
     if (st === 'giu') return {esito: 'muto'};
@@ -88,9 +92,10 @@ function creaIPhone(o) {
     const pr = promessa();
     if (!el._src) { pr.no(err('NotSupportedError')); return pr.p; }
     const attiva = elementi.some(udibile);
-    const permesso = I.inGesto || (el._sbloccato && (!I.nascosta || attiva || I.inEnded || I.ora < I.consentiFino || !el.paused));
+    const gesto = I.inGesto && !(o.secondoBloccato && el === I.L2);
+    const permesso = gesto || (el._sbloccato && (!I.nascosta || attiva || I.inEnded || I.ora < I.consentiFino || !el.paused));
     if (I.sessione === 'interrupted' || !permesso) { pr.no(err('NotAllowedError')); return pr.p; }
-    if (I.inGesto) el._sbloccato = true;
+    if (gesto) el._sbloccato = true;
     if (I.unoSolo) elementi.forEach(x => { if (x !== el && !x.paused) sistemaPausa(x); });
     if (el.ended) { el._t = 0; el.ended = false; }
     const eraFermo = el.paused;
@@ -144,10 +149,11 @@ function creaIPhone(o) {
   function passo() {
     I.ora += DT;
     elementi.forEach(scorri);
-    const st = I.m && I.m.stato();
+    const st = I.m && I.m.stato(), musica = udibile(I.L) || udibile(I.L2);
+    if (udibile(I.L) && udibile(I.L2)) I.insiemeMs += DT;
     if (st && st.voluta && !st.interrotta) {
-      if (udibile(I.L)) { I.bucoMax = Math.max(I.bucoMax, I.buco); I.buco = 0; I.musicaMs += DT; } else I.buco += DT;
-    } else { I.bucoMax = Math.max(I.bucoMax, I.buco); I.buco = 0; if (udibile(I.L)) I.musicaMs += DT; }
+      if (musica) { I.bucoMax = Math.max(I.bucoMax, I.buco); I.buco = 0; I.musicaMs += DT; } else I.buco += DT;
+    } else { I.bucoMax = Math.max(I.bucoMax, I.buco); I.buco = 0; if (musica) I.musicaMs += DT; }
     if (udibile(I.P)) I.ponteMs += DT;
     if (I.nascosta && !elementi.some(udibile)) {
       I.silenzio += DT;
@@ -161,24 +167,47 @@ function creaIPhone(o) {
     const r = I.alRisveglio; I.alRisveglio = [];
     r.forEach(f => { f(); drena(); });
   }
-  I.L = elemento('musica'); I.P = elemento('ponte');
+  I.L = elemento('musica'); I.P = elemento('ponte'); I.L2 = elemento('musica2');
   I.P.src = 'blob:ponte';
   I.ms = {handlers: {}, reg: 0, metadata: null, playbackState: 'none', pos: [],
     setActionHandler(a, f) { this.handlers[a] = f || null; if (f) this.reg++; }, setPositionState(p) { this.pos.push(p); }};
   I.avanza = ms => { const fine = I.ora + ms; while (I.ora < fine) passo(); };
   I.finche = (cond, max) => { const da = I.ora; while (!cond()) { if (I.ora - da >= max) return -1; passo(); } return I.ora - da; };
   I.amb = {
-    lettore: I.L, ponte: I.P, ora: () => I.ora, dopo, annulla, nascosta: () => I.nascosta, sessione: () => I.sessione,
+    lettore: I.L, lettore2: o.senzaSecondo ? undefined : I.L2, ponte: I.P, ora: () => I.ora, dopo, annulla,
+    nascosta: () => I.nascosta, sessione: () => I.sessione,
     silenzio: 'blob:silenzio',
-    risolvi(id, cb) {
+    // come l'app: solo tra due brani sul telefono; niente con l'impostazione spenta, con la guardia (in secondo piano o
+    // del tutto), per i podcast, i brani da fuori e quelli corti (meno di 45 s quello che esce, di 30 quello che entra)
+    dissolvenza(a, b) {
+      if (!I.xf || I.xfNo || (I.nascosta && I.xfNascostaNo) || !I.telefono.has(a) || !I.telefono.has(b)) return 0;
+      if (a.indexOf('x:') === 0 || b.indexOf('x:') === 0 || (o.parlati || []).includes(a) || (o.parlati || []).includes(b)) return 0;
+      return (I.durate[a] || 30) >= 45 && (I.durate[b] || 30) >= 30 ? I.xf : 0;
+    },
+    spegniDissolvenza(tipo, m) { I.guardie.push(tipo + ': ' + m); if (tipo === 'tutto') I.xfNo = true; else I.xfNascostaNo = true; },
+    risolvi(id, cb, piano) {
       const l = [];
       if (id.indexOf('x:') === 0) l.push({fonte: 'ext', url: 'https://ext/' + id.slice(2)});
       else {
-        if (I.telefono.has(id)) l.push({fonte: 'tel', url: 'blob:tel/' + id + '#' + (++I.blob)});
+        // il file con la dissolvenza scritta dentro (crudi: file che non si possono scrivere, come un M4A)
+        if (I.telefono.has(id) && piano && (piano.entrata > 0 || piano.uscita > 0) && !(o.crudi || []).includes(id)) {
+          // #x: le dissolvenze scritte; pulita(): #p, la testa senza (l'uscita resta); pulita(true): #o, il file com'è
+          const n = ++I.blob, muta = (o.muta || {})[id] || 0, com = () => ({fonte: 'tel', url: 'blob:tel/' + id + '#o' + (++I.blob)});
+          const f = {fonte: 'tel', url: 'blob:tel/' + id + '#x' + n, entrata: piano.entrata || 0,
+            uscita: piano.uscita ? {da: muta + piano.uscita, fine: muta} : null};
+          f.pulita = tutta => {
+            if (tutta) return com();
+            const p = {fonte: 'tel', url: 'blob:tel/' + id + '#p' + (++I.blob), entrata: 0, uscita: f.uscita};
+            if (p.uscita) p.pulita = com;
+            return p;
+          };
+          I.cotti.push({id, entrata: f.entrata, uscita: piano.uscita || 0});
+          l.push(f);
+        } else if (I.telefono.has(id)) l.push({fonte: 'tel', url: 'blob:tel/' + id + '#' + (++I.blob)});
         if (I.giuFino.mac <= I.ora && !(o.soloTelefono || []).includes(id)) l.push({fonte: 'mac', url: 'https://mac/' + id});
         if (I.cloudHa.has(id) && I.giuFino.cloud <= I.ora) l.push({fonte: 'cloud', url: 'https://cloud/' + id});
       }
-      dopo(() => cb(l), 5);
+      dopo(() => cb(l), I.risolviMs[id] || 5);
     },
     rilascia(f) { if (f && f.fonte === 'tel') I.rilasciati++; },
     fallita(id, f) {
@@ -215,14 +244,16 @@ function creaIPhone(o) {
     if (I.sospesa) I.alRisveglio.push(() => I.m.sessioneCambiata());
     else { I.compiti.push(() => I.m.sessioneCambiata()); giraCompiti(); }
   };
-  I.pausaSpuria = () => { if (!I.L.paused) { sistemaPausa(I.L); giraCompiti(); } };
+  I.musica = () => (I.m && I.m.lettore ? I.m.lettore() : I.L);
+  I.pausaSpuria = () => { const el = I.musica(); if (!el.paused) { sistemaPausa(el); giraCompiti(); } };
   I.staccaCuffie = () => { elementi.forEach(e => { if (!e.paused) sistemaPausa(e); }); giraCompiti(); dopo(() => I.m.dispositiviCambiati(), 150); };
   I.cadeMac = buffer => {
     I.rete.mac = 'giu';
     elementi.forEach(e => { if (/^https:\/\/mac\//.test(e._src)) e._stalloA = e._t + (buffer == null ? 2 : buffer); });
   };
   I.id = () => I.m.stato().id;
-  I.suona = () => udibile(I.L);
+  I.suona = () => udibile(I.L) || udibile(I.L2);
+  I.udibile = udibile;
   I.buchi = () => Math.max(I.bucoMax, I.buco);
   return I;
 }
@@ -562,6 +593,17 @@ function run(argv) {
     I.tocco(() => I.m.riprendi());
     I.avanza(61000);
     ok(!I.m.stato().voluta, 'timer di un minuto non ferma');
+    // con «ripeti il brano»: si ferma alla fine del giro; spento il timer, gira di nuovo
+    const J = ultimo = nuovo({telefono: c, durate: durate(c, 20)});
+    avvia(J, c); J.m.ripeti('one');
+    J.avanza(30000);
+    ok(J.suona() && J.id() === 'a', 'ripeti il brano: ' + J.id());
+    J.m.timer('fine'); J.m.timer(0);
+    J.avanza(30000);
+    ok(J.suona() && J.id() === 'a', 'timer tolto: ripeti il brano non gira più');
+    J.m.timer('fine');
+    J.avanza(21000);
+    ok(!J.suona() && !J.m.stato().voluta, 'timer con ripeti il brano: gira ancora');
   });
 
   prova('podcast (parlato): sulla schermata bloccata ±15 s al posto di ⏮ ⏭', () => {
@@ -592,6 +634,255 @@ function run(argv) {
     I.avanza(65000);
     ok(I.suonati.length === 6, 'brani ' + I.suonati.join());
     ok(I.blob - I.rilasciati <= 2, 'blob creati ' + I.blob + ', liberati ' + I.rilasciati);
+  });
+
+
+  /* ---------- la dissolvenza tra i brani (due lettori) ---------- */
+  const XF = 12;
+  const partenze = I => I.diario.filter(x => x.e === 'dissolvenza: parte');
+  const ascolti = I => { const a = []; I.m.su('ascoltato', id => a.push(id)); return a; };
+  const fase = (I, f, max) => I.finche(() => I.m.stato().dissolvenza === f, max);
+
+  prova('dissolvenza a schermo acceso: il brano dopo entra 12 s prima della fine (più il silenzio in fondo), senza buchi', () => {
+    const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, [60, 50, 40]), dissolvenza: XF, muta: {a: 2}});
+    const asc = ascolti(I);
+    avvia(I, c);
+    ok(fase(I, 'prova', 60000) >= 0, 'la dissolvenza non parte');
+    const p0 = partenze(I)[0];
+    ok(Math.abs(p0.t - 46) <= 0.3 && p0.verso === 'b', 'parte a ' + p0.t + ' s di «a» verso ' + p0.verso + ' (attesi 46 s: 60 − 12 − 2 di silenzio)');
+    ok(I.id() === 'a', 'durante la prova il brano è già ' + I.id());
+    ok(fase(I, 'suona', 1000) >= 0, 'il passaggio non arriva');
+    ok(I.id() === 'b' && I.ms.metadata.title === 'Titolo b' && I.musica() === I.L2, 'dopo il passaggio: ' + I.id() + ', ' + I.ms.metadata.title);
+    ok(I.udibile(I.L) && I.udibile(I.L2), 'i due lettori non suonano insieme');
+    I.avanza(130000);
+    ok(I.suonati.join() === 'a,b,c', 'brani suonati: ' + I.suonati.join());
+    const p = partenze(I);
+    ok(p.length === 2 && p[1].verso === 'c' && Math.abs(p[1].t - 38) <= 0.3, 'seconda dissolvenza: ' + JSON.stringify(p[1]));
+    ok(conta(I, 'dissolvenza') === 2 && conta(I, 'dissolvenza finita') === 2 && !conta(I, 'dissolvenza annullata'), 'passaggi ' + conta(I, 'dissolvenza'));
+    ok(I.buchi() <= 100, 'buco di ' + I.buchi() + ' ms');
+    ok(I.insiemeMs >= 24000 && I.insiemeMs <= 28000, 'i due lettori insieme per ' + I.insiemeMs + ' ms');
+    const chiuse = I.diario.filter(x => x.e === 'dissolvenza finita'), parti = I.diario.filter(x => x.e === 'dissolvenza: parte');
+    const dura = chiuse.map((x, k) => (x.ora - parti[k].ora) / 1000);
+    // «a»: 12 s di dissolvenza + 2 s di silenzio in fondo, chiuso al più 1 s (un giro del guardiano) dopo i 12 s; «b»: alla fine
+    ok(dura[0] >= 12 && dura[0] <= 13.4 && Math.abs(dura[1] - 12) < 0.2, 'il lettore che esce resta acceso per ' + dura.join(' e ') + ' s');
+    // (il quarto: a fine coda si torna al primo brano, fermo, già pronto con la sua uscita)
+    ok(JSON.stringify(I.cotti.slice(0, 3)) === JSON.stringify([{id: 'a', entrata: 0, uscita: 12}, {id: 'b', entrata: 12, uscita: 12}, {id: 'c', entrata: 12, uscita: 0}]),
+      'file scritti: ' + JSON.stringify(I.cotti));
+    ok(asc.join() === 'a,b,c', 'ascolti contati: ' + asc.join());
+    ok(I.blob - I.rilasciati <= 1, 'blob creati ' + I.blob + ', liberati ' + I.rilasciati);
+    ok(!I.m.stato().dissolvenza && (I.L.src === '' || I.L2.src === ''), 'a fine coda un lettore è rimasto pieno');
+  });
+
+  prova('dissolvenza in un\'altra app e a schermo bloccato: come a schermo acceso, l\'app non viene sospesa', () => {
+    const c = ids(4), I = ultimo = nuovo({telefono: c, durate: durate(c, 50), dissolvenza: XF});
+    avvia(I, c);
+    I.avanza(2000); I.nascondi();
+    I.avanza(170000);
+    ok(I.suonati.join() === 'a,b,c,d', 'brani suonati: ' + I.suonati.join());
+    ok(conta(I, 'dissolvenza') === 3 && !conta(I, 'dissolvenza annullata') && !I.guardie.length, 'passaggi ' + conta(I, 'dissolvenza') + ', guardie ' + I.guardie);
+    ok(I.sospensioni === 0, 'app sospesa');
+    ok(I.buchi() <= 100, 'buco di ' + I.buchi() + ' ms');
+  });
+
+  prova('il secondo lettore rifiutato in secondo piano: il cambio di sempre (file pulito), e lì la dissolvenza si spegne', () => {
+    const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, 50), dissolvenza: XF, secondoBloccato: true});
+    avvia(I, c);
+    I.avanza(2000); I.nascondi();
+    I.avanza(50000);
+    ok(I.id() === 'b' && I.suona(), 'brano ' + I.id());
+    ok(/#p/.test(I.musica().src), 'il brano dopo è partito dal file con l\'entrata: ' + I.musica().src);
+    ok(I.guardie.join() === 'nascosta: rifiutata: NotAllowedError', 'guardie: ' + I.guardie.join());
+    I.avanza(60000);
+    ok(I.suonati.join() === 'a,b,c' && partenze(I).length === 1, 'brani ' + I.suonati.join() + ', dissolvenze ' + partenze(I).length);
+    ok(I.buchi() <= 300, 'buco di ' + I.buchi() + ' ms');
+    ok(I.sospensioni === 0, 'app sospesa');
+    // a schermo acceso la guardia di secondo piano non conta: di nuovo la dissolvenza (e un rifiuto lì non spegne niente)
+    const J = ultimo = nuovo({telefono: c, durate: durate(c, 50), dissolvenza: XF, secondoBloccato: true});
+    avvia(J, c);
+    J.avanza(110000);
+    ok(J.suonati.join() === 'a,b,c' && partenze(J).length === 2 && !J.guardie.length, 'a schermo acceso: ' + J.suonati.join() + ', guardie ' + J.guardie);
+    ok(J.buchi() <= 300, 'buco di ' + J.buchi() + ' ms');
+  });
+
+  prova('iPhone con un solo suono alla volta: il secondo lettore ferma il primo → si torna al primo e la dissolvenza si spegne', () => {
+    const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, 50), dissolvenza: XF, unoSolo: true, ponteSpento: true});
+    avvia(I, c);
+    I.avanza(40000);
+    ok(I.id() === 'a' && I.suona() && I.guardie.join() === 'tutto: conflitto', 'dopo il conflitto: ' + I.id() + ', guardie ' + I.guardie.join());
+    I.avanza(80000);
+    ok(I.suonati.join() === 'a,b,c' && partenze(I).length === 1, 'brani ' + I.suonati.join() + ', dissolvenze ' + partenze(I).length);
+    ok(I.buchi() <= 700, 'buco di ' + I.buchi() + ' ms');
+  });
+
+  prova('il brano dopo non parte (il suo file sul telefono non si carica): dopo 3 s niente dissolvenza; in secondo piano si spegne lì', () => {
+    [false, true].forEach(nasc => {
+      const c = ids(3), I = ultimo = nuovo({telefono: c, telMuto: ['b'], cloud: ['b'], durate: durate(c, 50), dissolvenza: XF});
+      avvia(I, c);
+      I.avanza(2000); if (nasc) I.nascondi();
+      I.avanza(30000);
+      I.rete.mac = 'giu';
+      ok(I.finche(() => conta(I, 'dissolvenza annullata') > 0, 20000) >= 0, 'la dissolvenza non si annulla');
+      const a = I.diario.filter(x => x.e === 'dissolvenza annullata')[0];
+      ok(a.m === 'non parte' && I.id() === 'a' && I.suona(), 'annullata per ' + a.m + ', brano ' + I.id());
+      ok(I.guardie.join() === (nasc ? 'nascosta: non parte' : ''), 'guardie: ' + I.guardie.join());
+      I.avanza(40000);
+      ok(I.id() === 'b' && I.suona() && I.m.stato().fonte === 'cloud', 'brano ' + I.id() + ' da ' + I.m.stato().fonte);
+    });
+  });
+
+  prova('durante la dissolvenza: pausa, avanti, cerca, indietro, telefonata, svuota', () => {
+    const c = ids(4), base = () => { const I = ultimo = nuovo({telefono: c, durate: durate(c, 60), dissolvenza: XF}); avvia(I, c); return I; };
+    // pausa a passaggio fatto: tutti e due fermi; riprende il brano nuovo
+    let I = base();
+    ok(fase(I, 'suona', 60000) >= 0, 'niente passaggio');
+    I.avanza(1000);
+    I.tocco(() => I.m.pausa());
+    ok(!I.udibile(I.L) && !I.udibile(I.L2) && !I.m.stato().dissolvenza && I.L.src === '', 'in pausa suona ancora qualcosa');
+    I.tocco(() => I.m.riprendi()); I.avanza(500);
+    ok(I.id() === 'b' && I.udibile(I.L2) && !I.udibile(I.L), 'ripresa: ' + I.id());
+    // avanti: il brano dopo ancora, quello che usciva si chiude
+    I = base(); fase(I, 'suona', 60000); I.avanza(1000);
+    I.comando('nexttrack'); I.avanza(500);
+    ok(I.id() === 'c' && I.suona() && !I.m.stato().dissolvenza && conta(I, 'dissolvenza finita') === 1, 'avanti: ' + I.id());
+    ok(I.udibile(I.L2) !== I.udibile(I.L), 'avanti: suonano tutti e due i lettori');
+    // cerca nella testa con l'entrata: il file pulito, dallo stesso punto
+    I = base(); fase(I, 'suona', 60000); I.avanza(1000);
+    I.comando('seekto', {seekTime: 5}); I.avanza(500);
+    ok(I.id() === 'b' && /#p/.test(I.musica().src) && Math.abs(I.musica().currentTime - 5.4) < 0.3, 'cerca: ' + I.musica().src + ' a ' + I.musica().currentTime);
+    ok(!I.m.stato().dissolvenza && !I.udibile(I.L === I.musica() ? I.L2 : I.L), 'cerca: quello che usciva suona ancora');
+    I.avanza(20000);
+    ok(I.suona() && I.id() === 'b', 'dopo il salto nella testa non suona');
+    // indietro (da capo): pulito
+    I = base(); fase(I, 'suona', 60000); I.avanza(4000);
+    I.comando('previoustrack'); I.avanza(300);
+    ok(I.id() === 'b' && /#p/.test(I.musica().src) && I.musica().currentTime < 0.5 && I.suona(), 'indietro: ' + I.musica().src);
+    // pausa mentre il brano dopo sta entrando: quello torna pronto, la ripresa riparte da dove si era (entrata a metà)
+    I = base();
+    ok(fase(I, 'prova', 60000) >= 0, 'niente prova');
+    I.tocco(() => I.m.pausa());
+    ok(!I.udibile(I.L) && !I.udibile(I.L2) && I.L2.src === '' && I.id() === 'a', 'pausa nella prova');
+    I.avanza(3000);
+    I.tocco(() => I.m.riprendi());
+    ok(fase(I, 'suona', 3000) >= 0, 'dopo la ripresa la dissolvenza non riparte');
+    const p = partenze(I);
+    ok(p.length === 2 && p[1].pos > 0 && p[1].pos < 1, 'seconda partenza: ' + JSON.stringify(p[1]));
+    // telefonata a passaggio fatto: tutto fermo, poi riprende il brano nuovo e basta
+    I = base(); fase(I, 'suona', 60000); I.nascondi(); I.avanza(1000);
+    I.interrompi(); I.avanza(5000);
+    ok(!I.udibile(I.L) && !I.udibile(I.L2) && !I.m.stato().dissolvenza, 'telefonata: suona qualcosa');
+    I.fineInterruzione(true); I.avanza(2000);
+    ok(I.id() === 'b' && I.suona() && I.udibile(I.L) !== I.udibile(I.L2), 'dopo la telefonata: ' + I.id());
+    ok(!I.guardie.length, 'la telefonata ha spento la dissolvenza: ' + I.guardie);
+    // svuota durante la prova
+    I = base(); fase(I, 'prova', 60000);
+    I.tocco(() => I.m.svuota());
+    ok(!I.udibile(I.L) && !I.udibile(I.L2) && I.L.src === '' && I.L2.src === '' && !I.m.stato().dissolvenza, 'svuota: un lettore pieno');
+  });
+
+  prova('niente dissolvenza: timer a fine brano, ripeti il brano, ultimo brano, dal Mac, podcast, brano corto, spenta', () => {
+    // prima = deciso prima di caricare «a» (niente uscita scritta nel file); dopo = deciso a brano partito (l'uscita
+    // resta scritta: il brano sfuma e poi si ferma o ricomincia, ma il brano dopo non entra)
+    const casi = [
+      ['timer', {}, I => I.m.timer('fine'), true],
+      ['ripeti', {}, I => I.m.ripeti('one'), true],
+      ['ultimo', {coda: ['a']}, null, true],
+      ['dal Mac', {telefono: ['b']}, null, true],
+      ['podcast dopo', {parlati: ['b']}, null, true],
+      ['corto', {durate: {a: 40, b: 60}}, null, true],
+      ['spenta', {dissolvenza: 0}, null, true],
+      ['timer dopo', {}, I => I.m.timer('fine'), false],
+      ['ripeti dopo', {}, I => I.m.ripeti('one'), false],
+      ['ultimo dopo', {}, I => I.m.togliDopo(), false],
+      ['brano dopo non scrivibile (M4A)', {crudi: ['b']}, null, false]];
+    casi.forEach(([nome, o, f, prima]) => {
+      const c = o.coda || ['a', 'b'], I = ultimo = nuovo(Object.assign({telefono: ['a', 'b'], durate: durate(['a', 'b'], 60), dissolvenza: XF}, o));
+      if (f && prima) f(I);
+      avvia(I, c);
+      if (f && !prima) f(I);
+      I.avanza(65000);
+      ok(!partenze(I).length, nome + ': dissolvenza partita');
+      if (prima) ok(!I.cotti.some(x => x.id === 'a' && x.uscita), nome + ': scritta l\'uscita in «a»');
+      if (prima) ok(!I.cotti.some(x => x.entrata), nome + ': scritta l\'entrata in un brano che non entrerà in dissolvenza');
+      if (o.crudi) ok(I.id() === 'b' && I.suona() && I.buchi() <= 300, nome + ': il brano dopo, ' + I.id() + ', buco ' + I.buchi() + ' ms');
+    });
+  });
+
+  prova('ripeti il brano entrato in dissolvenza: il giro finisce (niente cambio di file a metà), poi gira il file com\'è', () => {
+    const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, 60), dissolvenza: XF});
+    avvia(I, c);
+    ok(fase(I, 'suona', 60000) >= 0, 'niente passaggio');
+    I.avanza(20000);
+    const prima = I.musica().src;
+    ok(/#x/.test(prima), 'il brano entrato non è il file scritto: ' + prima);
+    I.tocco(() => I.m.ripeti('one'));
+    I.avanza(1000);
+    ok(I.musica().src === prima && !I.musica().loop, 'ripeti: ' + I.musica().src + (I.musica().loop ? ' in giro' : '') + ' (cambiare file a metà è un buco; girare sul file scritto sfuma a ogni giro)');
+    I.avanza(40000);
+    ok(I.id() === 'b' && I.suona() && /#o/.test(I.musica().src) && I.musica().loop, 'dopo il primo giro: ' + I.id() + ' da ' + I.musica().src + (I.musica().loop ? '' : ', senza giro'));
+    const t1 = I.musica().currentTime;
+    I.avanza(70000);
+    ok(I.id() === 'b' && I.suona() && /#o/.test(I.musica().src) && conta(I, 'ripeti: il file com\'è') === 1, 'al secondo giro: ' + I.musica().src);
+    ok(I.suonati.join() === 'a,b' && partenze(I).length === 1 && t1 < 25, 'brani ' + I.suonati.join() + ', dissolvenze ' + partenze(I).length);
+    ok(I.buchi() <= 300, 'buco di ' + I.buchi() + ' ms');
+    // in secondo piano, alla fine del giro: lo stesso
+    const J = ultimo = nuovo({telefono: c, durate: durate(c, 60), dissolvenza: XF});
+    avvia(J, c); fase(J, 'suona', 60000); J.avanza(1000);
+    J.tocco(() => J.m.ripeti('one'));
+    J.nascondi(); J.avanza(130000);
+    ok(J.id() === 'b' && J.suona() && /#o/.test(J.musica().src) && J.buchi() <= 300 && J.sospensioni === 0, 'in secondo piano: ' + J.musica().src + ', buco ' + J.buchi());
+  });
+
+  prova('ripeti il brano o timer a fine brano mentre il brano dopo sta entrando: niente passaggio, resta il brano di prima', () => {
+    [['ripeti', I => I.m.ripeti('one')], ['timer', I => I.m.timer('fine')]].forEach(([nome, f]) => {
+      const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, 60), dissolvenza: XF});
+      avvia(I, c);
+      ok(fase(I, 'prova', 60000) >= 0, nome + ': niente prova');
+      I.tocco(() => f(I));
+      I.avanza(2000);
+      const a = I.diario.filter(x => x.e === 'dissolvenza annullata')[0];
+      ok(a && a.m === 'coda cambiata' && I.id() === 'a' && I.suona() && !I.udibile(I.L2) && !I.m.stato().dissolvenza,
+        nome + ': ' + (a ? 'annullata per ' + a.m : 'non annullata') + ', brano ' + I.id());
+      I.avanza(15000);
+      if (nome === 'ripeti') ok(I.id() === 'a' && I.suona() && /#o/.test(I.musica().src) && I.musica().loop, 'ripeti: ' + I.id() + ' da ' + I.musica().src);
+      else ok(I.id() !== 'b' || !I.m.stato().voluta, 'timer: è passato a ' + I.id());
+      if (nome === 'timer') ok(!I.m.stato().voluta && !I.udibile(I.L) && !I.udibile(I.L2), 'timer: suona ancora');
+      ok(I.suonati.join() === 'a' && partenze(I).length === 1, nome + ': brani ' + I.suonati.join());
+    });
+  });
+
+  prova('spenta a metà brano con il brano dopo già scritto: dissolvenza in uscita e poi il brano dopo dal file pulito', () => {
+    const c = ids(2), I = ultimo = nuovo({telefono: c, durate: durate(c, 60), dissolvenza: XF});
+    avvia(I, c);
+    I.avanza(30000);
+    I.xf = 0;
+    I.avanza(32000);
+    ok(I.id() === 'b' && I.suona() && /#p/.test(I.musica().src) && !partenze(I).length, 'brano ' + I.id() + ' da ' + I.musica().src);
+    ok(I.buchi() <= 300, 'buco di ' + I.buchi() + ' ms');
+  });
+
+  prova('il brano dopo arriva in ritardo: la dissolvenza parte appena c\'è, dal punto giusto', () => {
+    const c = ids(2), I = ultimo = nuovo({telefono: c, durate: durate(c, 60), dissolvenza: XF, risolviMs: {b: 50000}});
+    avvia(I, c);
+    ok(fase(I, 'prova', 60000) >= 0, 'la dissolvenza non parte');
+    const p = partenze(I)[0];
+    ok(Math.abs(p.t - 50) <= 0.3 && Math.abs(p.pos - (p.t - 48)) < 0.2, 'partita a ' + p.t + ' s dal punto ' + p.pos);
+    I.avanza(100);
+    ok(Math.abs(I.L2.currentTime - p.pos - 0.1) < 0.15, 'il secondo lettore è a ' + I.L2.currentTime + ' invece di ' + p.pos);
+    I.avanza(15000);
+    ok(I.id() === 'b' && conta(I, 'dissolvenza') === 1, 'brano ' + I.id());
+  });
+
+  prova('in secondo piano il nuovo lettore si ferma appena dopo il passaggio: riparte, e lì la dissolvenza si spegne', () => {
+    const c = ids(3), I = ultimo = nuovo({telefono: c, durate: durate(c, 50), dissolvenza: XF});
+    avvia(I, c);
+    I.avanza(2000); I.nascondi();
+    ok(fase(I, 'suona', 60000) >= 0, 'niente passaggio');
+    I.avanza(3000);
+    I.pausaSpuria();
+    ok(I.finche(() => I.suona() && I.id() === 'b' && !I.m.stato().dissolvenza, 4000) >= 0, 'non è ripartito');
+    ok(I.guardie.join() === 'nascosta: dopo il passaggio: pausa dal sistema', 'guardie: ' + I.guardie.join());
+    I.avanza(60000);
+    ok(I.suonati.join() === 'a,b,c' && partenze(I).length === 1 && I.sospensioni === 0, 'brani ' + I.suonati.join());
   });
 
   const risultati = [];

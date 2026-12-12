@@ -13102,17 +13102,28 @@ def _prova_jxa(caso, js, args, timeout=600):
 
 class TestMotoreApp(unittest.TestCase):
     """Il motore della nuova app (musica/app/motore.js) con un iPhone simulato: la musica non si ferma cambiando app, a
-    schermo bloccato, con il Mac che sparisce o una rete lenta; i comandi della schermata bloccata. test_motore.js."""
+    schermo bloccato, con il Mac che sparisce o una rete lenta; i comandi della schermata bloccata; la dissolvenza tra i
+    brani con i due lettori (e quando non parte, o un lettore ferma l'altro, si torna al cambio di sempre). test_motore.js."""
 
     def test_motore(self):
         _prova_jxa(self, "test_motore.js", [os.path.abspath(os.path.join(QUI, "..", "app"))])
+
+
+class TestDissolvenzaMp3(unittest.TestCase):
+    """La dissolvenza scritta dentro gli MP3 (musica/app/dissolvenza.js): solo il volume (global_gain) dei fotogrammi dei
+    12 s in testa e in coda cambia, con il CRC rifatto; il silenzio in fondo si salta; ID3, Xing/Info, falsi inizi e file
+    tagliati; mai un errore (un M4A, un file corto o illeggibile: il file com'è). test_dissolvenza.js."""
+
+    def test_dissolvenza(self):
+        _prova_jxa(self, "test_dissolvenza.js", [os.path.abspath(os.path.join(QUI, "..", "app"))])
 
 
 class TestAppIntera(unittest.TestCase):
     """La nuova app intera (index.html e app/*.js) con un iPhone simulato e un Mac finto: si apre subito e suona, in
     un'altra app e a schermo bloccato, comandata da un altro dispositivo, testo sincronizzato, karaoke (anche senza Mac,
     leggero o in pausa solo dopo le chiusure di iOS a karaoke aperto), Mac spento, archivio del telefono bloccato, niente
-    codice da fuori nella pagina, nessun modulo riaperto da solo all'avvio. test_app.js."""
+    codice da fuori nella pagina, nessun modulo riaperto da solo all'avvio, la dissolvenza tra i brani sul telefono (il
+    file scritto dalla libreria, il secondo lettore, l'interruttore e le guardie). test_app.js."""
 
     def test_app(self):
         _prova_jxa(self, "test_app.js", [os.path.abspath(os.path.join(QUI, ".."))], timeout=900)

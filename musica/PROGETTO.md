@@ -6,8 +6,10 @@ piano: il diario dell'iPhone del 9/12 mostra che ogni silenzio arrivava dopo un'
 
 ## Le regole del motore (app/motore.js)
 
-1. **Un solo lettore per la musica.** Un elemento `<audio>` suona tutti i brani, uno dopo l'altro: niente lettori che
-   si passano la mano, niente Web Audio (su iPhone in secondo piano l'AudioContext viene interrotto, l'elemento no).
+1. **Un lettore per la musica (due solo per la dissolvenza).** Un elemento `<audio>` suona i brani, uno dopo l'altro:
+   niente Web Audio (su iPhone in secondo piano l'AudioContext viene interrotto, l'elemento no). Un secondo `<audio>`,
+   uguale, serve solo per i 12 s della dissolvenza tra i brani e da lì continua lui: niente passaggi di mano (sotto,
+   «La dissolvenza tra i brani»).
 2. **Il brano dopo è già pronto.** Mentre suona un brano, il motore sa già da dove prendere il successivo (il file sul
    telefono come `blob:`, se no il Mac, se no il cloud): a `ended` cambia `src` e chiama `play()` nello stesso istante,
    quando iOS considera ancora l'app «che suona».
@@ -73,6 +75,44 @@ Una chiusura con l'app nascosta non conta: in tasca il karaoke non disegna, e iO
 memoria ad altre. A karaoke chiuso righe e parole escono dalla pagina. Se lo script del karaoke non parte, il lettore
 si apre sulla copertina e il tasto del testo non c'è.
 
+## La dissolvenza tra i brani (app/dissolvenza.js, 12/12/2026)
+
+La vecchia app sfumava con Web Audio (un mixer e un terzo lettore allineato al brano che finiva): proprio quello che in
+secondo piano su iPhone ferma la musica. E nel diario dell'iPhone (9-12/12) non è mai riuscita: ogni «dissolvenza in
+uscita» è stata saltata (il lettore della coda non si allineava: scarto da −83 a −366 ms, il limite era 60), e dopo i
+cambi di lettore del «mix» (11/12, alle 12:01, 12:03 e 12:07) il lettore nuovo si fermava dopo circa 8 s («finito e mai
+ripartito») e il brano dopo veniva saltato. Questa non usa Web Audio e non tocca il volume dei lettori (su iPhone
+`volume` non si può cambiare):
+
+1. **La dissolvenza è scritta nel file.** Un MP3 è fatto di fotogrammi da circa 26 ms, ognuno con il suo volume
+   (`global_gain`, a passi di 1,5 dB). `app/dissolvenza.js` abbassa quel numero nei fotogrammi degli ultimi 12 s del
+   brano (coseno: l'uscita) e dei primi 12 s del brano dopo (seno: l'entrata), e rifà il CRC. Nient'altro cambia: niente
+   ricodifica, stessa durata, il resto del file identico bit per bit (provato decodificando con ffmpeg 9 tipi di MP3:
+   CBR, VBR, con CRC, MPEG-2 e 2.5, mono, 320 kbit/s, shine, tag ID3; la sfumata segue seno e coseno entro 0,8 dB). Il
+   silenzio in fondo al brano (fino a 20 s) si salta: si sfuma la musica, non il silenzio.
+2. **Il file scritto è leggero.** Del file sul telefono si leggono solo testa e coda (circa 2 MB), mai tutto; il file
+   nuovo è un Blob fatto di fette dell'originale più i pochi byte cambiati. Un file che non si può scrivere (M4A, FLAC…),
+   che dà un errore o che tarda più di 1,2 s: il file com'è, senza dissolvenza. Mai senza musica.
+3. **Due lettori uguali.** 12 s prima della fine (più il silenzio in fondo) il brano dopo parte sul secondo `<audio>`, e
+   tutti e due suonano a volume pieno: le sfumate sono nei file. Diventa «il brano» (schermata bloccata, coda, ascolti)
+   solo quando avanza davvero, e continua su quel lettore; il brano che esce finisce la sua coda e il suo lettore si
+   svuota.
+4. **Se qualcosa non va, il cambio di sempre.** Il secondo lettore rifiutato, che non avanza entro 3 s o che ferma il
+   primo (un iPhone che non suona due cose insieme): il brano dopo torna pronto e parte alla fine come prima, dal file
+   con la testa pulita (senza l'entrata). E la dissolvenza si spegne da sola per una settimana su quel telefono: solo con
+   l'app nascosta per un rifiuto, una partenza mancata o un fermo del nuovo lettore entro 15 s dal passaggio in secondo
+   piano (`am-dissolvenza-nascosta-no`); del tutto se un lettore ha fermato l'altro (`am-dissolvenza-no`). «Altro» lo dice.
+5. **Quando no.** Solo tra due brani sul telefono, e il brano dopo deve avere la sua entrata scritta (un MP3); chi esce
+   dura almeno 45 s, chi entra 30. Mai con il timer «fine del brano», «Ripeti il brano», dopo l'ultimo della coda, per
+   podcast e brani da fuori (deciso a brano partito, la sua uscita resta: il brano sfuma e poi si ferma o ricomincia). Si
+   spegne in «Altro» (`am-dissolvenza`, accesa di serie).
+6. **I comandi.** Cercare dentro la testa scritta, tornare indietro, ripartire da capo: il file con la testa pulita,
+   dallo stesso punto. «Ripeti il brano» su un file scritto: il giro in corso finisce (cambiare file a metà sarebbe un
+   buco), poi gira il file com'è, senza sfumare a ogni giro. Pausa, avanti, svuota, telefonata durante la dissolvenza:
+   tutti e due i lettori si fermano o si chiudono come serve.
+
+Non torna il «mix a tempo» (la dissolvenza allineata ai battiti, BPM): serviva Web Audio.
+
 ## Telecomando tra dispositivi (app/telecomando.js)
 
 - Ogni app aperta manda al Mac il suo stato (brano, posizione, coda) ogni 5 s mentre suona (10 s ferma, 30 s
@@ -94,7 +134,7 @@ si apre sulla copertina e il tasto del testo non c'è.
 
 | Tolto | Perché |
 |---|---|
-| Equalizzatore, volume uniforme, mix a tempo (BPM), dissolvenza tra i brani, «Mood» | servono Web Audio e due lettori: in secondo piano su iPhone erano la causa delle fermate |
+| Equalizzatore, volume uniforme, mix a tempo (BPM), «Mood» | servono Web Audio: in secondo piano su iPhone era la causa delle fermate. (La dissolvenza tra i brani è tornata senza Web Audio: sopra) |
 | Videoclip sincronizzati | un secondo elemento con audio si contende la sessione |
 | «Canta» con il microfono e Whisper sul telefono | il microfono cambia la sessione audio (può fermare la musica) e il modello da 80 MB pesa sul telefono; i testi li trascrive già il Mac. `x/canta.js` e `x/trascrivi.js` non si caricano più (né vanno nella copia offline) |
 | Strato «modifica interfaccia» | complessità senza musica |
@@ -109,15 +149,16 @@ si apre sulla copertina e il tasto del testo non c'è.
 | `index.html` | stile e struttura della pagina, carica gli script in ordine |
 | `app/base.js` | utilità comuni (impostazioni, eventi, testo sicuro, tempi) |
 | `app/motore.js` | il motore di riproduzione (sopra) — senza DOM, provato con un iPhone simulato |
+| `app/dissolvenza.js` | la dissolvenza scritta negli MP3 (volume dei fotogrammi in testa e in coda, CRC) — senza DOM |
 | `app/archivio.js` | IndexedDB `atlante-musica` (meta, files, covers, playlists): lo stesso schema di prima |
 | `app/rete.js` | richieste con tempo massimo, Mac e cloud (gettone, brani disponibili, «cloud giù»), le fonti di un brano |
-| `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca |
+| `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca; il file sul telefono con la dissolvenza scritta |
 | `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3; Mac spento: dal cloud, poi sostituiti dal file del Mac) |
 | `app/liste.js` | playlist, preferiti, sincronizzazione con l'account, playlist del Mac e di Atlante |
 | `app/testo.js` | testo sincronizzato; karaoke senza Mac (scorta, tag del file, LRCLIB dal telefono) |
 | `app/telecomando.js` | stato, comandi, telecomando, diario al Mac e al cloud, ascolti |
 | `app/moduli.js` | scheda «Altro», moduli in riquadro, `window.AM`, chiamate, posizione |
-| `app/ui.js` | interfaccia: Libreria, Cerca, Altro, lettore, coda, schede, timer |
+| `app/ui.js` | interfaccia: Libreria, Cerca, Altro, lettore, coda, schede, timer, interruttore della dissolvenza |
 | `app/avvio.js` | avvio, aggiornamento da solo, service worker |
 | `sw.js` | copia offline: la pagina con tutti i suoi script, i moduli, le notifiche |
 | `server/versione_app.py` | la versione degli script negli indirizzi di `index.html` (`--scrivi` dopo ogni modifica di `app/`) |
@@ -125,13 +166,20 @@ si apre sulla copertina e il tasto del testo non c'è.
 ## Le prove
 
 - `server/test_motore.js`: l'iPhone simulato (sospensione 10 s dopo l'ultimo suono, sessione chiusa a fine brano,
-  interruzioni, rete del Mac e del cloud che cadono, schermata bloccata) con gli scenari veri del diario.
+  interruzioni, rete del Mac e del cloud che cadono, schermata bloccata) con gli scenari veri del diario; la
+  dissolvenza con i due lettori (a schermo acceso, nascosta, rifiutata, un lettore che ferma l'altro, il brano dopo che
+  non parte o arriva tardi, i comandi durante, «Ripeti il brano», timer, spenta a metà).
+- `server/test_dissolvenza.js`: la dissolvenza negli MP3 con fotogrammi costruiti dalla norma (MPEG-1, 2 e 2.5, mono e
+  stereo, CRC, ID3, Xing/Info, falsi inizi, file tagliati) e due MP3 veri di LAME: cambia solo il volume, il CRC è
+  giusto, il silenzio in fondo si salta; un M4A o un file illeggibile non danno mai un errore.
 - `server/test_app.js`: l'app intera (index.html e tutti gli script) su un iPhone simulato con un Mac finto: si apre
   subito e suona; schermata bloccata; in un'altra app e a schermo bloccato senza disegnare; telecomando nei due
   sensi; testo sincronizzato; karaoke senza Mac; la guardia del karaoke (leggero, pausa, «Riaccendi», un giorno dopo
   pieno; la chiusura in tasca non conta); karaoke rotto; testo dal file senza leggere copertina e audio; Mac spento;
   archivio del telefono bloccato (anche senza Mac); chiusa da iOS mentre suonava; nessun modulo riaperto all'avvio; interfaccia rotta; niente codice da fuori nella pagina; aggiornamento solo
-  quando la musica non serve. Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
+  quando la musica non serve; la dissolvenza tra MP3 sul telefono (il file scritto dalla libreria, il secondo lettore in
+  un'altra app, l'interruttore, le guardie, un file che non si lascia leggere). Ogni correzione è stata provata
+  rimettendo il guasto (la prova deve fallire).
 - `server/test_sicurezza.js` e `server/test_condividi.js`: i pezzi dell'app uno per uno (copertine, nomi da fuori,
   gettone delle chiamate, indirizzo, controllo remoto solo verso Atlante Accessi, «Condividi l'app», copia offline).
 - Le prove girano sul Mac prima di ogni aggiornamento (`aggiorna.sh` → `test_extra.py`, con JavaScriptCore): se una
