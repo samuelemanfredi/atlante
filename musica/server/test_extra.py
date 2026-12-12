@@ -14478,6 +14478,8 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
         fino = self.server.w.get("pausa_fino")
         if not fino or fino <= time.time():
             return False
+        # segnata prima di rispondere: il Mac ha la risposta appena scritta, e la prova conta subito le domande
+        self.server.w.setdefault("in_pausa", []).append(self.path)
         b = json.dumps({"errore": "Cloud della musica in pausa: finiti i limiti gratuiti di oggi", "pausa_fino": fino}).encode()
         self.send_response(503)
         self.send_header("Content-Type", "application/json")
@@ -14485,7 +14487,6 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
         self.send_header("Retry-After", str(max(60, int(fino - time.time()))))
         self.end_headers()
         self.wfile.write(b)
-        self.server.w.setdefault("in_pausa", []).append(self.path)
         return True
 
     def _firmata(self, corpo):
