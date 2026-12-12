@@ -665,6 +665,8 @@ function run(argv) {
     const dura = chiuse.map((x, k) => (x.ora - parti[k].ora) / 1000);
     // «a»: 12 s di dissolvenza + 2 s di silenzio in fondo, chiuso al più 1 s (un giro del guardiano) dopo i 12 s; «b»: alla fine
     ok(dura[0] >= 12 && dura[0] <= 13.4 && Math.abs(dura[1] - 12) < 0.2, 'il lettore che esce resta acceso per ' + dura.join(' e ') + ' s');
+    // a fine file il lettore dà «pause» e poi «ended» (come i browser veri): nel diario è la fine del brano, non una pausa
+    ok(chiuse.map(x => x.m).join() === 'finito,finito', 'perché chiuso: ' + chiuse.map(x => x.m).join());
     // (il quarto: a fine coda si torna al primo brano, fermo, già pronto con la sua uscita)
     ok(JSON.stringify(I.cotti.slice(0, 3)) === JSON.stringify([{id: 'a', entrata: 0, uscita: 12}, {id: 'b', entrata: 12, uscita: 12}, {id: 'c', entrata: 12, uscita: 0}]),
       'file scritti: ' + JSON.stringify(I.cotti));

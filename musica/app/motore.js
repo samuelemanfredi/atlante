@@ -568,7 +568,9 @@ function creaMotore(amb) {
         if (sessione() === 'interrupted') annullaDissolvenza('interruzione');
         else annullaDissolvenza('pausa dal sistema', nascosta() || x.nasc ? 'nascosta' : 'tutto');
       }
-    } else if (ev === 'ended' || ev === 'error' || ev === 'pause') chiudiUscente(ev);
+    } else if (ev === 'ended' || ev === 'error' || ev === 'pause') {   // a fine file arriva «pause» e poi «ended»: è la fine
+      chiudiUscente(ev === 'error' ? 'errore' : ev === 'ended' || el.ended ? 'finito' : 'pausa');
+    }
   }
 
   /* ---------- quello che chiede chi usa l'app ---------- */
