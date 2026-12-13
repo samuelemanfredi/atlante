@@ -39,7 +39,11 @@ const K = {crolli: [], nuovo: false};
   }
   ls.set('am-karaoke', {crolli: K.crolli});
 })();
+// true: la protezione attiva (leggero dopo una chiusura, pausa alla seconda). false: il karaoke resta sempre pieno
+// (13/12/2026, Samuele: «proviamo a reinserirlo, casomai lo togliamo»). Per riattivarla basta rimettere true.
+const GUARDIA = false;
 function modo() {   // 'pieno', 'leggero' o 'pausa'
+  if (!GUARDIA) return 'pieno';
   const ora = Date.now(), n = K.crolli.filter(t => ora - t < GIORNO).length;
   return n >= 2 ? 'pausa' : n === 1 ? 'leggero' : 'pieno';
 }
@@ -706,7 +710,7 @@ if (G.document && G.document.addEventListener) G.document.addEventListener('visi
 A.testo = {apri, chiudi, aggiorna, sceltaLingua, sincronia, prossimi, righe, rigaDi, luce, LINGUE, lingua: trad,
   scelta: () => X.scelta, ritardo: () => X.ritardo, aperto: () => X.vis,
   // la guardia: 'pieno', 'leggero' o 'pausa'; fino a quando; «Riaccendi»; aperto e acceso (per la scatola nera)
-  modo, fino: () => quando(finoA()), riaccendi, attivo: () => X.vis && modo() !== 'pausa',
+  modo, guardia: () => GUARDIA, fino: () => quando(finoA()), riaccendi, attivo: () => X.vis && modo() !== 'pausa',
   // karaoke senza Mac
   lrc, eLrc, semplici, stima, id3, dalFile, daLrclib, senzaMac, scorta, scortaScegli,
   scortaStato: () => ({acceso: scortaAccesa(), gira: S.gira, con: S.con, mancano: S.mancano})};
