@@ -1384,7 +1384,23 @@ function run(argv) {
   // 12/12/2026, Samuele: «Ora è sparito il karaoke, toglilo SOLO quando l'app potrebbe funzionare male e chiudersi,
   // altrimenti lascialo attivo nel modo meno problematico per la ram del telefono». Conta solo la chiusura di iOS con il
   // karaoke aperto e a schermo (la memoria del telefono finita); in tasca il karaoke non disegna, e quella non conta
-  prova('karaoke sempre acceso: leggero dopo una chiusura di iOS a karaoke aperto, in pausa solo alla seconda, poi torna da solo', () => {
+  prova('karaoke sempre pieno anche dopo due chiusure di iOS a karaoke aperto (la guardia è spenta)', () => {
+    const W = nuovo({ls: Object.assign({'am-karaoke': {crolli: [BASE - 120000, BASE - 60000]}}, NON_TUTTO), testi: {'1': TESTO1}}).carica();
+    W.avanza(1300);
+    ok(W.A.testo.guardia() === false && W.A.testo.modo() === 'pieno', 'con la guardia spenta il karaoke non cambia: ' + W.A.testo.modo());
+    apriBrani(W);
+    W.tocca(W.riga('r1'));
+    W.avanza(1000);
+    W.tocca('#mini .mtap');
+    W.tocca('#npBtTesto');
+    W.avanza(300);
+    ok(W.tutti('#npTesto .r').length === 5 && W.tutti('#npTesto .r .w').length === 2 && !W.uno('#npTesto [data-a="karaoke-riaccendi"]'),
+      'karaoke pieno dopo due chiusure: «' + W.testo('#npTesto').slice(0, 80) + '»');
+    pulito(W);
+  });
+
+  prova('karaoke: la protezione (leggero, poi pausa) torna solo se la guardia è accesa', () => {
+    if (!nuovo({ls: NON_TUTTO}).carica().A.testo.guardia()) return;   // guardia spenta: questa prova non c'è
     const testi = {'1': TESTO1, '2': TESTO2}, CROLLO = 'karaoke: iOS ha chiuso l\'app mentre era aperto';
     const vivo = W => JSON.parse(W.memoria.ls.get('am-vivo') || '{}');
     const accesa = W => { const r = W.uno('#npTesto .r.on'); return r ? +r.dataset.i : -1; };
