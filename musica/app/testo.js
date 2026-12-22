@@ -708,6 +708,7 @@ A.testo = {apri, chiudi, aggiorna, sceltaLingua, sincronia, prossimi, righe, rig
   // la guardia: 'pieno', 'leggero' o 'pausa'; fino a quando; «Riaccendi»; aperto e acceso (per la scatola nera)
   modo, fino: () => quando(finoA()), riaccendi, attivo: () => X.vis && modo() !== 'pausa',
   // karaoke senza Mac
+  byte: {leggi, ss32, u32, le32, nome4, unsync, utf8, decodifica, stringa, scatola},   // per i dati dei brani (disco.js)
   lrc, eLrc, semplici, stima, id3, dalFile, daLrclib, senzaMac, scorta, scortaScegli,
   scortaStato: () => ({acceso: scortaAccesa(), gira: S.gira, con: S.con, mancano: S.mancano})};
 })(window);
