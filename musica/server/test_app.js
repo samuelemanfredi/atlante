@@ -949,6 +949,7 @@ function mondo(dir, o) {
     if (!v) throw new Error('nella scheda non c\'è «' + t + '»: ' + W.tutti('#sheetC .sv').map(b => b.textContent).join(' | '));
     W.tocca(v);
   };
+  W.manda = (el, tipo) => { manda(el, new Ev(tipo)); giraCompiti(); };
   W.scrivi = (s, v) => { const el = D.querySelector(s); el.value = v; manda(el, new Ev('input')); };
   W.nascondi = () => { W.nascosta = true; manda(D, new Ev('visibilitychange')); giraCompiti(); };
   W.mostra = () => { W.nascosta = false; sveglia(); manda(D, new Ev('visibilitychange')); giraCompiti(); };
@@ -1602,6 +1603,54 @@ function run(argv) {
     ok(W.A.lib.saved.size === 6, 'tornato il Mac, non scarica il resto: ' + Array.from(W.A.lib.saved).join(','));
     ok(W.richieste.indexOf('GET api/musica/file/2') >= 0 && W.richieste.indexOf('GET api/musica/file/3') >= 0, 'i brani del cloud non diventano il file del Mac');
     ok(W.A.scarica.stato().daCloud === 0, 'ancora segnati come dal cloud: ' + W.A.scarica.stato().daCloud);
+    pulito(W);
+  });
+
+  prova('aggiungi dal disco: senza Mac i brani scelti restano sul telefono; quelli del catalogo non si doppiano', () => {
+    const W = nuovo({memoria: memoriaCon(BRANI.map(metaDi), {}, Object.assign({'am-testi-scorta': false}, NON_TUTTO)), mac: 'giu'});
+    W.carica(); W.avanza(2000);
+    const cc = s => Array.from(s).map(c => c.charCodeAt(0) & 255), l4 = n => [n >>> 24, (n >> 16) & 255, (n >> 8) & 255, n & 255];
+    const fr = (id, d) => cc(id).concat(l4(d.length), [0, 0], d), u16 = s => [1, 0xff, 0xfe].concat(...Array.from(s).map(c => [c.charCodeAt(0) & 255, c.charCodeAt(0) >> 8]));
+    const jpg = [0xff, 0xd8].concat(new Array(300).fill(7));
+    const tag = (...f) => { const c = [].concat(...f); return cc('ID3').concat([3, 0, 0, (c.length >> 21) & 127, (c.length >> 14) & 127, (c.length >> 7) & 127, c.length & 127], c); };
+    const file = (name, byte, durata) => { const f = new W.Blob([Uint8Array.from(byte.concat(new Array(500).fill(0)))]); f.name = name; f._durata = durata; return f; };
+    const nuovoF = file('07 traccia.mp3', tag(fr('TIT2', u16('Perché no')), fr('TPE1', [0].concat(cc('Gruppo Nuovo'))), fr('TALB', [0].concat(cc('Disco'))),
+      fr('TRCK', [0].concat(cc('7/12'))), fr('APIC', [0].concat(cc('image/jpeg'), [0, 3, 0], jpg))), 200);
+    const b = BRANI[0];
+    const gemello = file('x.mp3', tag(fr('TIT2', [0].concat(cc(b.title))), fr('TPE1', [0].concat(cc(b.artist)))), b.duration);
+    const senza = file('03 - Autore - Canzone.wav', cc('RIFF'), 100), testo = file('note.txt', [1], 1);
+    W.tocca('#view [data-p="scaricati"]'); W.avanza(400);
+    W.tocca('#view [data-a="disco-scegli"]');
+    const inp = W.$('discoIn');
+    ok(inp && inp.multiple && /\.flac/.test(inp.accept), 'la scelta dei file non c\'è');
+    inp.files = [nuovoF, gemello, senza, testo];
+    W.manda(inp, 'change'); W.avanza(5000);
+    const R = W.A.disco.stato().esito, T = W.A.lib.T, miei = Array.from(T.values()).filter(t => !t.remote);
+    ok(R && R.nuovi === 2 && R.agganciati === 1 && R.no.length === 1, 'esito: ' + JSON.stringify(R));
+    const n = miei.find(t => t.title === 'Perché no'), s = miei.find(t => t.title === 'Canzone');
+    ok(n && n.artist === 'Gruppo Nuovo' && n.album === 'Disco' && n.track === 7 && n.duration === 200 && n.cover, 'dati dal tag: ' + JSON.stringify(n));
+    ok(s && s.artist === 'Autore' && s.track === 3, 'dati dal nome: ' + JSON.stringify(s));
+    ok(miei.length === 2 && W.A.lib.saved.has('r' + b.id), 'il brano del catalogo si è doppiato');
+    ok(/3 brani copiati/.test(W.testo('#discoBox')) && /puoi staccare/.test(W.testo('#discoBox')), 'il resoconto: ' + W.testo('#discoBox'));
+    W.m.suona([n.id, 'r' + b.id], 0);
+    ok(W.finche(() => W.suona() && W.id() === n.id, 3000) >= 0, 'senza Mac non suona: ' + stato(W));
+    // la stessa scelta di nuovo: niente doppioni, e i preferiti restano
+    W.A.liste.preferito(n.id, true);
+    W.A.disco.aggiungi([nuovoF, gemello]); W.avanza(3000);
+    ok(W.A.disco.stato().esito.gia === 2 && T.get(n.id).fav, 'rifatta: ' + JSON.stringify(W.A.disco.stato().esito));
+    // il disco staccato a metà: si ferma da solo, dopo tre file che non si leggono
+    const rotti = [1, 2, 3, 4, 5].map(k => { const f = file('rotto' + k + '.mp3', [k], 9); f.slice = () => ({arrayBuffer: () => W.Promessa.reject({finto: true, message: 'NotReadableError'})}); return f; });
+    W.A.disco.aggiungi(rotti); W.avanza(2000);
+    ok(W.A.disco.stato().esito.perche === 'disco' && W.A.disco.stato().esito.restano === 2, 'disco staccato: ' + JSON.stringify(W.A.disco.stato().esito));
+    // spazio finito: si ferma e lo dice
+    W.N.storage = {estimate: () => W.Promessa.resolve({quota: 100, usage: 90})};
+    W.A.disco.aggiungi([file('altro.mp3', [1], 9)]); W.avanza(2000);
+    ok(W.A.disco.stato().esito.perche === 'pieno' && /spazio sul telefono è finito/.test(W.testo('#discoBox')), 'spazio finito: ' + W.testo('#discoBox'));
+    // «Cancella i brani scaricati» non tocca quelli del disco (sul Mac non ci sono); si eliminano uno alla volta
+    W.A.scarica.cancella(); W.avanza(1000);
+    ok(W.A.lib.saved.has(n.id) && W.A.lib.saved.has(s.id) && !W.A.lib.saved.has('r' + b.id), 'dopo «Cancella»: ' + Array.from(W.A.lib.saved));
+    W.A.disco.elimina(s.id); W.avanza(500);
+    ok(!T.has(s.id) && !W.A.lib.saved.has(s.id), 'eliminato e ancora lì');
     pulito(W);
   });
 

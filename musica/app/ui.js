@@ -248,7 +248,7 @@ PAG.home = r => {
     if (!A.lib.letta() || A.mac.attesa) return h + '<div class="vuoto-pag"><p>Carico la libreria…</p></div>';
     // l'archivio del telefono non si è aperto (iOS a volte lo blocca): la musica salvata qui c'è, ma non si legge ancora
     if (!A.archivio.pronto()) return h + '<div class="vuoto-pag"><h3>La musica sul telefono non si apre</h3><p>iOS non ha ancora aperto l\'archivio dell\'app: se non arriva tra poco, chiudi Atlante e riaprilo. Con il Mac acceso i brani arrivano lo stesso.</p></div>';
-    return h + '<div class="vuoto-pag"><h3>La libreria è vuota</h3><p>I brani arrivano dal Mac: apri l\'app con il Mac acceso (in casa o con Tailscale). Poi restano anche qui sul telefono.</p></div>';
+    return h + '<div class="vuoto-pag"><h3>La libreria è vuota</h3><p>I brani arrivano dal Mac: apri l\'app con il Mac acceso (in casa o con Tailscale). Poi restano anche qui sul telefono. Oppure copiali da un disco collegato al telefono.</p></div>' + bottoneDisco();
   }
   // aggiunti di recente: gli album con il brano più nuovo
   const g = A.lib.gruppi(), recenti = g.album.map(a => [a, Math.max.apply(null, a.brani.map(t => t.added || 0))]).sort((x, y) => y[1] - x[1]).slice(0, 12);
@@ -391,13 +391,33 @@ PAG.scaricati = r => {
   dopo.push(() => listaBrani($('vlS'), tr, l));
   dopo.push(spazio);
   return barra('Sul telefono') + '<h1 class="lt">Sul telefono</h1><p class="sotto-lt">' + nBrani(tr.length) + ': suonano anche senza rete</p>' +
+    bottoneDisco() + '<div id="discoBox">' + statoDisco() + '</div>' +
     '<div class="box" id="dlBox">' + statoDownload() + '</div>' +
     '<div class="riga-sw"><span class="l">Scarica tutta la musica</span><button class="sw' + (A.scarica.D.tutto ? ' on' : '') + '" data-a="dl-tutto" role="switch" aria-checked="' + !!A.scarica.D.tutto + '" aria-label="Scarica tutta la musica"></button></div>' +
     (A.testo ? '<div class="riga-sw"><span class="l">Testi per il karaoke senza rete</span><button class="sw' + (A.testo.scortaStato().acceso ? ' on' : '') + '" data-a="testi-scorta" role="switch" aria-checked="' + !!A.testo.scortaStato().acceso + '" aria-label="Testi per il karaoke senza rete"></button></div>' : '') +
     (A.scarica.D.coda.length ? '<button class="pulsante" data-a="dl-ferma">' + ic('close') + 'Ferma i download</button>' : '') +
-    (A.lib.saved.size ? '<button class="pulsante rosso" data-a="dl-cancella">' + ic('trash') + 'Cancella i brani scaricati</button>' : '') +
+    (scaricatiMac() ? '<button class="pulsante rosso" data-a="dl-cancella">' + ic('trash') + 'Cancella i brani scaricati</button>' : '') +
     (tr.length ? bottoni(l) : '') + '<div class="vl" id="vlS"></div>';
 };
+// i brani propri del telefono (dal disco) non si contano tra quelli che «Cancella» toglie
+const scaricatiMac = () => { let n = 0; for (const id of A.lib.saved) { const t = A.lib.T.get(id); if (t && t.remote) n++; } return n; };
+const bottoneDisco = () => (A.disco ? '<button class="pulsante" data-a="disco-scegli">' + ic('plus') + 'Aggiungi dal disco</button>' : '');
+function statoDisco() {
+  if (!A.disco) return '';
+  const s = A.disco.stato(), R = s.esito, r = [];
+  if (s.gira) return '<div class="box"><p><b>Copio dal disco: ' + num(Math.min(s.fatti + 1, s.tot)) + ' di ' + num(s.tot) + '</b> · «' + esc(s.ora) + '»</p>' +
+    '<p>Non staccare il disco e lascia l\'app aperta.</p></div><button class="pulsante" data-a="disco-ferma">' + ic('close') + 'Ferma la copia</button>';
+  if (!R) return '<p class="sotto-lt">Collega il disco e scegli i brani: restano nell\'app, senza Mac e senza rete.</p>';
+  const n = R.nuovi + R.agganciati;
+  r.push('<p><b>' + (n ? nBrani(n) + (n === 1 ? ' copiato' : ' copiati') + ' sul telefono.' : 'Nessun brano nuovo.') + '</b>' + (R.gia ? ' ' + nBrani(R.gia) + (R.gia === 1 ? ' c\'era già.' : ' c\'erano già.') : '') + '</p>');
+  if (R.perche === 'pieno') r.push('<p>Lo spazio sul telefono è finito: ' + nBrani(R.restano) + ' da copiare. Libera spazio e sceglili di nuovo.</p>');
+  else if (R.perche === 'disco') r.push('<p>Il disco non si legge più: è collegato? ' + nBrani(R.restano) + ' da copiare: sceglili di nuovo, quelli già copiati si saltano.</p>');
+  else if (R.perche === 'fermato') r.push('<p>Copia fermata: ' + nBrani(R.restano) + ' da copiare.</p>');
+  R.no.slice(0, 5).forEach(x => r.push('<p>«' + esc(x.nome) + '»: ' + esc(x.perche) + '.</p>'));
+  if (R.no.length > 5) r.push('<p>E altri ' + num(R.no.length - 5) + ' non copiati.</p>');
+  if (R.perche !== 'disco') r.push('<p>Ora puoi staccare il disco.</p>');
+  return '<div class="box">' + r.join('') + '</div>';
+}
 function statoDownload() {
   const s = A.scarica.stato(), t = s.ora && A.lib.brano(s.ora), r = [];
   if (s.coda) r.push('<p><b>In coda: ' + nBrani(s.coda) + '</b>' + (t ? ' · adesso «' + esc(t.title) + '»' : '') + '</p>');
@@ -558,7 +578,24 @@ AZ.dissolvenza = () => { const on = !A.dissolvenza.accesa(); A.dissolvenza.scegl
 AZ['dl-tutto'] = () => { const on = !A.scarica.D.tutto; A.scarica.scegliTutto(on); toast(on ? 'Scarico tutta la musica su questo dispositivo' : 'Scarico solo i brani che scegli'); render(true); };
 AZ['dl-ferma'] = () => { const n = A.scarica.ferma(); toast('Download fermati' + (n ? ': ' + nBrani(n) + ' tolti dalla coda' : '') + '. Quelli scaricati restano'); render(true); };
 AZ['dl-cancella'] = () => scheda('<div class="sh-t"><span class="tx"><b>Cancellare i brani scaricati?</b><span>Si libera lo spazio del telefono; i brani restano sul Mac e suonano quando risponde. I download si fermano.</span></span></div>',
-  [{t: 'Cancella ' + nBrani(A.lib.saved.size), i: 'trash', rosso: true, f: () => A.scarica.cancella().then(n => { toast(nBrani(n) + ' cancellati dal telefono'); render(true); })}]);
+  [{t: 'Cancella ' + nBrani(scaricatiMac()), i: 'trash', rosso: true, f: () => A.scarica.cancella().then(n => { toast(nBrani(n) + ' cancellati dal telefono'); render(true); })}]);
+let discoIn = null;   // la scelta dei file di iOS: File → Sfoglia → il disco
+AZ['disco-scegli'] = () => {
+  if (!discoIn) {
+    discoIn = D.createElement('input');
+    discoIn.id = 'discoIn'; discoIn.type = 'file'; discoIn.multiple = true; discoIn.accept = A.disco.accetta; discoIn.hidden = true;
+    discoIn.addEventListener('change', () => {
+      const l = Array.from(discoIn.files || []);
+      if (!l.length) return;
+      if (pagina().p !== 'scaricati') vai({p: 'scaricati'});
+      A.disco.aggiungi(l).then(R => { if (R) toast(R.nuovi + R.agganciati ? nBrani(R.nuovi + R.agganciati) + ' dal disco sul telefono' : 'Nessun brano nuovo dal disco'); });
+    });
+    D.body.appendChild(discoIn);
+  }
+  if (!A.disco.stato().gira) discoIn.value = '';   // la stessa scelta si può rifare (mai mentre copia: i file servono ancora)
+  discoIn.click();
+};
+AZ['disco-ferma'] = () => A.disco.ferma();
 AZ['copia-diario'] = () => {
   const testo = JSON.stringify({dispositivo: A.dispositivo.DEV.nome, stato: M().stato(), diario: A.diarioUltime(150)}, (k, v) => (k === 'coda' || k === 'orig' ? undefined : v), 1);
   try { G.navigator.clipboard.writeText(testo).then(() => toast('Diario copiato'), () => toast('Non riesco a copiarlo')); } catch (e) { toast('Non riesco a copiarlo'); }
@@ -647,6 +684,12 @@ function menuBranoId(id, L, i) {
     if (A.lib.saved.has(id)) voci.push({t: 'Togli dal telefono', sotto: 'Resta sul Mac; non si riscarica da solo', i: 'trash', f: () => A.scarica.togli([id]).then(() => { toast('Tolto dal telefono'); presto(50); })});
     else if (!A.lib.sulTelefono(id)) voci.push({t: 'Scarica sul telefono', i: 'down', f: () => { A.scarica.metti([id], {davanti: true}); toast(A.mac.su ? 'Lo scarico adesso' : 'Lo scarico quando il Mac risponde'); }});
   }
+  if (A.disco && !t.remote && !t.ext) voci.push({t: 'Elimina dal telefono', sotto: 'Aggiunto dal disco: non è sul Mac', i: 'trash', rosso: true, f: () =>
+    scheda('<div class="sh-t"><span class="tx"><b>Eliminare «' + esc(t.title) + '»?</b><span>Il file sul disco resta dov\'è: puoi aggiungerlo di nuovo.</span></span></div>',
+      [{t: 'Elimina', i: 'trash', rosso: true, f: () => {
+        if (M().stato().id === id) { toast('Sta suonando: passa a un altro brano, poi eliminalo'); return; }
+        A.disco.elimina(id).then(() => { toast('Eliminato dal telefono'); presto(50); }, () => toast('Non riesco a eliminarlo'));
+      }}])});
   if (!t.ext) {   // le stesse chiavi di A.lib.gruppi()
     const ka = A.low(t.compilation ? 'Artisti vari' : A.lib.artistaDi(t)) + '|' + A.low(t.album || 'Album sconosciuto');
     if (g.perAlbum.has(ka)) voci.push({t: 'Vai all\'album', i: 'album', f: () => vai({p: 'album', k: ka})});
@@ -950,6 +993,7 @@ function avvia() {
   A.su('copertina', () => { clearTimeout(covT); covT = setTimeout(() => { ridisegnaV(); NP.cop = ''; disegnaLettore(); }, 250); });
   let dlT = 0;
   A.su('download', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
+  A.su('disco', () => { if (D.hidden) { daRifare = true; return; } const x = $('discoBox'); if (x) x.innerHTML = statoDisco(); });
   A.su('testi', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
   A.su('modulo', k => { if (k) { chiudiLettore(); guardia(); } });
   D.addEventListener('visibilitychange', () => { if (!D.hidden) { if (daRifare) render(true); disegnaLettore(); pillola(); } });

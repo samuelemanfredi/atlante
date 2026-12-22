@@ -154,6 +154,7 @@ Non torna il «mix a tempo» (la dissolvenza allineata ai battiti, BPM): serviva
 | `app/rete.js` | richieste con tempo massimo, Mac e cloud (gettone, brani disponibili, «cloud giù»), le fonti di un brano |
 | `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca; il file sul telefono con la dissolvenza scritta |
 | `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3; Mac spento: dal cloud, poi sostituiti dal file del Mac) |
+| `app/disco.js` | «Aggiungi dal disco»: brani scelti dall'app File (un disco collegato al telefono) e copiati nell'app, senza Mac né rete; quelli del catalogo si agganciano al loro brano |
 | `app/liste.js` | playlist, preferiti, sincronizzazione con l'account, playlist del Mac e di Atlante |
 | `app/testo.js` | testo sincronizzato; karaoke senza Mac (scorta, tag del file, LRCLIB dal telefono) |
 | `app/telecomando.js` | stato, comandi, telecomando, diario al Mac e al cloud, ascolti |

@@ -216,6 +216,12 @@ async function togli(ids) {   // «Rimuovi dal telefono»: non torna da solo
   ls.set('am-tolti', Array.from(D.tolti)); salva();
   A.lib.cambiata(); A.emetti('download');
 }
+// il file di questo brano è arrivato dal disco (disco.js): non si scarica più, né si sostituisce
+function dalDisco(id) {
+  D.tolti.delete(id); D.auto.delete(id); D.daCloud.delete(id);
+  const k = D.coda.indexOf(id); if (k >= 0) D.coda.splice(k, 1);
+  ls.set('am-tolti', Array.from(D.tolti)); salva();
+}
 // «Ferma i download»: la coda si svuota (anche i «Scarica» toccati a mano) e «Scarica tutta la musica» si spegne
 function ferma() {
   const n = D.coda.length;
@@ -245,7 +251,7 @@ A.su('cloud', () => { if (!A.mac.su) { tutto(); gira(); } });
 // il Mac di nuovo collegato: la coda riparte subito (prima aspettava di riaprire l'app)
 A.su('mac', su => { if (su) setTimeout(gira, 1000); });
 
-A.scarica = {ordina, tutto, metti, scegliTutto, tieni, prossimi, gira, togli, ferma, cancella, D,
+A.scarica = {ordina, tutto, metti, scegliTutto, tieni, prossimi, gira, togli, ferma, cancella, dalDisco, D,
   stato: () => ({coda: D.coda.length, ora: D.ora, attesa: D.attesa, disco: D.disco, tutto: D.tutto, pieno: pieno(), fatti: D.fatti,
     cloud: !A.mac.su && cloudSu(), dalCloud: !A.mac.su && cloudSu() ? D.coda.filter(x => { const t = T().get(x); return t && A.cloudHa(t.sid); }).length : 0,
     daCloud: D.daCloud.size})};
