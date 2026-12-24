@@ -1,5 +1,6 @@
 // Atlante Musica: copia offline dell'app (la musica è salvata a parte, in IndexedDB).
 // v9 (09/12/2026): la nuova app, con i suoi script in app/ (ognuno con la versione nell'indirizzo, app/x.js?v=…)
+// 24/12/2026: con il Mac che non risponde, le versioni nuove arrivano dalla copia dell'app su GitHub (SPECCHIO, più giù)
 const CACHE = 'atlante-musica-v9';
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png?v=2', './icon-512.png?v=2', './icon-maskable-512.png?v=2', './apple-touch-icon.png?v=2'];
 // moduli della scheda Altro: si mettono in copia uno per uno (se uno manca, gli altri restano)
@@ -19,10 +20,12 @@ const ATTESA_MODULI = 2500;   // e un modulo (x/…) entro 2,5 s, se ce n'è la 
    LA COPIA OFFLINE È SEMPRE COMPLETA: una pagina nuova entra nella copia solo dopo che ci sono entrati tutti i suoi script
    (se uno non arriva resta la pagina di prima, con i suoi). Poi le versioni vecchie degli script si tolgono */
 const scriptDi = html => { const L = [], re = /<script src="(app\/[a-z]+\.js\?v=[0-9a-f]{10})"/g; let m; while ((m = re.exec(html))) L.push(new URL(m[1], self.registration.scope).href); return L; };
-async function conScript(c, html) {
+// gli script mancanti dal Mac, o dalla copia su GitHub (specchio: vero)
+async function conScript(c, html, specchio) {
   const L = scriptDi(html);
   await Promise.all(L.map(async u => {
     if (await c.match(u)) return;
+    if (specchio) { await c.put(u, await dalloSpecchio(u)); return; }
     const res = await fetch(new Request(u, {cache:'reload'}));
     if (!res.ok) throw new Error('script ' + u + ': ' + res.status);
     await c.put(u, res);
@@ -33,11 +36,65 @@ async function viaVecchi(c, tieni) {
   const s = new Set(tieni);
   for (const k of await c.keys()) if (/\/app\/[a-z]+\.js$/.test(new URL(k.url).pathname) && !s.has(k.url)) await c.delete(k);
 }
-async function mettiPagina(html) {
-  const c = await caches.open(CACHE), L = await conScript(c, html);
-  await c.put('./index.html', new Response(html, {headers:{'Content-Type':'text/html; charset=utf-8'}}));
+// le pagine nella copia (l'app e i moduli dalla copia su GitHub) con le stesse protezioni che mette il Mac: non si aprono
+// dentro un altro sito
+const PAGINA = {'Content-Type':'text/html; charset=utf-8', 'X-Frame-Options':'SAMEORIGIN', 'Content-Security-Policy':"frame-ancestors 'self'"};
+async function mettiPagina(html, specchio) {
+  const c = await caches.open(CACHE), L = await conScript(c, html, specchio);
+  await c.put('./index.html', new Response(html, {headers:PAGINA}));
   await viaVecchi(c, L);
 }
+// la copia offline si cambia una volta per volta: il Mac e la copia su GitHub insieme si toglierebbero gli script a vicenda
+let coda = Promise.resolve();
+function inCoda(f) { const p = coda.then(f); coda = p.catch(() => {}); return p; }
+
+/* ---------- la copia su GitHub (24/12/2026, «Non posso tenere il Mac acceso e raggiungibile») ----------
+   GitHub Pages pubblica lo stesso ramo main da cui il Mac si aggiorna da solo (aggiorna.sh): è la stessa app. Quando il
+   Mac non dà la pagina (spento, fuori rete, server fermo: nessuna risposta buona entro ATTESA_SPECCHIO), o quando l'app
+   lo chiede perché il Mac non risponde (messaggio «specchio», ogni 30 minuti), la pagina e i suoi script si prendono da
+   lì e vanno nella copia offline con gli indirizzi del Mac, come se li avesse dati lui: la versione nuova si apre al
+   prossimo avvio, o subito se l'app è ferma (messaggio «versione-nuova», avvio.js). Si rinnovano anche i moduli (x/…)
+   già nella copia: quelli che il Mac non dà a un account non ci sono e non si aggiungono. La copia offline resta sempre
+   completa: la pagina entra solo dopo tutti i suoi script, e una pagina che non sembra l'app (meno di 5 script) non entra.
+   Al più ogni OGNI_SPECCHIO. Quando il Mac risponde resta il primo: la sua pagina prende il posto di questa.
+   Solo sw.js non può arrivare da lì (il browser lo prende solo dal Mac). A GitHub non va nessun biscotto né credenziale,
+   e un rimando altrove si rifiuta */
+const SPECCHIO = 'https://samuelemanfredi.github.io/atlante/musica/';
+const ATTESA_SPECCHIO = 10000, OGNI_SPECCHIO = 10 * 60000, LIMITE_SPECCHIO = 20000;
+const TIPI = [[/\.html$/, /^text\/html/i, PAGINA], [/\.css$/, /^text\/css/i, {'Content-Type':'text/css; charset=utf-8'}],
+  [/\.js$/, /javascript/i, {'Content-Type':'text/javascript; charset=utf-8'}]];
+// un file dell'app (indirizzo del Mac, nella cartella dell'app) preso dalla copia su GitHub, pronto per la copia offline
+async function dalloSpecchio(u) {
+  const base = self.registration.scope, p = new URL(u).pathname, t = TIPI.find(x => x[0].test(p));
+  if (u.indexOf(base) !== 0 || !t) throw new Error('non è un file dell\'app: ' + u);
+  const ac = new AbortController(), tm = setTimeout(() => ac.abort(), LIMITE_SPECCHIO);
+  try {
+    const res = await fetch(SPECCHIO + u.slice(base.length), {credentials:'omit', cache:'no-cache', redirect:'error', signal:ac.signal});
+    if (!res.ok || !t[1].test(res.headers.get('content-type') || '')) throw new Error('copia su GitHub: ' + p + ': ' + res.status);
+    return new Response(await res.text(), {headers:t[2]});
+  } finally { clearTimeout(tm); }
+}
+async function daSpecchio() {
+  const c = await caches.open(CACHE), base = self.registration.scope;
+  const html = await (await dalloSpecchio(new URL('./index.html', base).href)).text();
+  if (scriptDi(html).length < 5) throw new Error('la copia su GitHub non è l\'app');
+  const prima = await c.match('./index.html'), nuova = !prima || (await prima.text()) !== html;
+  await mettiPagina(html, true);
+  // i moduli già nella copia, uno per uno: se uno non arriva resta quello di prima
+  const x = new URL('./x/', base).pathname;
+  for (const k of await c.keys()) {
+    if (new URL(k.url).pathname.indexOf(x) !== 0) continue;
+    try { await c.put(k, await dalloSpecchio(k.url)); } catch (e) { }
+  }
+  if (nuova) for (const w of await self.clients.matchAll({type:'window'})) if (w.frameType !== 'nested') w.postMessage({tipo:'versione-nuova'});
+}
+let specchioA = 0;
+function provaSpecchio() {
+  if (Date.now() - specchioA < OGNI_SPECCHIO) return Promise.resolve();
+  specchioA = Date.now();
+  return inCoda(daSpecchio).catch(() => {});
+}
+self.addEventListener('message', e => { if (e.data && e.data.tipo === 'specchio') e.waitUntil(provaSpecchio()); });
 // 'reload': la copia offline si prende dal Mac, non da una vecchia copia nella cache del browser
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, {cache:'reload'})))
   .then(() => c.match('./index.html')).then(r => r.text()).then(html => conScript(c, html))
@@ -81,7 +138,12 @@ self.addEventListener('fetch', e => {
     const net = fetch(req);
     // una risposta che non è la pagina (errore del Mac, 502 di tailscale serve con il server della musica fermo) non è l'app
     const buona = res => res.ok && /text\/html/i.test(res.headers.get('content-type') || '');
-    e.waitUntil(net.then(res => { if (buona(res) && !res.redirected) return res.clone().text().then(mettiPagina); }).catch(() => {}));
+    e.waitUntil(net.then(res => { if (buona(res) && !res.redirected) return res.clone().text().then(html => inCoda(() => mettiPagina(html))); }).catch(() => {}));
+    // il Mac non dà l'app (spento, fuori rete, server fermo, niente entro ATTESA_SPECCHIO): la versione nuova, se c'è, dalla
+    // copia su GitHub. La password (401/403) e i rimandi sono il Mac che risponde
+    const risponde = res => buona(res) || res.type === 'opaqueredirect' || res.redirected || res.status === 401 || res.status === 403;
+    e.waitUntil(Promise.race([net.then(risponde, () => false), new Promise(ok => setTimeout(() => ok(false), ATTESA_SPECCHIO))])
+      .then(si => si || provaSpecchio()));
     const copia = () => caches.match('./index.html').then(hit => hit || net);
     e.respondWith(new Promise(ok => {
       let fatto = false;

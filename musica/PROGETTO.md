@@ -133,9 +133,9 @@ trovi». E: «Fallo cercare anche su mp3juice».
   file del Mac (come i brani presi dal cloud). Se no il brano va nell'elenco condiviso: lo scarica il Mac appena si
   accende, e arriva sul telefono da solo. Quando il cloud non può cercare (in produzione: sotto), il telefono cerca nel
   catalogo di Apple Music (`condivisi.catalogo`): nomi, album, durate e copertine, lo stesso brano su due album una
-  volta sola. Il brano scelto entra nell'elenco come `it:<numero>` e lo scarica il Mac, cercando artista, titolo e
-  durata su YouTube Music (come i brani dal disco degli altri). Se nemmeno l'elenco lo prende, lo dice: «lo scarica il
-  Mac» non sarebbe vero.
+  volta sola. Il brano scelto entra nell'elenco come `it:<numero>`; con il Mac acceso lo scarica il Mac, cercando
+  artista, titolo e durata su YouTube Music (come i brani dal disco degli altri); con il Mac spento arriva direttamente
+  sul telefono (sotto, «Il Mac spento»). Se nemmeno l'elenco lo prende, lo dice: «lo scarica il Mac» non sarebbe vero.
 - **Perché mp3juice dal cloud non basta (provato in produzione il 24/12/2026).** La pagina di mp3juice dà due gettoni
   firmati da nginx (secure_link) e legati all'indirizzo che l'ha aperta. Da Cloudflare ogni richiesta può uscire da un
   indirizzo diverso, e la ricerca e il convertitore rispondono 403. Dal Mac funziona: l'indirizzo di casa non cambia.
@@ -145,8 +145,8 @@ trovi». E: «Fallo cercare anche su mp3juice».
   403, o oltre 6 s, per un'ora il cloud non lo chiede più e risponde subito «non accetta». Il catalogo di Apple lo
   chiede il telefono, non il cloud: Apple limita le richieste per indirizzo, e quelli di Cloudflare li usano tutti (da
   un indirizzo di un centro dati, alla seconda richiesta: 403).
-  Sul telefono, per un'ora, «da internet non si può» (`am-cond-rete-no`): la ricerca va dritta al catalogo, i brani
-  toccati dicono che li prende il Mac, e l'elenco condiviso va avanti lo stesso.
+  Sul telefono, dopo un errore del file, per 15 minuti i brani non si prendono da soli (`am-cond-rete-no`), ma uno
+  toccato si prova lo stesso; una ricerca che non risponde si salta per 10 minuti (sotto, «Il Mac spento»).
 - **Un elenco solo.** I brani della libreria del Mac sono già di tutti. Quelli che sono solo su un dispositivo vanno
   nell'elenco condiviso del cloud (`condivisi`, vedi `x/CONTRATTO.md`): gli altri dispositivi li vedono subito in
   libreria, con la nuvola finché non arrivano. Lo stesso id dappertutto: `d<h>` (dal disco, come «Aggiungi dal
@@ -162,6 +162,40 @@ trovi». E: «Fallo cercare anche su mp3juice».
 - **Togliere.** «Elimina» su un brano solo del telefono lo toglie dall'elenco di tutti; tolto da un altro dispositivo,
   esce anche da qui. Mai però: un brano che il cloud ha rifiutato (pieno, non valido) — resta sul telefono e si
   riprova il giorno dopo; un brano che il Mac ha già nella libreria; e un elenco arrivato vuoto non toglie niente.
+
+## Il Mac spento: tutto direttamente sul telefono (24/12/2026)
+
+Samuele: «"Mac non risponde: ricerca, ascolto e download funzionano solo con il Mac acceso." Non posso tenere il mac
+acceso e raggiungibile, mi serve scaricare tutto in locale direttamente.»
+
+- **La ricerca**, in quest'ordine (`condivisi.trova`): il cloud, che cerca su YouTube Music attraverso Piped (prima
+  fonte del Worker, poi mp3juice e YouTube: vedi `atlante-server`); se il cloud non può (giù, o nessuna fonte gli
+  risponde), il telefono chiede lui a YouTube Music attraverso Piped (`condivisi.pipedQui`: due istanze, prima le
+  canzoni poi i video, le stesse regole del Worker: niente dirette né Shorts, «- Topic» e VEVO tolti, le censurate
+  segnate e in fondo); se nemmeno così, il catalogo di Apple Music. Una fonte che non risponde si salta per 10 minuti.
+- **Il file arriva sul telefono, sempre dal cloud** (il convertitore di riserva del Worker, provato in produzione il
+  24/12/2026 da un centro dati negli Stati Uniti: MP3 di 7 MB e 5,9 MB). Anche un brano scelto dal catalogo di Apple, o
+  un brano dell'elenco condiviso che è solo su un altro dispositivo: si cerca per artista e titolo su YouTube Music, e
+  si prende il video con la durata più vicina entro 5 s, mai la versione censurata (`condivisi.videoDi`). Solo se il
+  cloud non dà il file il brano va nell'elenco e lo scarica il Mac quando si accende; dopo un errore del file, per 15
+  minuti i brani non si prendono da soli, ma uno toccato si prova lo stesso.
+- **L'ascolto prima di scaricare** (`AM.anteprimaRete`): i brani del catalogo di Apple con la loro anteprima di 30 s
+  (subito, nel tocco: iOS vuole il tocco per suonare; solo da `audio-ssl.itunes.apple.com`); gli altri con il file
+  dal cloud tenuto in memoria (un indirizzo `blob:`, che `libreria.esterno` accetta solo così): se poi lo scarichi, non
+  si riprende. Un ascolto in memoria non si mette nei preferiti (non è un brano della libreria). L'indirizzo di prima
+  si libera dopo 30 s.
+- **Gli aggiornamenti dell'app senza il Mac** (`sw.js`): GitHub Pages pubblica la stessa app (il ramo main da cui il
+  Mac si aggiorna). Quando il Mac non dà la pagina entro 10 s (o risponde con un errore suo), o quando l'app lo chiede
+  perché il Mac non risponde (ogni 30 minuti), la pagina e i suoi script si prendono da lì e vanno nella copia offline
+  con gli indirizzi del Mac; si rinnovano anche i moduli già nella copia. La copia resta sempre completa (la pagina
+  entra dopo tutti i suoi script; una pagina con meno di 5 script, un file del tipo sbagliato, un rimando altrove o
+  nessuna risposta entro 20 s non toccano niente), una volta per volta con le pagine del Mac, al più ogni 10 minuti,
+  senza biscotti verso GitHub. Poi l'app si ricarica da sola come quando la dà il Mac: solo se la musica non serve.
+  Con il Mac acceso (anche se chiede la password) GitHub non si chiede mai: il Mac resta il primo.
+- **I limiti, detti chiari.** `sw.js` stesso arriva solo dal Mac (il browser lo prende solo da lì): questa versione
+  arriva sul telefono la prima volta che l'app si apre con il Mac raggiungibile, una volta sola; poi le versioni nuove
+  arrivano anche da GitHub. Le istanze di Piped sono di volontari: se cadono entrambe resta il catalogo di Apple (e il
+  file si cerca per nome). YouTube dal cloud va e viene (403, oppure oltre 6 s): per questo prima Piped.
 
 ## Telecomando tra dispositivi (app/telecomando.js)
 
@@ -205,14 +239,14 @@ trovi». E: «Fallo cercare anche su mp3juice».
 | `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca; il file sul telefono con la dissolvenza scritta |
 | `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3; Mac spento: dal cloud, poi sostituiti dal file del Mac) |
 | `app/disco.js` | «Aggiungi dal disco»: brani scelti dall'app File (un disco collegato al telefono) e copiati nell'app, senza Mac né rete; quelli del catalogo si agganciano al loro brano |
-| `app/condivisi.js` | l'elenco condiviso (una libreria sola su tutti i dispositivi) e, con il Mac spento, i brani da internet attraverso il cloud (mp3juice) |
+| `app/condivisi.js` | l'elenco condiviso (una libreria sola su tutti i dispositivi) e, con il Mac spento, ricerca (cloud, YouTube Music dal telefono, catalogo di Apple), ascolto e brani da internet direttamente sul telefono |
 | `app/liste.js` | playlist, preferiti, sincronizzazione con l'account, playlist del Mac e di Atlante |
 | `app/testo.js` | testo sincronizzato; karaoke senza Mac (scorta, tag del file, LRCLIB dal telefono) |
 | `app/telecomando.js` | stato, comandi, telecomando, diario al Mac e al cloud, ascolti |
 | `app/moduli.js` | scheda «Altro», moduli in riquadro, `window.AM`, chiamate, posizione |
 | `app/ui.js` | interfaccia: Libreria, Cerca, Altro, lettore, coda, schede, timer, interruttore della dissolvenza |
-| `app/avvio.js` | avvio, aggiornamento da solo, service worker |
-| `sw.js` | copia offline: la pagina con tutti i suoi script, i moduli, le notifiche |
+| `app/avvio.js` | avvio, aggiornamento da solo (dal Mac, o dalla copia su GitHub con il Mac spento), service worker |
+| `sw.js` | copia offline: la pagina con tutti i suoi script, i moduli, le notifiche; con il Mac spento le versioni nuove dalla copia su GitHub |
 | `server/versione_app.py` | la versione degli script negli indirizzi di `index.html` (`--scrivi` dopo ogni modifica di `app/`) |
 
 ## Le prove
@@ -233,7 +267,13 @@ trovi». E: «Fallo cercare anche su mp3juice».
   un'altra app, l'interruttore, le guardie, un file che non si lascia leggere); una libreria sola (i miei brani
   nell'elenco, quelli degli altri dispositivi da internet attraverso il cloud, agganciati poi al brano del Mac con
   preferito e playlist, il rifiutato che resta, tolti da un dispositivo e da tutti); il karaoke dei brani solo del
-  telefono. Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
+  telefono; il Mac spento (ricerca dal cloud, da YouTube Music dal telefono e dal catalogo di Apple, il brano scelto o
+  dell'elenco che arriva sul telefono cercato per nome, l'ascolto prima di scaricare, la versione nuova da GitHub
+  aperta solo quando la musica non serve). Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
+- `server/test_specchio.js`: `sw.js` com'è su un telefono finto, per la copia su GitHub: con il Mac che non risponde o
+  dà un errore suo la versione nuova entra completa e con gli indirizzi del Mac (i moduli già nella copia rinnovati,
+  nessuno aggiunto), l'app lo sa; una copia sbagliata non tocca niente e la volta dopo, sistemata, arriva; al più ogni
+  10 minuti; con il Mac acceso o che chiede la password mai; il Mac e GitHub insieme una volta per volta.
 - `server/test_sicurezza.js` e `server/test_condividi.js`: i pezzi dell'app uno per uno (copertine, nomi da fuori,
   gettone delle chiamate, indirizzo, controllo remoto solo verso Atlante Accessi, «Condividi l'app», copia offline).
 - Le prove girano sul Mac prima di ogni aggiornamento (`aggiorna.sh` → `test_extra.py`, con JavaScriptCore): se una

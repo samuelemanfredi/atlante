@@ -61,23 +61,34 @@ function salvaPunto(m) {
    Sull'iPhone l'app torna dal sottofondo senza ricaricarsi e può restare per giorni alla versione vecchia. Al ritorno a
    schermo (e ogni 30 minuti) chiede al Mac la data di index.html (che cambia a ogni versione: gli script hanno la
    versione nel nome): se è cambiata si ricarica, MA SOLO SE LA MUSICA NON È VOLUTA, non c'è un modulo o una chiamata
-   aperti e l'app è a schermo. Coda, punto e download riprendono da soli. */
+   aperti e l'app è a schermo. Coda, punto e download riprendono da soli.
+   Con il Mac che non risponde (24/12/2026) la versione nuova viene dalla copia dell'app su GitHub: la chiede il service
+   worker (messaggio «specchio»), e quando l'ha messa nella copia offline lo dice («versione-nuova»): stessa regola. */
 const VER = {v: '', nuova: false};
+// '' = il Mac ha risposto senza la data (la password, un errore suo); null = il Mac non risponde (spento, fuori rete, o
+// tailscale serve con il server della musica fermo: 502)
 async function versione() {
   if (!A.servito()) return '';
+  const c = new AbortController(), tm = setTimeout(() => c.abort(), 15000);   // un Mac spento può non rispondere per minuti
   try {
-    const r = await fetch('index.html', {method: 'HEAD', cache: 'no-store'});
+    const r = await fetch('index.html', {method: 'HEAD', cache: 'no-store', signal: c.signal});
+    if (r.status >= 500) return null;
     return r.ok ? (r.headers.get('last-modified') || '') + '|' + (r.headers.get('content-length') || '') : '';
-  } catch (e) { return ''; }
+  } catch (e) { return null; } finally { clearTimeout(tm); }
 }
 async function controllaVersione() {
   const v = await versione();
+  if (v === null) { specchio(); return; }
   if (!v) return;
   if (!VER.v) { VER.v = v; return; }
   if (v === VER.v) return;
   VER.nuova = true;
   try { N.serviceWorker.getRegistration().then(r => r && r.update()).catch(() => { }); } catch (e) { }
   aggiorna();
+}
+// il Mac non risponde: il service worker guarda se nella copia dell'app su GitHub c'è una versione nuova (sw.js)
+function specchio() {
+  try { const c = A.servito() && N.serviceWorker && N.serviceWorker.controller; if (c) c.postMessage({tipo: 'specchio'}); } catch (e) { }
 }
 function aggiorna() {
   if (!VER.nuova || D.hidden) return;
@@ -229,6 +240,10 @@ async function avvia() {
   setInterval(controllaVersione, 30 * 60000);
   // la copia offline dell'app (la musica è salvata a parte, in IndexedDB)
   if (A.servito() && N.serviceWorker) { try { N.serviceWorker.register('sw.js'); } catch (e) { } }
+  // una versione nuova presa dalla copia su GitHub con il Mac spento (sw.js): come quando la dà il Mac
+  try {
+    if (N.serviceWorker) N.serviceWorker.addEventListener('message', e => { if (e.data && e.data.tipo === 'versione-nuova') { VER.nuova = true; aggiorna(); } });
+  } catch (e) { }
 
   // modulo chiesto dall'indirizzo (?x=video&url=… da Condividi e Comandi Rapidi, ?x=chat&c=… dalle notifiche)
   await passo('indirizzo', () => {

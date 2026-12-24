@@ -239,10 +239,25 @@ const AM = G.AM = {
     if (L.length) A.scarica.metti(L, {davanti:true});
     return L.length;
   },
-  // con il Mac spento: la ricerca su mp3juice e il brano scelto, attraverso il cloud, direttamente sul telefono
+  // con il Mac spento: la ricerca e il brano scelto, direttamente sul telefono (condivisi.js: il cloud cerca su YouTube
+  // Music e dà il file; se il cloud non può cercare, YouTube Music o il catalogo di Apple Music dal telefono)
   cloudOk() { return !!(A.condivisi && A.cloudPronto() && !A.cloudGiu() && IO.ruolo !== 'invitato'); },
-  cercaRete(q) { return A.condivisi.trova(q); },   // mp3juice dal cloud o, se il cloud non può, il catalogo di Apple Music
+  // perché no: 'invitato' (con il Mac spento cerca e scarica solo Samuele), 'senza' (il telefono non ha ancora il gettone
+  // del cloud: lo prende dal Mac), 'giu' (il cloud adesso non risponde), '' (si può)
+  cloudNo() { return IO.ruolo === 'invitato' ? 'invitato' : !A.condivisi || !A.cloudPronto() ? 'senza' : A.cloudGiu() ? 'giu' : ''; },
+  cercaRete(q) { return A.condivisi.trova(q); },
   scaricaRete(r) { return A.condivisi.scarica(r); },
+  // l'ascolto prima di scaricare, come un brano di passaggio: l'anteprima di Apple subito (nel tocco), il file dal cloud
+  // quando è arrivato (i lettori li ha già sbloccati il tocco che ha aperto il modulo)
+  anteprimaRete(r) {
+    const suona = url => {
+      const id = r.fonte === 'it' ? 'it:' + r.id : r.fonte === 'sc' ? String(r.id) : 'yt:' + r.id;
+      AM.playExternal([{id, url, title:r.titolo || 'Anteprima', artist:r.artista || '', album:r.album || '', cover:r.copertina || ''}], 0, 'Anteprima da internet');
+      return true;
+    };
+    if (r && r.fonte === 'it') { try { return Promise.resolve(suona(A.condivisi.anteprimaApple(r))); } catch (e) { return Promise.reject(e); } }
+    return A.condivisi.anteprima(r).then(suona);
+  },
   // l'editor dell'interfaccia non c'è più (PROGETTO.md): la Gestione lo dice invece di non fare niente
   interfaccia() { toast('L\'interfaccia di Atlante Musica è nuova e uguale per tutti: non si modifica più da qui'); },
   interfacciaRicarica() { },

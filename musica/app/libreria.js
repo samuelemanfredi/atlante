@@ -272,8 +272,8 @@ function cerca(q, max) {
 }
 
 /* ---------- brani di passaggio (dai moduli: podcast, audiolibri, video) ---------- */
-function esterno(x) {   // {id, url, title, artist, album, cover, parlato}
-  if (!x || !x.id || !/^https?:\/\//i.test(x.url || '')) return null;
+function esterno(x) {   // {id, url, title, artist, album, cover, parlato}; url anche blob: (l'ascolto dal cloud, condivisi.js)
+  if (!x || !x.id || !/^(?:https?:\/\/|blob:)/i.test(x.url || '')) return null;
   const id = String(x.id).indexOf('x:') === 0 ? String(x.id) : 'x:' + x.id;
   const t = {id, ext: true, url: x.url, title: x.title || 'Senza titolo', artist: x.artist || '', album: x.album || '',
     cover: x.cover && /^https?:\/\//i.test(x.cover) ? x.cover : null, parlato: x.parlato !== false, fav: EXT.has(id) && EXT.get(id).fav};

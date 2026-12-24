@@ -218,6 +218,10 @@ function prove(app, modulo, fatte, errori) {
     // i brani di passaggio dei moduli (podcast, audiolibri, video): indirizzo e copertina solo web
     eq(L.esterno({id:'p1', url:'javascript:alert(1)'}), null, 'brano di passaggio: indirizzo javascript:');
     eq(L.esterno({id:'p1', url:'data:audio/mpeg;base64,AAAA'}), null, 'brano di passaggio: indirizzo data:');
+    // l'ascolto dal cloud con il Mac spento (condivisi.js): un file in memoria, blob: di questa pagina
+    const e0 = L.esterno({id:'yt:CanzoneUno1', url:'blob:https://mac.esempio/7', title:'Ascolto'});
+    vero(e0 && e0.id === 'x:yt:CanzoneUno1' && e0.url === 'blob:https://mac.esempio/7', 'brano di passaggio: indirizzo blob: ' + JSON.stringify(e0));
+    eq(L.esterno({id:'p1', url:' blob:https://mac.esempio/7'}), null, 'brano di passaggio: indirizzo che non comincia con blob:');
     const e1 = L.esterno({id:'p1', url:'https://feed.esempio/e.mp3', cover:'javascript:alert(1)'});
     vero(e1 && e1.id === 'x:p1' && e1.cover === null, 'brano di passaggio: copertina javascript: ' + JSON.stringify(e1));
     eq(L.esterno({id:'p2', url:'https://feed.esempio/e.mp3', cover:'data:image/svg+xml,<svg onload=alert(1)>'}).cover, null, 'brano di passaggio: copertina data:');

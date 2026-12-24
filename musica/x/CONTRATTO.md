@@ -97,16 +97,22 @@ Playlist dell'account: `GET api/extra/liste?dopo=<seq>` e `POST api/extra/liste 
 `libreria()` → Promise (rilegge il catalogo del Mac), `suona(ids, start, from)` e `dopo(id)` per i brani della libreria (id del catalogo, es. `brano` di `musica`).
 Dal 24/12/2026, per «Cerca e scarica»: `prendi(ids)` → quanti (i brani della libreria appena scaricati dal Mac vanno sul
 telefono, in testa alla coda dei download); con il Mac spento `cloudOk()` → true se il cloud c'è ed è Samuele,
-`cercaRete(q)` → Promise `{risultati, fonte:'mj'|'yt'|'it'}` (mp3juice attraverso il cloud; `'yt'`: risultati di
-YouTube, perché mp3juice non accetta il cloud; `'it'`: il cloud non può cercare, e i risultati vengono dal catalogo di
-Apple Music, chiesto dal telefono: solo nomi, durate e copertine) e `scaricaRete(r)` → Promise `{id}` (il brano sul
-telefono) o `{id, inArrivo:true}` (il cloud non ce l'ha fatta, o il brano è del catalogo: è nell'elenco condiviso e lo
-scarica il Mac appena si accende); un errore se nemmeno l'elenco lo prende.
+`cloudNo()` → perché no: `'invitato'` (cerca e scarica solo Samuele), `'senza'` (il telefono non ha ancora la chiave del
+cloud), `'giu'` (il cloud adesso non risponde) o `''`;
+`cercaRete(q)` → Promise `{risultati, fonte:'ytm'|'yt'|'mj'|'it', qui?}` (`'ytm'`: YouTube Music, attraverso il cloud
+o, con `qui:true`, chiesto dal telefono; `'yt'`: video di YouTube; `'mj'`: mp3juice; `'it'`: né il cloud né YouTube
+Music rispondono, e i risultati vengono dal catalogo di Apple Music, chiesto dal telefono: nomi, durate, copertine e
+`anteprima`, l'indirizzo dell'anteprima di 30 s di Apple o `''`); `scaricaRete(r)` → Promise `{id}` (il brano è sul
+telefono: anche uno del catalogo, cercato per artista, titolo e durata su YouTube Music) o `{id, inArrivo:true}` (il
+cloud adesso non dà il file: è nell'elenco condiviso e lo scarica il Mac appena si accende); un errore se nemmeno
+l'elenco lo prende. `anteprimaRete(r)` → Promise: suona un risultato prima di scaricarlo (`fonte 'it'`: l'anteprima di
+Apple, chiamato nel tocco; gli altri: il file dal cloud tenuto in memoria, che `scaricaRete` poi usa senza riprenderlo);
+un errore se non si può.
 
 ## Moduli
 | File | Contenuto |
 |---|---|
-| `cerca.html` | cerca su YouTube Music e YouTube (anche dalla barra del tasto **+** dell'app), ascolta prima, scarica nella libreria, scarica da un link; «Cerca anche su» altri siti (mp3juice.sc segnato come sito a rischio, voluto da Samuele) |
+| `cerca.html` | cerca su YouTube Music e YouTube (anche dalla barra del tasto **+** dell'app), ascolta prima, scarica nella libreria, scarica da un link; con il Mac spento cerca attraverso il cloud (o dal telefono, o nel catalogo di Apple), ascolta prima e scarica direttamente sul telefono; «Cerca anche su» altri siti (mp3juice.sc segnato come sito a rischio, voluto da Samuele) |
 | `podcast.html` | cerca (iTunes Search API), iscrizioni, episodi dal feed (via proxy), ascolto con ripresa del punto, scarica per l'ascolto offline |
 | `libri.html` | libri (EPUB, TXT, PDF testuale, testo incollato) e lettore; lettura ad alta voce con voce naturale; «Crea audiolibro» col Mac; audiolibri (anche LibriVox) |
 | `video.html` | accesso ai servizi di streaming; scarica video/audio da qualsiasi sito supportato da yt-dlp sul Mac; elenco scaricati |
