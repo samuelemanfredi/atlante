@@ -12,18 +12,25 @@
    'it:<numero>' → 'a<numero>' (un brano del catalogo di Apple Music, scelto con il Mac spento: non ha ancora un file da
    nessuna parte, lo cerca e lo scarica il Mac). Tolto da un dispositivo, esce da tutti.
    DA DOVE: con il Mac acceso lo scarica il Mac (yt-dlp, la qualità migliore: il telefono prende poi il suo file); con il
-   Mac spento dal cloud (mp3juice, vedi il Worker), e il Mac lo sostituisce con il suo file quando torna (am-dacloud).
-   IN PRODUZIONE (provato il 24/12/2026) mp3juice e YouTube rispondono 403 a Cloudflare: dal cloud non si cerca né si
-   scarica. Allora «Cerca e scarica» cerca nel catalogo di Apple Music dal telefono (risponde a tutte le app, come
-   LRCLIB per i testi; il limite di richieste è per indirizzo: quello del telefono, non quelli di Cloudflare, che sono
-   di tutti), e il brano scelto entra nell'elenco: lo scarica il Mac appena si accende, e arriva su tutti i dispositivi.
+   Mac spento dal cloud, direttamente sul telefono, e il Mac lo sostituisce con il suo file quando torna (am-dacloud).
+   IL MAC SPENTO (24/12/2026, Samuele: «Non posso tenere il mac acceso e raggiungibile, mi serve scaricare tutto in
+   locale direttamente»). Provato in produzione: il cloud cerca su YouTube Music attraverso Piped (mp3juice rifiuta
+   Cloudflare, YouTube quasi sempre), e il file lo dà il convertitore di riserva di mp3juice (vedi il Worker). Se il
+   cloud adesso non può cercare, YouTube Music dal telefono (le stesse istanze di Piped, aperte a tutte le app); se
+   nemmeno quelle rispondono, il catalogo di Apple Music dal telefono (come LRCLIB per i testi). Anche un brano con solo
+   il nome (dal catalogo, dal disco di un altro dispositivo) arriva sul telefono: si cerca artista e titolo, la durata
+   più vicina (entro 5 s), mai una censurata. Solo se il cloud non dà il file il brano entra nell'elenco, e lo scarica il
+   Mac quando si accende. Un errore della ricerca non ferma i file: reteNo è solo del convertitore.
+   L'ASCOLTO prima di scaricare: l'anteprima di Apple (30 s) per il catalogo; per gli altri il file intero dal cloud
+   (Safari su iPhone suona solo gli indirizzi che danno il file a pezzi, e il convertitore no), tenuto in memoria: se poi
+   lo scarichi è subito qui, senza riprenderlo.
    Un brano alla volta, con l'app a schermo. Solo per Samuele: gli invitati hanno la loro copia dei brani che scaricano.
    unisci() decide senza rete: la provano le prove. */
 (function (G) {
 'use strict';
 const A = G.A, ls = A.ls;
 const T = () => A.lib.T;
-const GIRO = 10 * 60000, RIPROVA = 30 * 60000, RIPROVA_MAX = 6 * 3600000, PAUSA_CLOUD = 3600000, LOTTO = 200;
+const GIRO = 10 * 60000, RIPROVA = 30 * 60000, RIPROVA_MAX = 6 * 3600000, PAUSA_FILE = 15 * 60000, PAUSA_CERCA = 10 * 60000, LOTTO = 200;
 const idDi = k => (k.indexOf('yt:') === 0 ? 'y' + k.slice(3) : k.indexOf('sc:') === 0 ? 'q' + k.slice(3) : k.indexOf('it:') === 0 ? 'a' + k.slice(3) : 'd' + k.slice(2));
 const kDi = id => (/^y[A-Za-z0-9_-]{11}$/.test(id) ? 'yt:' + id.slice(1) : /^q\d{1,20}$/.test(id) ? 'sc:' + id.slice(1) :
   /^a\d{1,15}$/.test(id) ? 'it:' + id.slice(1) : /^d[0-9a-f]{16}$/.test(id) ? 'd:' + id.slice(1) : '');
@@ -31,20 +38,24 @@ const RE_K = /^(?:yt:[A-Za-z0-9_-]{11}|sc:\d{1,20}|it:\d{1,15}|d:[0-9a-f]{16})$/
 const RE_COP_APPLE = /^https:\/\/is[1-5]-ssl\.mzstatic\.com\/image\/thumb\/[A-Za-z0-9._\/-]{1,400}\/\d{2,4}x\d{2,4}bb\.(?:jpg|png|webp)$/;   // come il Worker
 // mandati: i brani di qui che l'elenco ha (solo quelli visti nell'elenco: uno rifiutato dal cloud, pieno o non valido,
 // non si toglie mai da qui); rifiutati: si riprovano il giorno dopo; voluti: toccati per ascoltarli, arrivano per primi
-// no: il cloud non vuole (403, non è Samuele): niente elenco per un giorno. reteNo: il cloud adesso non scarica da internet
-// (mp3juice non accetta le richieste di Cloudflare, o non risponde): per un'ora i brani li prende il Mac, ma l'elenco va avanti
+// no: il cloud non vuole (403, non è Samuele): niente elenco per un giorno. reteNo: il convertitore del cloud adesso non dà
+// i file (non accetta le richieste di Cloudflare, o non risponde): per 15 minuti i brani dell'elenco non si prendono da
+// soli (toccati o scelti sì). cercaNo, pipedNo: la ricerca del cloud, e YouTube Music dal telefono, adesso non rispondono:
+// per 10 minuti non si chiedono. ante: l'ultimo brano ascoltato prima di scaricarlo, {k, blob, url}
 const C = {mandati: new Set(ls.get('am-cond-mandati', [])), togli: ls.get('am-cond-togli', []), falliti: ls.get('am-cond-falliti', {}),
   rifiutati: ls.get('am-cond-rifiutati', {}), voluti: new Set(), no: +ls.get('am-cond-no', 0) || 0, reteNo: +ls.get('am-cond-rete-no', 0) || 0,
-  gira: false, t: 0, svegliato: 0,
+  gira: false, t: 0, svegliato: 0, cercaNo: 0, pipedNo: 0, ante: null,
   catalogo: 0, attesaSid: false, ora: '', letto: 0, voci: 0, presi: 0, inArrivo: 0};
 const salva = () => { ls.set('am-cond-mandati', Array.from(C.mandati)); ls.set('am-cond-togli', C.togli); ls.set('am-cond-falliti', C.falliti); ls.set('am-cond-rifiutati', C.rifiutati); };
 const suona = id => { try { return A.motore && A.motore.stato().id === id; } catch (e) { return false; } };
-// da internet attraverso il cloud non si può adesso (non è colpa del brano): il brano resta nell'elenco e lo prende il Mac
+// da internet attraverso il cloud non si può adesso (non è colpa del brano). Il file: il brano resta nell'elenco e lo
+// prende il Mac. La ricerca (ricerca: true): si cerca altrove, e i file dal cloud vanno avanti
 const SENZA_RETE = /non accetta|non risponde|pagina di mp3juice/;
+const msg = e => String(e && e.message || e);
 const soloMac = () => Object.assign(new Error('Dal cloud adesso non si scarica: lo prende il Mac appena si accende'), {soloMac: true});
 function senzaRete(e) {
-  if (!SENZA_RETE.test(String(e && e.message || e))) return false;
-  C.reteNo = Date.now() + PAUSA_CLOUD; ls.set('am-cond-rete-no', C.reteNo);
+  if (!e || e.ricerca || !SENZA_RETE.test(msg(e))) return false;
+  C.reteNo = Date.now() + PAUSA_FILE; ls.set('am-cond-rete-no', C.reteNo);
   return true;
 }
 
@@ -144,6 +155,8 @@ async function cerca(q) {
    lo stesso brano su due album (raccolte, edizioni) una volta sola. Le versioni «cleaned» non si segnano: il Mac cerca
    artista, titolo e durata su YouTube Music e lascia stare le censurate */
 const APPLE = 'https://itunes.apple.com/search?entity=song&limit=25&country=it&term=';
+// l'anteprima di 30 s di Apple (un M4A sul suo sito, che lo dà a pezzi e a tutte le app): solo da lì
+const RE_ANTE_APPLE = /^https:\/\/audio-ssl\.itunes\.apple\.com\/itunes-assets\/[A-Za-z0-9._\/-]{1,400}\.(?:m4a|aac|mp3)$/;
 async function catalogo(q) {
   const x = await A.json(APPLE + encodeURIComponent(String(q).slice(0, 100)), {credentials: 'omit'}, 15000);
   if (x.status === 403 || x.status === 429) throw new Error('Il catalogo di Apple Music non risponde adesso: riprova tra un minuto');
@@ -157,32 +170,98 @@ async function catalogo(q) {
     visti.add(doppio);
     const cop = String(b.artworkUrl100 || '').replace(/\/100x100bb\.(jpg|png|webp)$/, '/300x300bb.$1');
     L.push({id: String(b.trackId), titolo, artista, album: String(b.collectionName || '').slice(0, 300), durata,
-      copertina: RE_COP_APPLE.test(cop) ? cop : '', explicit: b.trackExplicitness === 'explicit', fonte: 'it'});
+      copertina: RE_COP_APPLE.test(cop) ? cop : '', explicit: b.trackExplicitness === 'explicit', fonte: 'it',
+      anteprima: RE_ANTE_APPLE.test(String(b.previewUrl || '')) ? String(b.previewUrl) : ''});
   }
   return {risultati: L, fonte: 'it'};
 }
-// «Cerca e scarica» con il Mac spento: mp3juice (o YouTube) attraverso il cloud; se il cloud adesso non può cercare su
-// internet (non accetta, non risponde: per un'ora non si richiede), il catalogo di Apple Music dal telefono
-async function trova(q) {
-  if (!(C.reteNo > Date.now())) {
-    try { return await cerca(q); } catch (e) { if (!senzaRete(e)) throw e; }
+/* YouTube Music chiesto dal telefono (Piped: aperto a tutte le app, nessuna chiave), quando il cloud non può cercare.
+   Le stesse istanze e le stesse regole del Worker (src/mp3juice.js, cercaPiped): le canzoni, se no i video; niente
+   dirette né Shorts; l'artista dal canale (senza «- Topic»), il titolo senza «(Official Video)»; le censurate in fondo.
+   Niente lookbehind nelle espressioni (Safari prima di iOS 16.4 non le legge, e lo script intero non partirebbe) */
+const PIPED = ['https://pipedapi.ducks.party', 'https://api.piped.private.coffee'];
+const RE_PIPED = /^\/watch\?v=([A-Za-z0-9_-]{11})$/;
+const RUMORE = /\s*[([][^()[\]]*\b(official|video|audio|lyrics?|testo|visuali[sz]er|videoclip|ufficiale|hd|4k|mv)\b[^()[\]]*[)\]]/gi;
+const EXPLICIT = /[([][^()[\]]{0,60}?\b(explicit|dirty)\b[^()[\]]{0,60}[)\]]/i;
+const CENSURATA = /[([\-–—][^()[\]]{0,100}?\b(clean|censored|censurat[ao]|edited|radio edit)\b/i;
+function daPiped(items, canzoni) {
+  const L = [], visti = new Set();
+  for (const x of items) {
+    const m = x && x.type === 'stream' ? RE_PIPED.exec(String(x.url || '')) : null;
+    if (!m || visti.has(m[1]) || x.isShort === true || !(+x.duration > 0)) continue;   // dirette (-1) e Shorts no
+    visti.add(m[1]);
+    const nome = String(x.title || '').trim(), pulito = nome.replace(RUMORE, '').trim();
+    let artista = String(x.uploaderName || '').replace(/\s*(?:- Topic|VEVO)$/, '').trim(), titolo = pulito || nome;
+    if (!canzoni) { const d = / [-–—] /.exec(pulito); if (d) { artista = pulito.slice(0, d.index).trim() || artista; titolo = pulito.slice(d.index + 3).trim(); } }
+    if (!titolo) continue;
+    L.push({id: m[1], titolo: titolo.slice(0, 300), artista: artista.slice(0, 300), album: '', durata: Math.floor(+x.duration),
+      copertina: 'https://i.ytimg.com/vi/' + m[1] + '/mqdefault.jpg', explicit: EXPLICIT.test(nome), fonte: 'yt'});
+    if (L.length >= 30) break;
   }
+  const n = s => String(s || '').toLowerCase().replace(/\W+/g, ' ').trim(), conE = new Set(L.filter(r => r.explicit).map(r => n(r.titolo) + '|' + n(r.artista)));
+  for (const r of L) r.censurata = CENSURATA.test(r.titolo + ' ' + r.album) || (!r.explicit && conE.has(n(r.titolo) + '|' + n(r.artista)));
+  return L.filter(r => !r.censurata).concat(L.filter(r => r.censurata));
+}
+async function pipedQui(q) {
+  const err = [];
+  for (const base of PIPED) {
+    try {
+      for (const filtro of ['music_songs', 'videos']) {
+        const x = await A.json(base + '/search?q=' + encodeURIComponent(String(q).slice(0, 100)) + '&filter=' + filtro, {credentials: 'omit'}, 8000);
+        if (!x.ok || !x.j || !Array.isArray(x.j.items)) throw new Error(base.slice(8) + ' ' + x.status);
+        const L = daPiped(x.j.items, filtro === 'music_songs');
+        if (L.length) return {risultati: L, fonte: filtro === 'music_songs' ? 'ytm' : 'yt', qui: true};
+      }
+      return {risultati: [], fonte: 'ytm', qui: true};   // ha risposto: non c'è
+    } catch (e) { err.push(base.slice(8) + ': ' + msg(e).slice(0, 60)); }
+  }
+  throw Object.assign(new Error('YouTube Music non risponde (' + err.join(', ') + ')'), {giu: true});
+}
+// i video di YouTube con il Mac spento: la ricerca del cloud (YouTube Music, mp3juice, YouTube); se adesso non può (non
+// accetta, non risponde, non in tempo: per 10 minuti non si richiede), YouTube Music dal telefono
+const giuCerca = e => !!e && (e.giu === true || e.name === 'AbortError' || SENZA_RETE.test(msg(e)));
+async function trovaYt(q) {
+  if (!(C.cercaNo > Date.now())) {
+    try { return await cerca(q); } catch (e) {
+      if (!giuCerca(e)) throw e;
+      C.cercaNo = Date.now() + PAUSA_CERCA;
+      A.diario('ricerca dal cloud: non può', {m: msg(e).slice(0, 200)});
+    }
+  }
+  if (!(C.pipedNo > Date.now())) {
+    try { return await pipedQui(q); } catch (e) {
+      C.pipedNo = Date.now() + PAUSA_CERCA;
+      A.diario('YouTube Music dal telefono: non risponde', {m: msg(e).slice(0, 200)});
+    }
+  }
+  throw Object.assign(new Error('Adesso la ricerca non risponde (né il cloud né YouTube Music)'), {giu: true});
+}
+// «Cerca e scarica» con il Mac spento: i video di YouTube (sopra); se nessuno risponde, il catalogo di Apple Music dal
+// telefono (solo i nomi: il brano scelto si cerca per artista, titolo e durata, vedi videoDi)
+async function trova(q) {
+  try { return await trovaYt(q); } catch (e) { if (!giuCerca(e)) throw e; }
   return catalogo(q);
+}
+// un brano con solo il nome (dal catalogo di Apple, dal disco di un altro dispositivo): il video con artista e titolo e la
+// durata più vicina (entro 5 s), mai una censurata. Un errore qui è della ricerca, non del convertitore (ricerca: true)
+async function videoDi(t) {
+  const d = +t.duration || 0;
+  let j;
+  try { j = await trovaYt([t.artist, t.title].filter(Boolean).join(' ')); } catch (e) { throw Object.assign(new Error(msg(e)), {ricerca: true}); }
+  const r = j.risultati.filter(x => x.fonte === 'yt' && !x.censurata && durataVicina(x, d))
+    .sort((a, b) => d ? Math.abs((a.durata || 0) - d) - Math.abs((b.durata || 0) - d) : 0)[0];
+  if (!r) throw Object.assign(new Error('non trovato su YouTube Music'), {ricerca: true});
+  return r.id;
 }
 async function file(t) {   // il file dal cloud, o un errore (con il motivo)
   const k = t.cond || kDi(t.id);
+  if (C.ante && C.ante.k === k) return C.ante.blob;   // appena ascoltato: è già qui
   let p;
   // il Mac l'ha già preso e messo nel cloud (il catalogo con il brano non è ancora qui): la sua copia
   if (t.sidCond && A.cloudHa(t.sidCond)) p = 'file/' + encodeURIComponent(t.sidCond);
   else if (k.indexOf('yt:') === 0) p = 'mp3juice/file?v=' + encodeURIComponent(k.slice(3));
   else if (k.indexOf('sc:') === 0 && t.url) p = 'mp3juice/file?sc=' + encodeURIComponent(t.url);
-  else {   // dal disco di un altro telefono: si cerca artista e titolo, la durata più vicina (entro 5 s)
-    const j = await cerca([t.artist, t.title].filter(Boolean).join(' '));
-    const r = j.risultati.filter(x => x.fonte === 'yt' && !x.censurata && durataVicina(x, t.duration))
-      .sort((a, b) => Math.abs((a.durata || 0) - (t.duration || 0)) - Math.abs((b.durata || 0) - (t.duration || 0)))[0];
-    if (!r) throw new Error('non trovato su mp3juice');
-    p = 'mp3juice/file?v=' + encodeURIComponent(r.id);
-  }
+  else p = 'mp3juice/file?v=' + encodeURIComponent(await videoDi(t));   // solo il nome: si cerca
   const r = await A.fetchT(indirizzo(p), {cache: 'no-store'}, 150000);   // la conversione può durare più di un minuto
   if (!r.ok) { let j = null; try { j = await r.json(); } catch (e) { } throw new Error((j && j.errore) || 'il cloud non dà il file (' + r.status + ')'); }
   const b = await r.blob();
@@ -265,7 +344,7 @@ async function prendiUno(id) {
   if (G.document.hidden || !A.archivio.pronto()) return false;
   if (A.mac.su) { sveglia(!!id); return false; }   // con il Mac lo scarica lui, alla qualità migliore
   const ora = Date.now();
-  if (C.reteNo > ora) { if (id) throw soloMac(); return false; }   // il cloud adesso non scarica: aspetta il Mac
+  if (!id && C.reteNo > ora) return false;   // il convertitore adesso non dà i file: da soli no (toccati sì)
   const L = id ? [T().get(id)].filter(t => t && !t.remote) : daPrendere().filter(t => !(C.falliti[t.cond] > ora))
     .sort((a, b) => (C.voluti.has(b.id) ? 1 : 0) - (C.voluti.has(a.id) ? 1 : 0));
   const t = L[0];
@@ -281,7 +360,7 @@ async function prendiUno(id) {
   } catch (e) {
     const prima = C.falliti[t.cond] ? Math.min(RIPROVA_MAX, 2 * Math.max(RIPROVA, C.falliti['p:' + t.cond] || RIPROVA)) : RIPROVA;
     C.falliti[t.cond] = ora + prima; C.falliti['p:' + t.cond] = prima; salva();
-    const giu = senzaRete(e);   // per un'ora niente internet dal cloud; l'elenco condiviso invece va avanti
+    const giu = senzaRete(e);   // per 15 minuti niente file dal cloud da soli; l'elenco condiviso invece va avanti
     A.diario('elenco condiviso: non preso', {id: t.id, m: String(e && e.message || e).slice(0, 200)});
     if (id) throw giu ? soloMac() : e;
     return false;
@@ -289,8 +368,9 @@ async function prendiUno(id) {
 }
 
 /* ---------- da «Cerca e scarica» (x/cerca.html), con il Mac spento: il brano scelto, dal cloud sul telefono ----------
-   r: un risultato della ricerca (mp3juice o YouTube attraverso il cloud, o il catalogo di Apple). Se il cloud non riesce
-   a darlo, o è del catalogo (solo il nome), entra nell'elenco condiviso: lo prende il Mac appena si accende, e arriva qui.
+   r: un risultato della ricerca (YouTube Music, mp3juice o YouTube, attraverso il cloud o dal telefono; o il catalogo di
+   Apple: solo il nome, si cerca per artista, titolo e durata). Scelto a mano si prova sempre, anche con il convertitore
+   in pausa. Se il cloud non riesce a darlo entra nell'elenco condiviso: lo prende il Mac appena si accende, e arriva qui.
    Se nemmeno l'elenco lo prende (il cloud non risponde), un errore: «lo scarica il Mac» non sarebbe vero */
 async function scarica(r) {
   if (!r || !r.id || !A.archivio.pronto()) throw new Error('L\'archivio del telefono non è pronto');
@@ -305,8 +385,6 @@ async function scarica(r) {
   delete t.cond;
   T().set(id, t);
   try {
-    if (apple) throw soloMac();   // dal catalogo c'è solo il nome: lo cerca e lo scarica il Mac
-    if (C.reteNo > Date.now()) throw soloMac();   // il cloud adesso non scarica: dritto nell'elenco, lo prende il Mac
     await inFila(async () => { C.ora = id; A.emetti('download', id); await prendiDaRete(t); });
     A.lib.cambiata();
     sync();   // nell'elenco condiviso: gli altri dispositivi lo vedono, il Mac lo prende nella libreria
@@ -348,6 +426,28 @@ setTimeout(sync, 15000);
 // toccato per ascoltarlo: con il Mac lo scarica lui (poi il suo file arriva per primo), senza dal cloud adesso
 function prendi(id) { C.voluti.add(id); return inFila(() => prendiUno(id)); }
 
-A.condivisi = {unisci, idDi, kDi, sync, cerca, trova, catalogo, scarica, tolto, prendi, collega,
-  stato: () => ({letto: C.letto, voci: C.voci, inArrivo: C.inArrivo, presi: C.presi, ora: C.ora, pausa: C.no > Date.now(), soloMac: C.reteNo > Date.now()})};
+/* ---------- l'ascolto prima di scaricare, con il Mac spento (x/cerca.html) ----------
+   Torna l'indirizzo da suonare: l'anteprima di Apple per un brano del catalogo; per gli altri il file intero dal cloud,
+   tenuto in memoria (uno solo, l'ultimo): se poi lo scarichi, scarica() lo prende da qui. Il file di prima si lascia
+   (l'indirizzo) mezzo minuto dopo: intanto il motore è passato al nuovo, anche con la dissolvenza */
+function anteprimaApple(r) {   // subito (nel tocco: iOS suona senza chiedere un altro tocco)
+  if (!r || !RE_ANTE_APPLE.test(String(r.anteprima || ''))) throw new Error('Il catalogo di Apple non ha l\'anteprima di questo brano');
+  return r.anteprima;
+}
+async function anteprima(r) {
+  if (!r || !r.id) throw new Error('Brano non valido');
+  if (r.fonte === 'it') return anteprimaApple(r);
+  const k = r.fonte === 'sc' ? String(r.id) : 'yt:' + r.id;
+  if (!RE_K.test(k)) throw new Error('Brano non valido');
+  if (C.ante && C.ante.k === k) return C.ante.url;
+  const b = await file({id: idDi(k), cond: k, url: r.url, title: r.titolo, artist: r.artista, duration: +r.durata || 0});
+  const prima = C.ante;
+  C.ante = {k, blob: b, url: URL.createObjectURL(b)};
+  if (prima) setTimeout(() => { try { URL.revokeObjectURL(prima.url); } catch (e) { } }, 30000);
+  return C.ante.url;
+}
+
+A.condivisi = {unisci, idDi, kDi, sync, cerca, trova, catalogo, pipedQui, anteprima, anteprimaApple, scarica, tolto, prendi, collega,
+  stato: () => ({letto: C.letto, voci: C.voci, inArrivo: C.inArrivo, presi: C.presi, ora: C.ora, pausa: C.no > Date.now(), soloMac: C.reteNo > Date.now(),
+    cercaNo: C.cercaNo > Date.now(), pipedNo: C.pipedNo > Date.now(), ascoltato: C.ante ? C.ante.k : ''})};
 })(window);

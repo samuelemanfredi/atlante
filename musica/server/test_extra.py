@@ -13228,6 +13228,16 @@ class TestDissolvenzaMp3(unittest.TestCase):
         _prova_jxa(self, "test_dissolvenza.js", [os.path.abspath(os.path.join(QUI, "..", "app"))])
 
 
+class TestSpecchioSW(unittest.TestCase):
+    """La copia dell'app su GitHub nel service worker (sw.js, 24/12/2026, «Non posso tenere il Mac acceso e
+    raggiungibile»): con il Mac che non risponde la versione nuova arriva da GitHub Pages nella copia offline, completa e
+    con gli indirizzi del Mac; una copia sbagliata non la tocca; al più ogni 10 minuti; con il Mac acceso mai; il Mac e
+    GitHub insieme non la rompono. test_specchio.js (sw.js com'è, su un telefono finto, nessuna richiesta esce)."""
+
+    def test_specchio(self):
+        _prova_jxa(self, "test_specchio.js", [os.path.abspath(os.path.join(QUI, ".."))], timeout=300)
+
+
 class TestAppIntera(unittest.TestCase):
     """La nuova app intera (index.html e app/*.js) con un iPhone simulato e un Mac finto: si apre subito e suona, in
     un'altra app e a schermo bloccato, comandata da un altro dispositivo, testo sincronizzato, karaoke (anche senza Mac,

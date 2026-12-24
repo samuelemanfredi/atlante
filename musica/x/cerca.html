@@ -9,7 +9,8 @@
 <link rel="stylesheet" href="kit.css">
 <style>
 /* Cerca e scarica: brani da YouTube Music, YouTube e mp3juice (o da un link) nella libreria del Mac; con il Mac spento
-   da mp3juice, attraverso il cloud, direttamente sul telefono (24/12/2026) */
+   direttamente sul telefono, attraverso il cloud (YouTube Music; se il cloud non può cercare, YouTube Music o il catalogo
+   di Apple Music dal telefono), anche da ascoltare prima di scaricarli (24/12/2026, app/condivisi.js) */
 svg.i{width:20px;height:20px;display:block;flex:none}
 .search{display:flex;align-items:center;gap:10px;margin:0 0 4px}
 .search .box{flex:1;position:relative}
@@ -46,7 +47,7 @@ svg.i{width:20px;height:20px;display:block;flex:none}
     <button class="btn pri" type="submit">Cerca</button>
   </form>
   <div class="seg" id="fonti"><button type="button" data-a="fonte" data-f="ytm">YouTube Music</button><button type="button" data-a="fonte" data-f="yt">YouTube</button><button type="button" data-a="fonte" data-f="mj">mp3juice</button></div>
-  <div id="nomac" class="note" hidden>Il Mac non risponde: cerco attraverso il cloud (mp3juice o YouTube) e, quando il cloud non può, nel catalogo di Apple Music. Il brano scelto arriva su questo telefono dal cloud se ci riesce; se no lo scarica il Mac appena si accende, e arriva qui da solo e su tutti i tuoi dispositivi.</div>
+  <div id="nomac" class="note" hidden>Il Mac non risponde: cerco su YouTube Music attraverso il cloud, e il brano che scegli arriva direttamente su questo telefono (puoi anche ascoltarlo prima). Se il cloud non può cercare, cerco dal telefono su YouTube Music o nel catalogo di Apple Music. Solo se il cloud non dà il file, il brano lo scarica il Mac quando si accende, e poi arriva qui da solo.</div>
 
   <div id="link" class="card" hidden>
     <b>Scarica dal link</b>
@@ -95,11 +96,21 @@ const SITI = [
   // mp3juice (24/12/2026) non è più un sito da aprire a mano: è una fonte qui sopra (ricerca e download senza pubblicità)
 ];
 const NOMI = {ytm:'YouTube Music', yt:'YouTube', mj:'mp3juice'};
+// Mac spento: da dove vengono i risultati (j.fonte della ricerca del cloud, o dal telefono), e perché non si può cercare
+const DA_CLOUD = {yt:'Questi risultati vengono da YouTube.',
+  it:'YouTube Music adesso non risponde: questi brani vengono dal catalogo di Apple Music. Quello che scegli lo cerco per nome su YouTube Music e lo scarico su questo telefono.'};
+const NOCLOUD = {
+  invitato:'Il Mac non risponde: con il Mac spento cerca e scarica solo Samuele. I siti qui sotto si aprono lo stesso.',
+  senza:'Il Mac non risponde, e questo telefono non ha ancora la chiave del cloud: la prende da solo la prossima volta che il Mac risponde. I siti qui sotto si aprono lo stesso.',
+  giu:'Il Mac non risponde, e il cloud adesso nemmeno: riprova tra qualche minuto. I siti qui sotto si aprono lo stesso.',
+  '':'Il Mac non risponde: ricerca e download funzionano con il Mac acceso. I siti qui sotto si aprono lo stesso.'};
 
 let fonte = NOMI[store.get('cerca-fonte', 'ytm')] ? store.get('cerca-fonte', 'ytm') : 'ytm';
 // mac: risponde (true), no (false: si cerca e si scarica dal cloud, sul telefono), non ancora saputo (null)
 let query = '', risultati = [], lavori = [], nCerca = 0, giro = 0, primoGiro = true, segno = '', mac = null;
 const qui = {};   // scaricati dal cloud su questo telefono (Mac spento): id → 'in corso' | 'fatto' | 'attesa' | errore
+const carica = {};   // ascolti in preparazione (il file dal cloud): id → 1
+const pidDi = b => (b.fonte === 'it' ? 'it:' + b.id : b.fonte === 'sc' ? String(b.id) : 'yt:' + b.id);   // come in host.anteprimaRete
 const cloudOk = () => !!(host && host.cercaRete && (!host.cloudOk || host.cloudOk()));
 const noti = new Set();   // scaricamenti finiti già passati all'app (la libreria si rilegge una volta per ognuno)
 const eLink = s => /^https?:\/\/\S+$/i.test((s || '').trim());
@@ -116,13 +127,13 @@ async function cerca(q) {
   // un link con il Mac spento: si cerca il video su mp3juice (un link di YouTube lo trova)
   if (!query || (eLink(query) && mac !== false)) { risultati = []; $('stato').textContent = ''; mostra(); return; }
   const n = ++nCerca, dalCloud = mac === false && cloudOk();
+  if (mac === false) nota();
   $('stato').textContent = dalCloud ? 'Il Mac non risponde: cerco attraverso il cloud…' : 'Cerco su ' + NOMI[fonte] + '…';
   try {
     const j = dalCloud ? await host.cercaRete(query) : await api('musica/cerca?fonte=' + fonte + '&q=' + encodeURIComponent(query), {timeout:90000});
     if (n !== nCerca) return;
     risultati = (j.risultati || []).map(b => Object.assign({}, b, {cloud:dalCloud}));
-    $('stato').textContent = risultati.length ? (dalCloud && j.fonte === 'yt' ? 'mp3juice risponde solo al Mac: questi risultati vengono da YouTube' :
-      dalCloud && j.fonte === 'it' ? 'mp3juice e YouTube rispondono solo al Mac: questi brani vengono dal catalogo di Apple Music, e quello che scegli lo scarica il Mac appena si accende' : '') :
+    $('stato').textContent = risultati.length ? (dalCloud && DA_CLOUD[j.fonte]) || '' :
       'Nessun brano trovato: prova con altre parole' + (dalCloud ? '.' : ' o con un\'altra fonte.');
   } catch (e) {
     if (n !== nCerca) return;
@@ -132,8 +143,14 @@ async function cerca(q) {
   }
   mostra();
 }
-// Mac spento: la ricerca è quella del cloud (mp3juice, YouTube) o il catalogo di Apple, quindi niente scelta della fonte
-function nota() { $('nomac').hidden = mac !== false; $('fonti').hidden = mac === false; if (mac === false) $('link').hidden = true; }
+// Mac spento: la ricerca è quella del cloud (o dal telefono), quindi niente scelta della fonte; senza il cloud, il perché
+const NOMAC = $('nomac').textContent;
+function nota() {
+  $('nomac').hidden = mac !== false; $('fonti').hidden = mac === false;
+  if (mac !== false) return;
+  $('link').hidden = true;
+  $('nomac').textContent = cloudOk() ? NOMAC : NOCLOUD[host && host.cloudNo ? host.cloudNo() : ''] || NOCLOUD[''];
+}
 
 function riga(b) {
   if (b.cloud) return rigaCloud(b);
@@ -153,28 +170,43 @@ function riga(b) {
     (l && l.stato === 'errore' && l.errore !== 'Annullato' ? '<span class="err">Non scaricato: ' + esc(l.errore) + '</span>' : '') + '</div>' +
     '<div class="acts">' + play + az + '</div></div>';
 }
-// un risultato trovato dal cloud (Mac spento): si scarica sul telefono
+// un risultato trovato con il Mac spento: si ascolta (l'anteprima di Apple, o il file dal cloud) e si scarica sul telefono
 function rigaCloud(b) {
   const s = qui[b.id], meta = (s === 'fatto' ? '✓ Sul telefono · ' : s === 'attesa' ? 'Lo scarica il Mac appena si accende · ' : '') + (b.fonte === 'sc' ? 'SoundCloud · ' : '') + [b.artista, b.album, durata(b.durata)].filter(Boolean).join(' · ');
+  const ora = player.now(), suona = ora && ora.id === pidDi(b), ascolto = host && host.anteprimaRete && (b.fonte !== 'it' || b.anteprima);
+  const play = !ascolto ? '' : carica[b.id] ? '<span class="round spin" aria-label="Preparo l\'ascolto…">' + ICON.wait + '</span>'
+    : '<button class="round' + (suona ? ' on' : '') + '" data-a="ascolta" data-id="' + esc(b.id) + '" aria-label="' + (suona && ora.playing ? 'Pausa' : b.fonte === 'it' ? 'Ascolta l\'anteprima' : 'Ascolta prima di scaricare') + '">' + (suona && ora.playing ? ICON.pause : ICON.play) + '</button>';
   const az = s === 'fatto' ? '<span class="round on" aria-label="Sul telefono">' + ICON.ok + '</span>'
     : s === 'in corso' ? '<span class="round spin" aria-label="Scarico…">' + ICON.wait + '</span>'
     // passato al Mac: un segno fermo, non di nuovo il tasto (un secondo tocco lo rimanderebbe)
     : s === 'attesa' ? '<span class="round" aria-label="Lo scarica il Mac appena si accende">' + ICON.mac + '</span>'
-    : '<button class="round" data-a="sultel" data-id="' + esc(b.id) + '" aria-label="' + (b.fonte === 'it' ? 'Fai scaricare «' + esc(b.titolo) + '» al Mac' : 'Scarica «' + esc(b.titolo) + '» sul telefono') + '">' + ICON.down + '</button>';
+    : '<button class="round" data-a="sultel" data-id="' + esc(b.id) + '" aria-label="Scarica «' + esc(b.titolo) + '» sul telefono">' + ICON.down + '</button>';
   return '<div class="row' + (b.censurata ? ' cens' : '') + '">' + (b.copertina ? '<img src="' + esc(b.copertina) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<div class="ph"></div>') +
     '<div class="tx"><b>' + esc(b.titolo) + '</b><span>' + (b.explicit ? '<span class="e" title="Explicit">E</span>' : '') + esc(meta) + '</span>' +
     (s && s !== 'fatto' && s !== 'attesa' && s !== 'in corso' ? '<span class="err">Non scaricato: ' + esc(s) + '</span>' : '') + '</div>' +
-    '<div class="acts">' + az + '</div></div>';
+    '<div class="acts">' + play + az + '</div></div>';
 }
 async function sulTelefono(b) {
   qui[b.id] = 'in corso'; mostra();
-  if (b.fonte !== 'it') toast('Scarico «' + b.titolo + '» sul telefono: mp3juice può metterci un minuto');   // dal catalogo: solo il nome, va al Mac
+  // dal catalogo c'è solo il nome: lo si cerca (artista, titolo e durata) su YouTube Music
+  toast(b.fonte === 'it' ? 'Cerco «' + b.titolo + '» su YouTube Music e lo scarico sul telefono: può volerci un minuto' : 'Scarico «' + b.titolo + '» sul telefono: può volerci un minuto');
   try {
     const x = await host.scaricaRete(b);
     qui[b.id] = x && x.inArrivo ? 'attesa' : 'fatto';
-    toast(x && x.inArrivo ? 'Lo scarica il Mac appena si accende, poi arriva qui da solo' : '«' + b.titolo + '» è sul telefono');
+    toast(x && x.inArrivo ? 'Dal cloud adesso non arriva: lo scarica il Mac appena si accende, poi arriva qui da solo' : '«' + b.titolo + '» è sul telefono');
   } catch (e) { qui[b.id] = String(e && e.message || e).slice(0, 160); }
   mostra();
+}
+// Mac spento: l'anteprima di Apple suona subito (nel tocco); il file dal cloud quando è arrivato (resta in memoria: se poi
+// lo scarichi, è subito sul telefono)
+async function ascoltaCloud(b) {
+  const ora = player.now();
+  if (ora && ora.id === pidDi(b)) { player.toggle(); return; }
+  if (carica[b.id] || !host || !host.anteprimaRete) return;
+  carica[b.id] = 1; mostra();
+  if (b.fonte !== 'it') toast('Preparo l\'ascolto dal cloud: qualche secondo');
+  try { await host.anteprimaRete(b); } catch (e) { toast(String(e && e.message || e).slice(0, 160)); }
+  delete carica[b.id]; mostra();
 }
 
 function mostra() {
@@ -222,9 +254,9 @@ async function aggiornaLavori() {
 }
 
 function ascolta(id) {
-  const ora = player.now();
+  const ora = player.now(), b = risultati.find(x => x.id === id) || {};
+  if (b.cloud) { ascoltaCloud(b); return; }
   if (ora && ora.id === 'yt:' + id) { player.toggle(); return; }
-  const b = risultati.find(x => x.id === id) || {};
   player.play([{id:'yt:' + id, title:b.titolo || 'Anteprima', artist:b.artista || '', album:b.album || '', url:AX.API + 'musica/ascolta/' + encodeURIComponent(id), cover:b.copertina || ''}], 0, 'Anteprima da internet');
   if (host) toast('Preparo l\'ascolto: la prima volta ci vogliono circa 15 secondi');
   mostra();
@@ -265,7 +297,7 @@ const q0 = new URLSearchParams(location.search).get('q') || '';
 $('q').value = q0;
 // «chi sono» risponde a tutti (lo stato del Mac no agli invitati): dice se il Mac c'è e cosa vale per chi scarica
 api('io', {timeout:6000}).then(io => { mac = true; nota(); const tu = io.ruolo === 'invitato'; $('perTe').hidden = !tu; $('perSamuele').hidden = tu; },
-  () => { mac = false; nota(); if (!cloudOk()) $('nomac').textContent = 'Il Mac non risponde: ricerca e download funzionano con il Mac acceso. I siti qui sotto si aprono lo stesso.'; });
+  () => { mac = false; nota(); });
 aggiornaLavori();
 if (q0) cerca(q0); else setTimeout(() => $('q').focus(), 300);
 </script>

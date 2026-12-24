@@ -72,6 +72,7 @@ function preferito(id, on) {
   const t = A.lib.brano(id); if (!t) return false;
   on = on == null ? !t.fav : !!on;
   if (!!t.fav === on) return on;
+  if (t.ext && /^blob:/i.test(t.url || '')) return !!t.fav;   // un ascolto in memoria: riaperta l'app non c'è più
   t.fav = on;
   if (t.ext) {
     const l = (ls.get('am-fav-x', []) || []).filter(f => f && f.id !== id);
