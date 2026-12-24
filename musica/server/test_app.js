@@ -195,7 +195,11 @@ function mondo(dir, o) {
     sveglieCondivisi: 0, cercaMj: [], fileMj: [], mj: o.mj || {risultati: [], fonte: 'mj'}, mjGuasto: false, mjCercaNo: '',
     chiestiApple: [], apple: o.apple || {resultCount: 0, results: []}, appleStato: 200,
     // YouTube Music (Piped) chiesto dal telefono: di solito giù (502, come le istanze guaste vere), se no W.piped per filtro
-    chiestiPiped: [], piped: o.piped || {}, pipedStato: o.pipedStato || {'*': 502}};
+    chiestiPiped: [], piped: o.piped || {}, pipedStato: o.pipedStato || {'*': 502},
+    // i caricamenti dal telefono sul Mac (24/12/2026): W.macHa k → il brano che il Mac ha già; W.macAttesa: k che il Mac sta
+    // scaricando lui; W.caricStato: un errore per ogni nuovo caricamento (507: disco pieno); W.caricLento: ms per pezzo;
+    // W.caricPerdi: i numeri dei pezzi (contati da 1) la cui risposta si perde (il Mac il pezzo l'ha preso)
+    caric: new Map(), caricPost: [], caricOre: [], caricPezzi: [], macHa: {}, macAttesa: [], caricStato: 0, caricLento: 0, caricPerdi: new Set()};
   W.brani = new Map((o.brani || BRANI).map(b => [String(b.id), b]));
   if (o.ls) Object.keys(o.ls).forEach(k => memoria.ls.set(k, JSON.stringify(o.ls[k])));
   const errore = (nome, msg) => { const e = nome === 'TypeError' ? new TypeError(msg) : new Error(msg); if (nome !== 'TypeError') e.name = nome; e.finto = true; return e; };
@@ -879,7 +883,50 @@ function mondo(dir, o) {
     if (p === 'ascoltati' && metodo === 'POST') { W.ascolti.push(c); return json(200, {ok: true}); }
     if (p === 'cloud/condivisi' && metodo === 'POST') { W.sveglieCondivisi++; return json(200, {ok: true, attivo: true}); }
     if (p === 'cloud/gettone') return json(200, {gettone: 'g-prova', url: CLOUD, scade: Math.floor((BASE + W.ora) / 1000) + 90 * 86400});
-    if (p === 'caricamenti') return json(200, {brani: []});
+    // i caricamenti come il Mac vero (musica_libreria.py, Caricamenti e Cloud.prima_del_caricamento), quanto basta all'app:
+    // lo stesso file (nome, dimensione, data) riprende da dove era arrivato; arrivato tutto entra nella libreria (il catalogo)
+    // con i nomi del telefono; mandato di nuovo dopo la fine, il suo esito
+    const pubblicoC = r => ({id: r.id, tipo: 'brano', nome: r.nome, dimensione: r.dimensione, ricevuti: r.ricevuti, pezzo: 8 * 1048576,
+      stato: r.stato, brano: r.brano, k: r.k, gia: r.gia});
+    const stesso = (r, c2) => r.nome === c2.nome && r.dimensione === c2.dimensione && r.modificato === c2.modificato && r.k === c2.k;
+    if (p === 'caricamenti' && metodo === 'GET') return json(200, {brani: [], caricamenti: Array.from(W.caric.values()).map(pubblicoC)});
+    if (p === 'caricamenti' && metodo === 'POST') {
+      W.caricPost.push(c); W.caricOre.push(W.ora);
+      if (!c || c.tipo !== 'brano' || !c.nome || !(c.dimensione > 0) || !/\.(mp3|m4a|flac|wav|aiff|ogg|opus|aac)$/.test(c.nome)) return json(400, {errore: 'Caricamento non valido'});
+      const fatto = Array.from(W.caric.values()).find(r => r.stato === 'fatto' && stesso(r, c));
+      if (fatto) return json(200, pubblicoC(fatto));
+      if (W.macHa[c.k]) return json(200, {stato: 'fatto', brano: W.macHa[c.k], gia: true});
+      if (W.macAttesa.indexOf(c.k) >= 0) return json(200, {stato: 'attesa', errore: 'Il Mac lo sta scaricando adesso: arriva da lì'});
+      if (W.caricStato) return json(W.caricStato, {errore: 'Sul Mac mini restano meno di 50 GB liberi: i caricamenti sono fermi'});
+      const g = Array.from(W.caric.values()).find(r => r.stato === 'in arrivo' && stesso(r, c));
+      if (g) return json(200, pubblicoC(g));
+      const r = {id: 'f' + String(W.caric.size + 1).padStart(15, '0'), nome: c.nome, dimensione: c.dimensione, modificato: c.modificato, k: c.k,
+        tag: c.tag || {}, durata: c.durata, copertina: c.copertina, ricevuti: 0, stato: 'in arrivo', parti: []};
+      W.caric.set(r.id, r);
+      return json(200, pubblicoC(r));
+    }
+    if ((x = /^caricamenti\/([0-9a-f]{16})\?da=(\d+)$/.exec(p)) && metodo === 'PUT') {
+      const r = W.caric.get(x[1]), da = +x[2], n = W.caricPezzi.push({id: x[1], da, n: c && c.size});
+      let rr;
+      if (!r) rr = json(404, {errore: 'Caricamento non trovato'});
+      else if (r.stato !== 'in arrivo') rr = json(409, {errore: 'Caricamento già finito', ricevuti: r.ricevuti, stato: r.stato});
+      else if (da !== r.ricevuti) rr = json(409, {errore: 'Il pezzo non è quello atteso', ricevuti: r.ricevuti});
+      else if (!c || !c.size || da + c.size > r.dimensione) rr = json(400, {errore: 'Pezzo non valido'});
+      else {
+        r.parti.push(W.byte(c)); r.ricevuti += c.size;
+        if (r.ricevuti === r.dimensione) {   // nella libreria, con i nomi del telefono
+          const sid = 'e' + String(W.caric.size).padStart(15, '0');
+          W.brani.set(sid, {id: sid, title: r.tag.titolo, artist: r.tag.artista, album: r.tag.album || '', duration: r.durata || 0, size: r.dimensione,
+            added: Math.floor((BASE + W.ora) / 1000)});
+          W.vCat++;
+          r.stato = 'fatto'; r.brano = sid;
+        }
+        rr = json(200, pubblicoC(r));
+      }
+      if (W.caricPerdi.has(n)) rr = {dove: 'perso'};   // il Mac l'ha preso, la risposta non arriva
+      return W.caricLento ? {dove: 'mac', attesa: cb => W.dopo(() => cb(rr), W.caricLento)} : rr;
+    }
+    if ((x = /^caricamenti\/([0-9a-f]{16})$/.exec(p)) && metodo === 'GET') { const r = W.caric.get(x[1]); return r ? json(200, pubblicoC(r)) : json(404, {}); }
     if ((x = /^chiamate\/attendi\?disp=[\w-]+(&dopo=\d+&attesa=25)?$/.exec(p))) return x[1] ? {dove: 'mac', attesa: cb => attesaLunga(cb, {seq: 1, chiamate: []})} : json(200, {seq: 1, chiamate: []});
     W.sconosciute.push(metodo + ' ' + u);
     return json(404, {errore: 'non c\'è'});
@@ -895,7 +942,7 @@ function mondo(dir, o) {
       text: () => P.resolve(rr.json !== undefined ? JSON.stringify(rr.json) : ''),
       blob: () => P.resolve(rr.blob || new BlobF([], {}))};
   }
-  const statoRete = dove => (dove === 'mac' ? W.rete.mac : dove === 'cloud' ? W.rete.cloud : dove === 'lrclib' ? W.rete.lrclib || 'ok' : 'ok');
+  const statoRete = dove => (dove === 'mac' ? W.rete.mac : dove === 'cloud' ? W.rete.cloud : dove === 'lrclib' ? W.rete.lrclib || 'ok' : dove === 'perso' ? 'errore' : 'ok');
   function fetchF(url, opt) {
     opt = opt || {};
     const metodo = String(opt.method || 'GET').toUpperCase(), u = String(url);
@@ -914,7 +961,7 @@ function mondo(dir, o) {
       const st = statoRete(rr.dove);
       if (st === 'giu') return;
       if (st === 'errore') { W.dopo(() => fine(() => ko(errore('TypeError', 'Load failed'))), 80); return; }
-      if (rr.attesa) { rr.attesa(x => fine(() => ok(risposta(x)))); return; }
+      if (rr.attesa) { rr.attesa(x => fine(() => (x.dove === 'perso' ? ko(errore('TypeError', 'Load failed')) : ok(risposta(x))))); return; }
       W.dopo(() => { if (statoRete(rr.dove) !== 'giu') fine(() => ok(risposta(rr))); }, rr.dove === 'cloud' ? 120 : 40);
     });
   }
@@ -1798,6 +1845,7 @@ function run(argv) {
     W.brani.set('7', {id: 7, title: 'Dal video', artist: 'Altro', album: '', duration: 200, size: 4321, added: 400});
     W.vCat++;
     W.condivisi.find(v => v.k === 'yt:AAAAAAAAAAA').sid = '7';
+    W.caricStato = 503;   // questo Mac non prende i brani di qui: il caricamento è nella prova «Mac tornato»
     W.rete.mac = 'ok';
     W.nascondi(); W.mostra();
     W.avanza(90000);
@@ -1819,6 +1867,119 @@ function run(argv) {
     ok(!T.has('q12345') && !saved.has('q12345'), 'tolto dall\'iPad e ancora qui');
     ok(T.has('d1111111111111111') && saved.has('d1111111111111111') && volte() === 1, 'il brano rifiutato, un\'ora dopo (rimandato o tolto): ' + volte());
     ok(T.has('dfedcba9876543210'), 'tolto un brano che è ancora nell\'elenco');
+    pulito(W);
+  });
+
+  // 24/12/2026, Samuele: «Dammi la possibilità di effettuare localmente il download della musica senza mac collegato,
+  // quando il mac si collega effettua l'upload della nuova musica non sul mac, ma nel mentre dammi la possibilità di
+  // effettuare il download su iPhone». I brani presi qui con il Mac spento (dal disco, da internet) il Mac non li ha: quando
+  // risponde, il telefono glieli carica a pezzi (uno interrotto riprende da dove era arrivato) e intanto i download vanno
+  // avanti. Nella libreria diventano i brani del Mac con il file di qui, senza riscaricarli; uno che il Mac ha già non si
+  // carica (il suo file sostituisce quello preso da internet), uno che sta scaricando lui si aspetta, l'originale dal disco
+  // di un altro dispositivo non si carica (qui c'è una copia cercata per nome). Con il disco del Mac pieno si ferma per un'ora
+  prova('Mac tornato: il telefono gli carica i brani presi qui (a pezzi, con la ripresa) e intanto scarica; poi sono i brani della libreria, senza riscaricarli', () => {
+    const ora = BASE / 1000;
+    const ls = Object.assign({'am-cloud': {url: CLOUD, g: 'g-prova', scade: ora + 80 * 86400, preso: BASE - 3600e3, disp: [], letto: BASE - 60e3, giu: 0},
+      'am-io': {ruolo: 'proprietario', persona: null}, 'am-testi-scorta': false, 'am-dev-nome': 'iPhone di prova'}, NON_TUTTO);
+    const brano = (id, x) => Object.assign({id, title: '', artist: '', album: '', duration: 180, added: 50, size: 1e6, fav: false, plays: 0, last: 0, cover: null}, x);
+    const dati = n => { const u = new Uint8Array(n); for (let i = 0; i < n; i++) u[i] = (i * 7 + (i >> 11)) & 255; return u; };
+    const uguali = (parti, u) => { let o = 0; for (const x of parti) { for (let i = 0; i < x.length; i++) if (x[i] !== u[o + i]) return false; o += x.length; } return o === u.length; };
+    const mio = brano('d0123456789abcdef', {src: 'disco|mia canzone.flac', title: 'Mia canzone', artist: 'Io', album: 'Casa', size: 5e6, added: 40, fav: true});
+    const rete = brano('yAAAAAAAAAAA', {title: 'Dal video', artist: 'Altro', size: 3e6, added: 90, daRete: true, cover: 'u:https://i.ytimg.com/vi/AAAAAAAAAAA/mqdefault.jpg'});
+    const gia = brano('yBBBBBBBBBBB', {title: 'Già sul Mac', artist: 'Altro', added: 80, daRete: true});
+    const lui = brano('yCCCCCCCCCCC', {title: 'Lo scarica il Mac', artist: 'Altro', added: 70, daRete: true});
+    const altrui = brano('dfedcba9876543210', {cond: 'd:fedcba9876543210', title: 'Dal disco altrui', artist: 'Qualcuno', added: 60, daRete: true, da: 'iPad'});
+    const meta = [mio, rete, gia, lui, altrui], uMio = dati(5e6), uRete = dati(3e6);
+    const files = {[mio.id]: {size: 5e6, type: 'audio/flac', _dati: uMio}, [rete.id]: {size: 3e6, type: 'audio/mpeg', _dati: uRete}};
+    [gia, lui, altrui].forEach(t => { files[t.id] = {size: 1e6, type: 'audio/mpeg', _dati: dati(1e6)}; });
+    const condivisi = [{k: 'd:fedcba9876543210', titolo: 'Dal disco altrui', artista: 'Qualcuno', durata: 180, fonte: 'disco', da: 'iPad'}];
+    const W = nuovo({memoria: memoriaCon(BRANI.map(metaDi).concat(meta), files, ls), mac: 'giu', cloudBrani: [], condivisi});
+    Object.keys(files).forEach(k => Object.setPrototypeOf(files[k], W.Blob.prototype));
+    W.carica();
+    W.avanza(20000);
+    const T = W.A.lib.T, saved = W.A.lib.saved, C = W.A.condivisi;
+    W.nascondi(); W.mostra(); W.avanza(10000);   // riaperta con il Mac spento: niente caricamenti
+    ok(!W.caricPost.length, 'caricato con il Mac spento: ' + JSON.stringify(W.caricPost));
+    ok(C.daCaricare().map(t => t.id).join() === 'd0123456789abcdef,yAAAAAAAAAAA,yBBBBBBBBBBB,yCCCCCCCCCCC',
+      'da caricare (prima dal disco, poi i più recenti; non l\'originale di un altro): ' + C.daCaricare().map(t => t.id).join());
+    // il Mac torna, con il disco pieno: un tentativo, poi tutto fermo per un'ora, e lo dice
+    W.macHa['yt:BBBBBBBBBBB'] = 'b000000000000008';
+    W.brani.set('b000000000000008', {id: 'b000000000000008', title: 'Già sul Mac', artist: 'Altro', album: '', duration: 180, size: 2e6, added: 300});
+    W.vCat++;
+    W.macAttesa.push('yt:CCCCCCCCCCC');
+    W.caricStato = 507; W.caricLento = 3000; W.caricPerdi.add(2);
+    W.rete.mac = 'ok';
+    W.nascondi(); W.mostra();
+    ok(W.finche(() => W.caricPost.length, 60000) >= 0, 'il Mac è tornato e non carica niente');
+    W.avanza(1000);
+    W.tocca('#tabs button[data-t="libreria"]'); W.tocca('#view [data-p="scaricati"]'); W.avanza(300);
+    ok(/Il caricamento sul Mac dei brani presi qui è in pausa: Sul Mac mini restano meno di 50 GB liberi/.test(W.testo('#dlBox')), 'disco del Mac pieno: «' + W.testo('#dlBox') + '»');
+    W.avanza(30 * 60e3);
+    ok(W.caricPost.length === 1 && !W.caricPezzi.length, 'con il disco del Mac pieno riprova prima di un\'ora: ' + W.caricPost.length);
+    // liberato: si carica, a pezzi di 2 MB, i nomi e la copertina del telefono
+    W.caricStato = 0;
+    ok(W.finche(() => W.caricPezzi.length, 40 * 60e3) >= 0, 'dopo un\'ora non riprende');
+    ok(W.caricOre[1] - W.caricOre[0] <= 3600e3 + 90e3, 'riprende tardi: ' + (W.caricOre[1] - W.caricOre[0]) / 1000 + ' s');
+    const p0 = W.caricPost[1];
+    ok(p0.k === 'd:0123456789abcdef' && p0.nome === 'Io - Mia canzone.flac' && p0.dimensione === 5e6 && p0.modificato === 40 && p0.durata === 180 &&
+      JSON.stringify(p0.tag) === '{"titolo":"Mia canzone","artista":"Io","album":"Casa"}' && !p0.copertina, 'il primo: ' + JSON.stringify(p0));
+    // intanto i download vanno avanti: un brano del Mac toccato adesso arriva mentre il caricamento è a metà
+    W.A.scarica.metti(['r3'], {davanti: true});
+    ok(W.finche(() => saved.has('r3'), 2500) >= 0 && C.stato().carica.gira, 'il download aspetta il caricamento: ' + saved.has('r3') + ' ' + JSON.stringify(C.stato().carica));
+    W.avanza(500);   // il riquadro si ridisegna 400 ms dopo l'ultimo cambiamento
+    ok(/Carico sul Mac i brani presi qui: adesso «Mia canzone» \(ne restano 4\)\. Intanto i download vanno avanti/.test(W.testo('#dlBox')), 'mentre carica: «' + W.testo('#dlBox') + '»');
+    // la risposta al secondo pezzo si perde (il Mac l'ha preso): un minuto dopo riprende da dove è arrivato il Mac
+    ok(W.finche(() => !C.stato().carica.gira, 30000) >= 0 && C.stato().carica.perche === 'il Mac non risponde', 'risposta persa: ' + JSON.stringify(C.stato().carica));
+    ok(W.finche(() => W.caric.get('f000000000000001').stato === 'fatto', 120000) >= 0, 'non riprende: ' + JSON.stringify(W.caricPezzi));
+    const rMio = W.caric.get('f000000000000001'), pezzi = W.caricPezzi.filter(x => x.id === rMio.id);
+    ok(pezzi.map(x => x.da).join() === '0,2097152,4194304' && pezzi.every(x => x.n <= 2097152) && uguali(rMio.parti, uMio),
+      'i pezzi: ' + JSON.stringify(pezzi) + ' ' + uguali(rMio.parti, uMio));
+    // l'app va via a metà del secondo (iOS la ferma presto): si ferma al pezzo, e riprende da lì quando torna a schermo
+    ok(W.finche(() => W.caricPezzi.some(x => x.id === 'f000000000000002'), 30000) >= 0, 'il secondo non parte: ' + JSON.stringify(C.stato().carica));
+    W.nascondi();
+    const nP = W.caricPezzi.length;
+    W.avanza(60000);
+    ok(W.caricPezzi.length === nP && W.caric.get('f000000000000002').stato === 'in arrivo', 'caricato con l\'app nascosta: ' + JSON.stringify(W.caricPezzi.slice(nP)));
+    W.mostra();
+    // poi gli altri: quello preso da internet con la sua copertina; quello che il Mac ha già e quello che sta scaricando lui no
+    ok(W.finche(() => C.stato().carica.fatti === 2 && !C.stato().carica.gira, 120000) >= 0, 'non finisce: ' + JSON.stringify(C.stato().carica));
+    const rRete = W.caric.get('f000000000000002'), ks = W.caricPost.map(c => c.k);
+    ok(rRete && rRete.k === 'yt:AAAAAAAAAAA' && rRete.copertina === 'https://i.ytimg.com/vi/AAAAAAAAAAA/mqdefault.jpg' && rRete.nome === 'Altro - Dal video.mp3' &&
+      uguali(rRete.parti, uRete) && W.caricPezzi.filter(x => x.id === 'f000000000000002').map(x => x.da).join() === '0,2097152', 'il brano da internet: ' + JSON.stringify(rRete && Object.assign({}, rRete, {parti: rRete.parti.length})));
+    ok(ks.indexOf('yt:BBBBBBBBBBB') >= 0 && ks.indexOf('yt:CCCCCCCCCCC') >= 0 && ks.indexOf('d:fedcba9876543210') < 0 && W.caric.size === 2 &&
+      W.caricPezzi.every(x => x.id === rMio.id || x.id === rRete.id), 'caricati: ' + ks.join() + ' / ' + W.caric.size);
+    ok(C.stato().carica.gia === 1, 'il Mac l\'aveva già: ' + JSON.stringify(C.stato().carica));
+    // nella libreria: i brani di qui diventano quelli del Mac con il loro file (niente da riscaricare), preferito compreso
+    const sMio = 'r' + rMio.brano, sRete = 'r' + rRete.brano;
+    ok(W.finche(() => T.has(sMio) && T.has(sRete) && !T.has(mio.id) && !T.has(rete.id) && T.has('rb000000000000008') && !T.has(gia.id), 30000) >= 0,
+      'non agganciati: ' + [sMio, sRete, mio.id, rete.id, gia.id].map(id => id + ':' + T.has(id)).join(' '));
+    ok(saved.has(sMio) && saved.has(sRete) && T.get(sMio).title === 'Mia canzone' && T.get(sMio).fav, 'il brano agganciato: ' + JSON.stringify(T.get(sMio)));
+    // l'elenco condiviso non sa ancora che il Mac li ha (lo segna al suo giro): non tornano «solo su un altro dispositivo»
+    ok(['d:0123456789abcdef', 'yt:AAAAAAAAAAA', 'yt:BBBBBBBBBBB'].every(k => W.condivisi.some(v => v.k === k && !v.sid)), 'non nell\'elenco: ' + JSON.stringify(W.condivisi));
+    C.sync(); W.avanza(3000);
+    ok(!T.has(mio.id) && !T.has(rete.id) && !T.has(gia.id), 'tornati dall\'elenco: ' + [mio.id, rete.id, gia.id].map(id => id + ':' + T.has(id)).join(' '));
+    // il Mac li segna: non serve più ricordarlo
+    W.condivisi.find(v => v.k === 'd:0123456789abcdef').sid = rMio.brano;
+    C.sync(); W.avanza(3000);
+    const agg = JSON.parse(W.memoria.ls.get('am-agganciati'));
+    ok(!agg['d:0123456789abcdef'] && agg['yt:AAAAAAAAAAA'] === rRete.brano && !T.has(mio.id) && T.has(sMio), 'ricordati: ' + JSON.stringify(agg));
+    W.avanza(120000);
+    ok(W.richieste.indexOf('GET api/musica/file/' + rMio.brano) < 0 && W.richieste.indexOf('GET api/musica/file/' + rRete.brano) < 0,
+      'riscaricato un brano caricato da qui');
+    // quello che il Mac aveva già: il suo file sostituisce quello preso da internet (la qualità migliore)
+    ok(W.richieste.indexOf('GET api/musica/file/b000000000000008') >= 0 && saved.has('rb000000000000008'), 'il file del Mac non è arrivato');
+    // quello che il Mac stava scaricando: mezz'ora dopo si richiede; il Mac l'ha preso, si aggancia senza caricarlo. Anche con
+    // il cloud in pausa (i limiti del giorno finiti: l'elenco condiviso si ferma), il caricamento è una catena a parte
+    W.A.cloudSegnaGiu(null, {pausa_fino: Math.floor((BASE + W.ora) / 1000) + 3 * 3600}, 'prova');
+    W.macAttesa.length = 0;
+    W.macHa['yt:CCCCCCCCCCC'] = 'c000000000000009';
+    W.brani.set('c000000000000009', {id: 'c000000000000009', title: 'Lo scarica il Mac', artist: 'Altro', album: '', duration: 180, size: 2e6, added: 400});
+    W.vCat++;
+    W.avanza(35 * 60e3);
+    ok(T.has('rc000000000000009') && !T.has(lui.id) && W.caric.size === 2, 'quello scaricato dal Mac: ' + T.has(lui.id) + ' ' + W.caricPost.map(c => c.k).join());
+    const oreC = W.caricPost.map((c, i) => c.k === 'yt:CCCCCCCCCCC' ? W.caricOre[i] : -1).filter(t => t >= 0);
+    ok(oreC.length === 2 && oreC[1] - oreC[0] >= 30 * 60e3 && oreC[1] - oreC[0] <= 30 * 60e3 + 90e3, 'richiesto dopo: ' + oreC.map(t => t / 1000).join());
+    ok(T.has(altrui.id) && saved.has(altrui.id) && !C.daCaricare().length, 'resta da caricare: ' + C.daCaricare().map(t => t.id).join());
     pulito(W);
   });
 

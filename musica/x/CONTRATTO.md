@@ -163,6 +163,7 @@ Un invitato usa anche `cerca.html`: i brani che scarica vanno in «Da controllar
 | Metodo | Percorso | Risposta |
 |---|---|---|
 | POST | `caricamenti` `{tipo:'brano', nome, dimensione, modificato}` | il caricamento `{id, ricevuti, stato:'in arrivo', pezzo}`; lo stesso file (nome, dimensione, data) a metà: lo stesso, da riprendere |
+| POST | `caricamenti` `{tipo:'brano', nome, dimensione, modificato, k, tag:{titolo, artista, album}, durata, copertina}` (solo Samuele: l'app carica i brani presi sul telefono, `app/condivisi.js`) | come sopra, con la voce dell'elenco condiviso `k` (400 se non valida); oppure `{stato:'fatto', brano, gia:true}` (il Mac l'ha già: niente da caricare), `{stato:'attesa', errore}` (lo sta scaricando il Mac) o l'esito dello stesso file già arrivato. Arrivato: nella libreria con i nomi `tag` (e la copertina, solo da YouTube o dal catalogo di Apple) e segnato preso nell'elenco |
 | POST | `caricamenti` `{tipo:'film', titolo, nome, dimensione, modificato}` | la richiesta `{id, stato:'richiesta'}` (di Samuele: `'consentito'`) |
 | PUT | `caricamenti/<id>?da=<byte>` (corpo: i byte, al più 8 MB) | `{ricevuti, stato}`; alla fine `fatto` (brano: `elemento`; film: `finale`) o `errore`; 409 `{ricevuti}` = riprendi da lì; 429 limite di oggi; 507 disco quasi pieno |
 | GET | `caricamenti` | `{caricamenti:[a metà e film], brani:[{id, stato:'attesa'\|'approvato'\|'scartato', origine:'caricato'\|'scaricato', titolo, artista…}], oggi:{usati, limite}\|null}` |

@@ -12,7 +12,8 @@
    'it:<numero>' → 'a<numero>' (un brano del catalogo di Apple Music, scelto con il Mac spento: non ha ancora un file da
    nessuna parte, lo cerca e lo scarica il Mac). Tolto da un dispositivo, esce da tutti.
    DA DOVE: con il Mac acceso lo scarica il Mac (yt-dlp, la qualità migliore: il telefono prende poi il suo file); con il
-   Mac spento dal cloud, direttamente sul telefono, e il Mac lo sostituisce con il suo file quando torna (am-dacloud).
+   Mac spento dal cloud, direttamente sul telefono. Quando il Mac torna raggiungibile è il telefono a caricarglielo (vedi
+   «il caricamento sul Mac», in fondo): il Mac lo mette nella libreria e il telefono tiene il suo file.
    IL MAC SPENTO (24/12/2026, Samuele: «Non posso tenere il mac acceso e raggiungibile, mi serve scaricare tutto in
    locale direttamente»). Provato in produzione: il cloud cerca su YouTube Music attraverso Piped (mp3juice rifiuta
    Cloudflare, YouTube quasi sempre), e il file lo dà il convertitore di riserva di mp3juice (vedi il Worker). Se il
@@ -60,14 +61,16 @@ function senzaRete(e) {
 }
 
 /* ---------- che cosa cambia in libreria con l'elenco arrivato (senza rete) ----------
-   voci: l'elenco del cloud; o = {T, saved}. Torna {nuovi: [meta], collega: [[id, 'r'+sid]], togli: [id]} */
+   voci: l'elenco del cloud; o = {T, saved, mandati, agganciati}. agganciati: k → il brano della libreria che ha preso un
+   brano caricato da qui (il Mac lo segna nell'elenco al suo giro: fino ad allora vale questo). Torna {nuovi: [meta],
+   collega: [[id, 'r'+sid]], togli: [id]} */
 function unisci(voci, o) {
   const nuovi = [], collega = [], togli = [], visti = new Set();
   for (const v of voci) {
     if (!v || !RE_K.test(String(v.k || '')) || !v.titolo) continue;
-    const id = idDi(v.k), t = o.T.get(id);
+    const id = idDi(v.k), t = o.T.get(id), sid = v.sid || (o.agganciati && o.agganciati[v.k]) || '';
     visti.add(v.k);
-    if (v.sid && o.T.has('r' + v.sid)) { if (t) collega.push([id, 'r' + v.sid]); continue; }
+    if (sid && o.T.has('r' + sid)) { if (t) collega.push([id, 'r' + sid]); continue; }
     if (t) continue;
     nuovi.push({id, cond: v.k, fonte: v.fonte || 'disco', title: v.titolo, artist: v.artista || '', album: v.album || '',
       duration: +v.durata || 0, added: +v.t || Date.now(), size: 0, cover: v.copertina ? 'u:' + v.copertina : null,
@@ -112,7 +115,7 @@ function mieiNuovi() {
 }
 
 /* ---------- il brano di qui diventa quello della libreria del Mac ---------- */
-async function collega(da, a) {
+async function collega(da, a, tieni) {
   const t = T().get(da), r = T().get(a);
   if (!t || !r || suona(da)) return false;   // quello che suona si aggancia dopo
   if (A.lib.saved.has(da) && !A.lib.saved.has(a)) {
@@ -120,8 +123,9 @@ async function collega(da, a) {
     if (b) {
       await A.archivio.metti('files', b, a);
       A.lib.saved.add(a);
-      // preso da internet o dal cloud: il Mac lo sostituisce con il suo file; dal disco è l'originale, resta
-      if (t.daRete && A.scarica && A.scarica.daRete) A.scarica.daRete(a);
+      // preso da internet o dal cloud: il Mac lo sostituisce con il suo file; dal disco è l'originale, resta. Caricato da qui
+      // (tieni): il file del Mac è questo, resta
+      if (t.daRete && !tieni && A.scarica && A.scarica.daRete) A.scarica.daRete(a);
       else if (A.scarica && A.scarica.dalDisco) A.scarica.dalDisco(a);
     }
   }
@@ -299,9 +303,13 @@ async function sync() {
       const nell = new Set(voci.map(v => v && v.k));
       for (const v of nuovi) { if (nell.has(v.k)) C.mandati.add(v.k); else C.rifiutati[v.k] = Date.now() + 86400000; }
       salva();
-      const u = unisci(voci, {T: T(), saved: A.lib.saved, mandati: C.mandati});
+      const u = unisci(voci, {T: T(), saved: A.lib.saved, mandati: C.mandati, agganciati: K.agganciati});
+      // l'elenco sa ormai il brano della libreria (o la voce non c'è più): non serve ricordarlo
+      const conSid = new Set(voci.filter(v => v && v.sid).map(v => v.k));
+      for (const k of Object.keys(K.agganciati)) if (conSid.has(k) || (voci.length && !nell.has(k))) delete K.agganciati[k];
+      salvaK();
       for (const t of u.nuovi) { T().set(t.id, t); A.archivio.metti('meta', t).catch(() => { }); cambiata = true; }
-      for (const [da, a] of u.collega) if (await collega(da, a)) cambiata = true;
+      for (const [da, a] of u.collega) if (await collega(da, a, tieneFile(da))) cambiata = true;
       for (const id of u.togli) if (await togliQui(id)) { C.mandati.delete(kDi(id)); cambiata = true; }
       if (u.togli.length) salva();
       // aggiornati: il Mac non l'ha trovato (errore) o ce l'ha (sid, il brano della libreria arriva con il catalogo)
@@ -328,21 +336,24 @@ async function sync() {
     if (cambiata) A.emetti('download');
     // qualcosa in arrivo: si ricontrolla presto (il Mac lo sta scaricando, o il cloud lo dà un brano alla volta)
     C.t = setTimeout(sync, C.voluti.size && A.mac.su ? 20000 : C.inArrivo && !A.mac.su ? 60000 : GIRO);
+    if (A.mac.su) setTimeout(carica, 2000);   // i brani di qui che il Mac non ha
   }
 }
 // i brani dell'elenco che sono solo su un altro dispositivo (o nel Mac, ma il catalogo qui non li ha ancora)
 const daPrendere = () => Array.from(T().values()).filter(t => t.cond && !t.remote && !A.lib.saved.has(t.id));
-function sveglia(subito) {   // il Mac rilegge l'elenco condiviso adesso (al più ogni 5 minuti, se non per un brano nuovo)
+// il Mac rilegge l'elenco condiviso adesso (al più ogni 5 minuti, se non per un brano nuovo). k: un brano toccato per
+// ascoltarlo: il Mac lo prende subito, senza aspettare che glielo carichi il telefono che ce l'ha
+function sveglia(subito, k) {
   if (!A.mac.su || (!subito && Date.now() - C.svegliato < 300000)) return;
   C.svegliato = Date.now();
-  A.posta(A.XAPI + 'cloud/condivisi', {}, 10000).catch(() => { });
+  A.posta(A.XAPI + 'cloud/condivisi', k ? {subito: [k]} : {}, 10000).catch(() => { });
 }
 let catena = Promise.resolve();   // un brano alla volta (anche quelli toccati): la rete resta alla musica
 function inFila(f) { const p = catena.then(f, f); catena = p.catch(() => { }); return p; }
 async function prendiUno(id) {
   if (id && A.lib.saved.has(id)) return true;
   if (G.document.hidden || !A.archivio.pronto()) return false;
-  if (A.mac.su) { sveglia(!!id); return false; }   // con il Mac lo scarica lui, alla qualità migliore
+  if (A.mac.su) { const x = id && T().get(id); sveglia(!!id, x && x.cond); return false; }   // con il Mac lo scarica lui, alla qualità migliore
   const ora = Date.now();
   if (!id && C.reteNo > ora) return false;   // il convertitore adesso non dà i file: da soli no (toccati sì)
   const L = id ? [T().get(id)].filter(t => t && !t.remote) : daPrendere().filter(t => !(C.falliti[t.cond] > ora))
@@ -416,11 +427,182 @@ function tolto(id) {
   setTimeout(sync, 500);
 }
 
+/* ---------- il caricamento sul Mac (24/12/2026, Samuele: «quando il mac si collega effettua l'upload della nuova musica
+   non sul mac, ma nel mentre dammi la possibilità di effettuare il download su iPhone») ----------
+   Quando il Mac risponde, i brani presi su questo telefono che il Mac non ha (dal disco, da internet con il Mac spento)
+   gli arrivano da qui, a pezzi (come «Carica nella libreria»): uno interrotto riprende da dove era arrivato. Il Mac li
+   mette nella libreria con i nomi e la copertina che sa il telefono e li segna presi nell'elenco condiviso (gli altri
+   dispositivi li prendono da lì); il brano di qui diventa quello della libreria e tiene il suo file: niente da
+   riscaricare. Se il Mac l'ha già (anche solo nella libreria) non si carica, si aggancia; se lo sta scaricando lui si
+   aspetta il suo. Una catena a parte: i download sul telefono (dal Mac, dal cloud) vanno avanti intanto. Un brano alla
+   volta, con l'app a schermo, solo per Samuele. Un brano dal disco di un altro dispositivo preso qui cercando il nome no:
+   l'originale è là (lo carica quel dispositivo).
+   caricati: id di qui → {s: il brano della libreria, f: 1 se il Mac ha il file di qui (resta), 0 se aveva già il suo}:
+   si agganciano appena il catalogo ha il brano; poi agganciati (k → s) finché l'elenco condiviso non ha il brano (vedi
+   unisci: senza, la voce tornerebbe «solo su un altro dispositivo»). no: k → fino a quando non si riprova (il Mac non lo vuole, o adesso no) */
+const PEZZO_MAX = 2 * 1048576, PAUSA_CARICA = 3600000, PAUSA_NO = 86400000, PAUSA_ATTESA = 30 * 60000;
+const K = {gira: false, ora: '', fatti: 0, gia: 0, ferma: 0, perche: '', t: 0, d: 0, no: ls.get('am-carica-no', {}), caricati: ls.get('am-caricati', {}),
+  agganciati: ls.get('am-agganciati', {})};
+const salvaK = () => { ls.set('am-carica-no', K.no); ls.set('am-caricati', K.caricati); ls.set('am-agganciati', K.agganciati); };
+const ha = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+const tieneFile = id => !!(ha(K.caricati, id) && K.caricati[id].f);
+function daCaricare() {
+  const L = [], ora = Date.now();
+  for (const t of T().values()) {
+    const k = t.cond || kDi(t.id);
+    if (!RE_K.test(k) || t.remote || t.ext || t.gone || t.sidCond || !t.title || !A.lib.saved.has(t.id) || ha(K.caricati, t.id) || K.no[k] > ora) continue;
+    if (t.cond && k.indexOf('d:') === 0) continue;   // dal disco di un altro dispositivo: qui c'è una versione cercata per nome
+    L.push(t);
+  }
+  // prima quelli dal disco (l'originale c'è solo qui), poi i più recenti
+  return L.sort((a, b) => ((b.id[0] === 'd' ? 1 : 0) - (a.id[0] === 'd' ? 1 : 0)) || (b.added || 0) - (a.added || 0));
+}
+const puoCaricare = () => A.mac.su && A.servito() && A.archivio.pronto() && !!(A.lib.letta && A.lib.letta()) && !G.document.hidden &&
+  !!A.io && A.io.ruolo === 'proprietario' && !(K.ferma > Date.now());
+const EST_TIPO = {'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/m4a': 'm4a', 'audio/aac': 'aac',
+  'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/wave': 'wav', 'audio/aiff': 'aiff',
+  'audio/x-aiff': 'aiff', 'audio/ogg': 'ogg', 'audio/opus': 'opus'};
+const RE_EST = /^(?:mp3|m4a|m4b|aac|flac|wav|aif|aiff|ogg|oga|opus|mp4)$/;
+async function estensione(t, b) {   // quella del file sul disco; se no dal tipo; se no dai primi byte
+  const n = (/\.([a-z0-9]{2,4})$/i.exec(String(t.src || '').indexOf('disco|') === 0 ? t.src : '') || ['', ''])[1].toLowerCase();
+  if (RE_EST.test(n)) return n;
+  const x = EST_TIPO[String(b.type || '').split(';')[0].trim().toLowerCase()];
+  if (x) return x;
+  try {
+    const h = new Uint8Array(await b.slice(0, 12).arrayBuffer()), s = (a, z) => String.fromCharCode.apply(null, Array.from(h.subarray(a, z)));
+    if (s(4, 8) === 'ftyp') return 'm4a';
+    if (s(0, 4) === 'fLaC') return 'flac';
+    if (s(0, 4) === 'RIFF') return 'wav';
+    if (s(0, 4) === 'OggS') return 'ogg';
+    if (s(0, 4) === 'FORM') return 'aiff';
+  } catch (e) { }
+  return 'mp3';
+}
+const nomeFile = (t, est) => ((t.artist ? t.artist + ' - ' : '') + t.title).replace(/[\\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180) + '.' + est;
+// un errore del Mac: il brano si salta per un giorno (non lo vuole: 400, 413, 415), o si fermano tutti per un'ora (disco
+// pieno, troppi a metà, un Mac senza i caricamenti) o per un giorno (403: non è Samuele)
+function noDalMac(k, st, j, pausa) {
+  const e = (j && j.errore) || ('il Mac risponde ' + st);
+  K.perche = e;
+  if (st === 400 || st === 413 || st === 415 || pausa) { K.no[k] = Date.now() + (pausa || PAUSA_NO); salvaK(); return 'salta'; }
+  K.ferma = Date.now() + (st === 403 ? PAUSA_NO : PAUSA_CARICA);
+  return 'ferma';
+}
+async function caricaUno(t) {
+  const k = t.cond || kDi(t.id);
+  let b = null;
+  try { b = await A.archivio.prendi('files', t.id); } catch (e) { }
+  if (!b || !b.size) { K.no[k] = Date.now() + PAUSA_NO; salvaK(); return 'salta'; }   // il file non si legge: domani
+  const corpo = {tipo: 'brano', nome: nomeFile(t, await estensione(t, b)), dimensione: b.size, modificato: Math.round(+t.added || 0) || 1, k,
+    tag: {titolo: t.title, artista: t.artist || '', album: t.album || ''}, durata: Math.round(+t.duration || 0)};
+  if (/^u:https:\/\//.test(String(t.cover || ''))) corpo.copertina = t.cover.slice(2);
+  let x;
+  try { x = await A.posta(A.XAPI + 'caricamenti', corpo, 30000); } catch (e) { K.perche = 'il Mac non risponde'; return 'ferma'; }
+  if (!x.ok || !x.j) return noDalMac(k, x.status, x.j);
+  let j = x.j;
+  if (j.stato === 'attesa') { K.no[k] = Date.now() + PAUSA_ATTESA; salvaK(); return 'salta'; }   // lo sta scaricando il Mac
+  if (j.stato !== 'fatto') {
+    if (!/^[0-9a-f]{16}$/.test(String(j.id || ''))) return noDalMac(k, 500, null);
+    const pezzo = Math.max(65536, Math.min(+j.pezzo || PEZZO_MAX, PEZZO_MAX));
+    let da = +j.ricevuti || 0, rifiuti = 0;
+    while (j.stato === 'in arrivo') {
+      if (!puoCaricare()) return 'ferma';   // l'app va via, il Mac sparisce: si riprende da qui la prossima volta
+      const prima = da;
+      let r;
+      try {
+        r = await A.json(A.XAPI + 'caricamenti/' + j.id + '?da=' + da, {method: 'PUT', headers: {'Content-Type': 'application/octet-stream'},
+          body: b.slice(da, Math.min(b.size, da + pezzo))}, 180000);
+      } catch (e) { K.perche = 'il Mac non risponde'; return 'ferma'; }
+      if (r.status === 409 && r.j && typeof r.j.ricevuti === 'number') {   // il Mac ha già di più (o di meno): da lì
+        if (r.j.stato && r.j.stato !== 'in arrivo') {   // finito intanto (la risposta all'ultimo pezzo si era persa)
+          const g = await A.json(A.XAPI + 'caricamenti/' + j.id, {}, 30000).catch(() => null);
+          if (!g || !g.ok || !g.j) return 'ferma';
+          j = g.j;
+          break;
+        }
+        if (++rifiuti > 5) return noDalMac(k, 409, r.j, PAUSA_ATTESA);
+        da = r.j.ricevuti;
+        continue;
+      }
+      // sparito sul Mac (lasciato a metà troppo a lungo): si ricomincia tra poco, da capo
+      if (r.status === 404) return noDalMac(k, 404, r.j, 10 * 60000);
+      if (!r.ok || !r.j) return noDalMac(k, r.status, r.j);
+      j = r.j; da = +j.ricevuti || 0; rifiuti = 0;
+      if (j.stato === 'in arrivo' && da <= prima) return noDalMac(k, 500, {errore: 'il Mac non prende i pezzi'}, PAUSA_ATTESA);
+    }
+  }
+  if (j.stato === 'errore') { K.no[k] = Date.now() + PAUSA_NO; salvaK(); K.perche = String(j.errore || 'non riuscito'); return 'salta'; }
+  if (j.stato !== 'fatto') return 'ferma';
+  // nella libreria (o il Mac l'aveva già: gia): si aggancia quando il catalogo ha il brano. Senza brano (è in «Da
+  // controllare» sul Mac) non si ricarica
+  K.caricati[t.id] = {s: /^[0-9a-f]{16}$/.test(String(j.brano || '')) ? j.brano : '', f: j.gia ? 0 : 1};
+  salvaK();
+  if (j.gia) K.gia++; else K.fatti++;
+  A.diario(j.gia ? 'caricamento: il Mac l\'aveva già' : 'caricato sul Mac', {id: t.id, sid: j.brano || ''});
+  return 'ok';
+}
+// il prossimo giro della catena, da sé (non aspetta l'elenco condiviso): la rete interrotta a metà con il Mac ancora lì, tra
+// un minuto; fermi (il disco del Mac pieno, …) fino a quando dice il Mac; un brano rimandato, quando scade la sua attesa
+function prossimo(rete) {
+  clearTimeout(K.t); K.t = 0;
+  if (!A.mac.su) return;   // quando il Mac torna riparte da sé (l'evento «mac»)
+  const ora = Date.now();
+  let t = rete ? ora + 60000 : K.ferma > ora ? K.ferma : Infinity;
+  for (const k of Object.keys(K.no)) { if (K.no[k] <= ora) delete K.no[k]; else if (K.no[k] < t) t = K.no[k]; }
+  if (t < Infinity) K.t = setTimeout(carica, Math.min(Math.max(t - ora + 1000, 30000), 6 * 3600000));
+}
+async function carica() {
+  if (K.gira) return;
+  if (!puoCaricare()) { if (K.ferma > Date.now()) prossimo(false); return; }
+  K.gira = true; K.perche = '';
+  let n = 0, e = '';
+  try {
+    for (let t = daCaricare()[0]; t && puoCaricare(); t = daCaricare()[0]) {
+      K.ora = t.id; A.emetti('caricamento', t.id);
+      e = await caricaUno(t);
+      if (e === 'ok') n++;
+      if (e === 'ferma') break;
+    }
+  } catch (x) {
+    A.diario('caricamento sul Mac', {m: msg(x).slice(0, 200)});
+  } finally {
+    K.gira = false; K.ora = '';
+    A.emetti('caricamento');
+    if (n) aggancia(true);
+    prossimo(e === 'ferma' && K.perche === 'il Mac non risponde');   // interrotto dalla rete: da dove era arrivato
+  }
+}
+// i brani caricati diventano quelli della libreria appena il catalogo li ha (con il loro file: niente da riscaricare)
+let agganciaOra = false;
+async function aggancia(catalogo) {
+  if (agganciaOra) return;
+  agganciaOra = true;
+  let manca = false, cambiata = false;
+  try {
+    for (const id of Object.keys(K.caricati)) {
+      const x = K.caricati[id];
+      if (!T().has(id) || !x || !x.s) { if (!T().has(id)) delete K.caricati[id]; continue; }   // tolto intanto, o niente da agganciare
+      if (!T().has('r' + x.s)) { manca = true; continue; }
+      const k = T().get(id).cond || kDi(id);
+      if (await collega(id, 'r' + x.s, !!x.f)) { delete K.caricati[id]; if (RE_K.test(k)) K.agganciati[k] = x.s; cambiata = true; }
+    }
+    salvaK();
+    if (cambiata) { A.lib.cambiata(); A.emetti('download'); }
+    if (manca && catalogo && A.mac.su && A.lib.catalogo) A.lib.catalogo();   // il brano nuovo arriva con il catalogo
+  } finally { agganciaOra = false; }
+}
+
 A.su('archivio', () => setTimeout(sync, 3000));
-A.su('mac', su => { if (su) setTimeout(sync, 4000); });
+A.su('mac', su => { if (su) { setTimeout(sync, 4000); setTimeout(carica, 6000); } });
+A.su('disco', () => { clearTimeout(K.d); K.d = setTimeout(carica, 5000); });   // brani nuovi dal disco: al Mac, finito di aggiungerli
 A.su('cloud', () => setTimeout(sync, 2000));
-A.su('catalogo', () => { if (C.attesaSid) setTimeout(sync, 1500); });   // i brani presi dal Mac si agganciano appena il catalogo li ha
-if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => { if (!G.document.hidden) { clearTimeout(C.t); C.t = setTimeout(sync, 5000); } });
+A.su('catalogo', () => {   // i brani presi dal Mac (e quelli caricati da qui) si agganciano appena il catalogo li ha
+  if (C.attesaSid) setTimeout(sync, 1500);
+  if (Object.keys(K.caricati).length) setTimeout(aggancia, 500);
+});
+if (G.document && G.document.addEventListener) G.document.addEventListener('visibilitychange', () => {
+  if (!G.document.hidden) { clearTimeout(C.t); C.t = setTimeout(sync, 5000); clearTimeout(K.d); K.d = setTimeout(carica, 6000); }   // riprende anche il caricamento
+});
 setTimeout(sync, 15000);
 
 // toccato per ascoltarlo: con il Mac lo scarica lui (poi il suo file arriva per primo), senza dal cloud adesso
@@ -447,7 +629,9 @@ async function anteprima(r) {
   return C.ante.url;
 }
 
-A.condivisi = {unisci, idDi, kDi, sync, cerca, trova, catalogo, pipedQui, anteprima, anteprimaApple, scarica, tolto, prendi, collega,
+A.condivisi = {unisci, idDi, kDi, sync, cerca, trova, catalogo, pipedQui, anteprima, anteprimaApple, scarica, tolto, prendi, collega, daCaricare,
   stato: () => ({letto: C.letto, voci: C.voci, inArrivo: C.inArrivo, presi: C.presi, ora: C.ora, pausa: C.no > Date.now(), soloMac: C.reteNo > Date.now(),
-    cercaNo: C.cercaNo > Date.now(), pipedNo: C.pipedNo > Date.now(), ascoltato: C.ante ? C.ante.k : ''})};
+    cercaNo: C.cercaNo > Date.now(), pipedNo: C.pipedNo > Date.now(), ascoltato: C.ante ? C.ante.k : '',
+    carica: {gira: K.gira, ora: K.ora, fatti: K.fatti, gia: K.gia, restano: A.mac.su ? daCaricare().length : 0, ferma: K.ferma > Date.now(), perche: K.perche}}),
+  carica, aggancia};
 })(window);

@@ -4730,6 +4730,19 @@ class TestCaricamenti(ProvaCaricamenti, unittest.TestCase):
             self.assertEqual(f.read(), prima)
         self.j(None, "POST", "/api/extra/gestione/contenuti/tolti/%s/rimetti" % t["tolto"], {}, 404)
 
+    def test_9_invitato_senza_elenco_condiviso(self):
+        """I campi del caricamento dal telefono di Samuele (la voce dell'elenco condiviso, i nomi, la copertina) da un
+        invitato non contano: il suo brano va in «Da controllare» con i tag del file, come sempre."""
+        pid, v = self.invitato("Ugo")
+        dati = mp3_finto("Nel file", "Ugo")
+        s = self.j(v, "POST", "/api/extra/caricamenti", {"tipo": "brano", "nome": "ugo.mp3", "dimensione": len(dati), "modificato": 1,
+                                                         "k": "yt:Telefono001", "tag": {"titolo": "Altro", "artista": "Altri"},
+                                                         "copertina": "https://i.ytimg.com/vi/Telefono001/mqdefault.jpg"})
+        self.assertFalse({"k", "tag", "copertina_url"} & set(s), s)
+        s = self.pezzo(v, s["id"], 0, dati)
+        self.assertEqual(s["stato"], "fatto")
+        self.assertEqual(self.controllo()[s["elemento"]]["tag"]["titolo"], "Nel file")
+
     def test_8_pagine_e_numeri(self):
         pid, v = self.invitato("Ivo")
         for f in ("x/carica.html", "x/cerca.html", "x/controllo.html", "x/contenuti.html"):
@@ -14727,7 +14740,7 @@ class TestCloudMusica(unittest.TestCase):
         cls.yt = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoYouTube)   # per i brani dell'elenco condiviso
         threading.Thread(target=cls.yt.serve_forever, daemon=True).start()
         cls.c["youtubei"] = "http://127.0.0.1:%d" % cls.yt.server_address[1]
-        cls.s = Server(cls.base, cls.c)
+        cls.s = Server(cls.base, cls.c, ["--spazio-min-gb", "0"])   # anche i caricamenti dal telefono (test_8)
         cls.s.ambiente.update({"ATLANTE_CLOUD_MUSICA": "1", "ATLANTE_CLOUD_URL": "http://127.0.0.1:%d/atlante-cloud/" % cls.w.server_address[1],
                                "ATLANTE_CLOUD_MAC": "http://127.0.0.1:%d/" % cls.s.porta})
         cls.s.avvia()
@@ -14909,6 +14922,235 @@ class TestCloudMusica(unittest.TestCase):
         self.assertEqual(len(lenti()), 5, lenti())
         for x in lenti():
             self.s.json("POST", "/api/extra/musica/%s/annulla" % x["id"], {})
+
+    def test_8_caricato_dal_telefono(self):
+        """24/12/2026 (Samuele: «quando il mac si collega effettua l'upload della nuova musica non sul mac, ma nel mentre
+        dammi la possibilità di effettuare il download su iPhone»): un brano che un telefono ha (la voce ha «da») il Mac
+        non lo scarica da sé, nemmeno toccato per ascoltarlo mentre arriva: glielo carica il telefono. Arrivato (a pezzi,
+        uno ripetuto si riprende), entra nella libreria con i nomi che sa il telefono e la voce si segna presa nel cloud;
+        caricato di nuovo (un altro telefono, o un tentativo ripetuto) il Mac dà il brano senza riceverlo, e uno che la
+        libreria ha già non si carica. L'originale dal disco di un telefono non si cerca per nome su internet. Le regole
+        fini (le attese, gli scaricamenti del Mac in coda o in corso) sono in TestCaricatiDalTelefono."""
+        w = self.w.w
+        self.assertTrue(aspetta(lambda: w.get("chiave"), 60))
+        w.setdefault("condivisi_v", 0)
+        w.setdefault("condivisi", {}).update({
+            "yt:Telefono001": {"titolo": "Dal telefono", "artista": "Prova", "album": "", "durata": 0, "fonte": "yt", "da": "iPhone",
+                               "sid": "", "errore": ""},
+            "d:5555555555555555": {"titolo": "Originale", "artista": "Disco", "durata": 0, "fonte": "disco", "da": "iPhone", "sid": "", "errore": ""}})
+        w["condivisi_v"] += 1
+
+        def giro(corpo=None):   # un giro intero dell'elenco sul Mac dopo adesso (il secondo comincia solo finito il primo)
+            n = len(w.get("letture_condivisi", []))
+            self.assertTrue(aspetta(lambda: self.s.json("POST", "/api/extra/cloud/condivisi", corpo or {}) and
+                                    len(w.get("letture_condivisi", [])) > n + 1, 30, 0.3), self.s.leggi_log()[-2000:])
+        giro()
+        with open(os.path.join(self.c["cache"], "cloud", "stato.json"), encoding="utf-8") as f:
+            st = json.load(f)["condivisi"]
+        self.assertEqual(st["yt:Telefono001"]["v"]["da"], "iPhone")
+        self.assertNotIn("Telefono001", [l.get("yt") for l in self.s.json("GET", "/api/extra/musica")["lavori"]])   # lo carica il telefono
+        self.assertFalse([r for r in FintoYouTube.richieste if "Originale" in json.dumps(r[1])])   # l'originale non si cerca
+        dati = mp3_finto("Titolo nel file", "Artista nel file")
+        corpo = {"tipo": "brano", "nome": "Prova - Dal telefono.mp3", "dimensione": len(dati), "modificato": 1700000000000,
+                 "k": "yt:Telefono001", "tag": {"titolo": "Dal telefono", "artista": "Prova", "album": "Dal mio iPhone"}, "durata": 0}
+        s = self.s.json("POST", "/api/extra/caricamenti", corpo)
+        self.assertEqual((s["stato"], s["ricevuti"], s["k"]), ("in arrivo", 0, "yt:Telefono001"), s)
+        giro({"subito": ["yt:Telefono001"]})   # toccato su un altro dispositivo mentre arriva: il Mac non lo scarica
+        self.assertNotIn("Telefono001", [l.get("yt") for l in self.s.json("GET", "/api/extra/musica")["lavori"]])
+
+        def pezzo(da, b):
+            st, _, r = richiesta(self.s.porta, "PUT", "/api/extra/caricamenti/%s?da=%d" % (s["id"], da), b,
+                                 intest={"Content-Type": "application/octet-stream"})
+            return st, json.loads(r)
+        meta = len(dati) // 2
+        self.assertEqual(pezzo(0, dati[:meta])[1]["ricevuti"], meta)
+        st, j = pezzo(0, dati[:meta])   # ripetuto (la risposta si era persa): il Mac dice da dove riprendere
+        self.assertEqual((st, j["ricevuti"]), (409, meta))
+        st, j = pezzo(meta, dati[meta:])
+        self.assertEqual((st, j["stato"]), (200, "fatto"), j)
+        sid = j["brano"]
+        self.assertRegex(sid, r"^[0-9a-f]{16}$")
+        b = next(x for x in self.s.json("GET", "/api/musica/catalogo")["brani"] if x["id"] == sid)
+        self.assertEqual((b["title"], b["artist"], b["album"]), ("Dal telefono", "Prova", "Dal mio iPhone"))   # i nomi del telefono
+        # segnato preso nel cloud subito: gli altri dispositivi lo prendono dalla libreria
+        self.assertTrue(aspetta(lambda: {"k": "yt:Telefono001", "sid": sid} in w.get("fatti", []), 30), w.get("fatti"))
+        # mandato di nuovo dallo stesso telefono (la risposta all'ultimo pezzo si era persa): il suo esito, non «ce l'ha già»
+        # (il telefono tiene il suo file, che è quello della libreria)
+        x = self.s.json("POST", "/api/extra/caricamenti", corpo)
+        self.assertEqual((x["id"], x["stato"], x["brano"], x.get("gia")), (s["id"], "fatto", sid, None), x)
+        # caricato di nuovo (un altro telefono, o un altro file dello stesso brano): il brano, senza riceverlo
+        n = len(self.s.json("GET", "/api/extra/caricamenti")["caricamenti"])
+        self.assertEqual(self.s.json("POST", "/api/extra/caricamenti", dict(corpo, modificato=1)), {"stato": "fatto", "brano": sid, "gia": True})
+        giro()   # anche dopo il giro che lo toglie dalle voci da prendere (il cloud ha il sid): il Mac se lo ricorda
+        self.assertEqual(self.s.json("POST", "/api/extra/caricamenti", dict(corpo, modificato=2)), {"stato": "fatto", "brano": sid, "gia": True})
+        self.assertEqual(len(self.s.json("GET", "/api/extra/caricamenti")["caricamenti"]), n)
+        # uno che la libreria ha già (stesso titolo e artista): non si carica, e la voce si segna presa con quello
+        x = self.s.json("POST", "/api/extra/caricamenti", dict(corpo, k="yt:Libreria001", tag={"titolo": "Secondo", "artista": "Artista"}))
+        self.assertEqual(x, {"stato": "fatto", "brano": self.sid[1], "gia": True})
+        self.assertTrue(aspetta(lambda: {"k": "yt:Libreria001", "sid": self.sid[1]} in w.get("fatti", []), 30), w.get("fatti"))
+        # l'originale dal disco aspetta ancora il telefono che ce l'ha
+        self.assertNotIn("d:5555555555555555", [x["k"] for x in w.get("fatti", [])])
+        self.assertFalse([r for r in FintoYouTube.richieste if "Originale" in json.dumps(r[1])])
+
+
+class FintaCoda:
+    """La coda degli scaricamenti del Mac, quanto basta all'elenco condiviso: lavori «in coda» che si possono togliere (come
+    quella vera: anche quelli in corso, che il Mac però non deve mai fermare per un caricamento)."""
+
+    def __init__(self):
+        self.lavori = {}
+
+    def nuovo(self):
+        l = "lav%d" % (len(self.lavori) + 1)
+        self.lavori[l] = {"id": l, "stato": "in coda"}
+        return l
+
+    def annulla(self, l):
+        x = self.lavori.get(l)
+        if x and x["stato"] in ("in coda", "in corso"):
+            x.update(stato="errore", errore="Annullato")
+
+
+class TestCaricatiDalTelefono(unittest.TestCase):
+    """24/12/2026 (Samuele: «quando il mac si collega effettua l'upload della nuova musica non sul mac, ma nel mentre
+    dammi la possibilità di effettuare il download su iPhone»): le regole del Mac per i brani che gli arrivano dai
+    telefoni, dentro il modulo: un Worker finto, la coda e la libreria finte (niente yt-dlp, niente rete)."""
+
+    def setUp(self):
+        self.base = tempfile.mkdtemp(prefix="atlante-dal-telefono-")
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.m = m = modulo_server("musica_libreria_dal_telefono")
+        w = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoWorker)
+        chiave = base64.urlsafe_b64encode(os.urandom(32)).rstrip(b"=").decode()
+        w.w = {"liberi": 10 ** 9, "chiave": chiave, "condivisi_v": 1}
+        threading.Thread(target=w.serve_forever, daemon=True).start()
+        self.addCleanup(w.server_close)
+        self.addCleanup(w.shutdown)
+        self.w = w.w
+        self.c = m.Cloud(os.path.join(self.base, "cloud"), url="http://127.0.0.1:%d/atlante-cloud/" % w.server_address[1], mac="http://127.0.0.1:9/")
+        self.c.scrivi(chiave=chiave)
+        m.LIB = FintaLibreria([{"id": "aaaa000000000001", "title": "Nella libreria", "artist": "Qui", "duration": 200}])
+        m.CARIC = None
+        self.coda = FintaCoda()
+        m._coda = lambda nome: self.coda   # mai la coda vera (il suo elenco sta nella cartella di chi lancia le prove)
+        self.avviati = []
+
+        def nuova(campi, samuele=False):
+            self.avviati.append(campi["id"])
+            return self.coda.nuovo()
+        m._nuova_musica = nuova
+        m.cerca_musica = lambda q, fonte: self.fail("cercato su internet: %s" % q)
+
+    def voci(self, **voci):
+        self.w["condivisi"] = {k.replace("_", ":", 1): dict({"artista": "Prova", "album": "", "durata": 0, "fonte": "yt", "da": "", "sid": "",
+                                                             "errore": ""}, **v) for k, v in voci.items()}
+        self.w["condivisi_v"] += 1
+
+    def test_attese_e_subito(self):
+        m, c, w = self.m, self.c, self.w
+        self.voci(yt_Telefono001={"titolo": "Dal telefono", "da": "iPhone"},   # preso da internet su un telefono: un giorno
+                  d_6666666666666666={"titolo": "Originale", "artista": "Disco", "fonte": "disco", "da": "iPhone"},   # una settimana
+                  yt_Nessuno0001={"titolo": "Senza file"},   # nessun dispositivo ce l'ha (il cloud non l'ha dato): subito
+                  yt_Libreria001={"titolo": "Nella libreria", "artista": "Qui", "da": "iPhone"})   # la libreria ce l'ha: preso
+        c.condivisi()
+        self.assertEqual(self.avviati, ["Nessuno0001"])
+        self.assertIn({"k": "yt:Libreria001", "sid": "aaaa000000000001"}, w["fatti"])   # anche se aspettava il telefono
+        st = c.leggi()["condivisi"]
+        for k, giorni in (("yt:Telefono001", 1), ("d:6666666666666666", 7)):
+            self.assertAlmostEqual(c._attesa(k, st[k]), st[k]["visto"] + giorni * 86400, delta=1)
+        self.assertEqual(c._attesa("yt:Nessuno0001", st["yt:Nessuno0001"]), 0)
+        c.condivisi()
+        self.assertEqual(self.avviati, ["Nessuno0001"])   # il giro dopo: aspettano ancora
+        # toccato per ascoltarlo su un altro dispositivo: il Mac lo prende subito; ma non uno che un telefono sta caricando
+        # (anche dopo un riavvio del Mac: il caricamento a metà è sul disco)
+        m.CARIC = type("FintiCaricamenti", (), {"in_arrivo": lambda self: {"yt:Telefono001"}})()
+        c.sveglia_condivisi(["yt:Telefono001"])
+        c.condivisi()
+        self.assertEqual(self.avviati, ["Nessuno0001"])
+        m.CARIC = None   # il caricamento fermo da più di un'ora: si scarica
+        c.condivisi()
+        self.assertEqual(self.avviati, ["Nessuno0001", "Telefono001"])
+        # dopo l'avvio del Mac, la mezz'ora per i telefoni aperti anche se l'attesa era finita mentre era spento
+        st = c.leggi()["condivisi"]
+        st["d:6666666666666666"]["visto"] -= 7 * 86400 + 1
+        c.scrivi(condivisi=st)
+        c.condivisi()
+        self.assertEqual(self.avviati, ["Nessuno0001", "Telefono001"])
+        # passata anche quella, l'originale non è arrivato: si cerca per nome (durata, censurate: come prima)
+        c.avvio -= m.CONDIVISI_ATTESA_AVVIO + 1
+        m.cerca_musica = lambda q, fonte: {"risultati": [{"id": "Trovato0001", "titolo": "Originale", "artista": "Disco", "durata": 0}]}
+        c.condivisi()
+        self.assertEqual(self.avviati, ["Nessuno0001", "Telefono001", "Trovato0001"])
+
+    def test_telefono_e_scaricamenti_del_mac(self):
+        m, c, w = self.m, self.c, self.w
+        self.voci(yt_InCoda00001={"titolo": "In coda"}, yt_InCorso0001={"titolo": "In corso"})
+        c.condivisi()
+        self.assertEqual(sorted(self.avviati), ["InCoda00001", "InCorso0001"])
+        lc, lr = c._lavori_c["yt:InCoda00001"], c._lavori_c["yt:InCorso0001"]
+        self.coda.lavori[lr]["stato"] = "in corso"
+        # in corso: uno scaricamento non si interrompe mai, il telefono aspetta il suo
+        self.assertEqual(c.prima_del_caricamento("yt:InCorso0001")["stato"], "attesa")
+        self.assertEqual(self.coda.lavori[lr]["stato"], "in corso")
+        # solo in coda: si toglie, il brano arriva dal telefono
+        self.assertIsNone(c.prima_del_caricamento("yt:InCoda00001", {"titolo": "In coda", "artista": "Prova", "durata": 0}))
+        self.assertEqual(self.coda.lavori[lc]["stato"], "errore")
+        c.condivisi()   # il giro dopo: tolto per il telefono non è un tentativo fallito, e mentre arriva non si riavvia
+        x = c.leggi()["condivisi"]["yt:InCoda00001"]
+        self.assertEqual((x["p"], x["l"]), (0, ""))
+        self.assertNotIn("yt:InCoda00001", [y["k"] for y in w.get("fatti", [])])
+        self.assertEqual(sorted(self.avviati), ["InCoda00001", "InCorso0001"])
+        # arrivato e messo nella libreria: preso subito per il prossimo telefono, segnato nel cloud al giro, ricordato
+        m.LIB.brani["bbbb000000000002"] = {"id": "bbbb000000000002", "title": "In coda", "artist": "Prova"}
+        c.caricato("yt:InCoda00001", "bbbb000000000002")
+        self.assertEqual(c.prima_del_caricamento("yt:InCoda00001"), {"stato": "fatto", "brano": "bbbb000000000002", "gia": True})
+        c.condivisi()
+        self.assertIn({"k": "yt:InCoda00001", "sid": "bbbb000000000002"}, w["fatti"])
+        d = c.leggi()
+        self.assertEqual((d["caricati"], d["presi"]["yt:InCoda00001"]), ({}, "bbbb000000000002"))
+        self.assertNotIn("yt:InCoda00001", d["condivisi"])   # il cloud ha il sid: non è più da prendere
+        self.assertEqual(c.prima_del_caricamento("yt:InCoda00001")["brano"], "bbbb000000000002")
+        # tolto dalla libreria intanto: il telefono lo carica di nuovo
+        del m.LIB.brani["bbbb000000000002"]
+        self.assertIsNone(c.prima_del_caricamento("yt:InCoda00001"))
+        # un brano che la libreria ha già (stesso titolo e artista, durata entro 3 s): non si carica, preso con quello
+        self.assertEqual(c.prima_del_caricamento("yt:Nuovo000000", {"titolo": "Nella libreria", "artista": "Qui", "durata": 202}),
+                         {"stato": "fatto", "brano": "aaaa000000000001", "gia": True})
+        self.assertEqual(c.leggi()["caricati"], {"yt:Nuovo000000": "aaaa000000000001"})
+
+    def test_dati_e_copertina_del_telefono(self):
+        m = self.m
+        x = m.Caricamenti._dal_telefono({"k": "yt:Telefono001", "tag": {"titolo": "  Dal   telefono ", "artista": "Prova", "album": None, "altro": "x"},
+                                         "copertina": "https://evil.example/c.jpg"})
+        self.assertEqual(x, {"k": "yt:Telefono001", "tag": {"titolo": "Dal telefono", "artista": "Prova", "album": ""}})   # mai da un sito qualsiasi
+        for k in ("yt:../../etc/x", "d:123", 5, ["yt:Telefono001"]):
+            with self.assertRaises(m.ErroreExtra):
+                m.Caricamenti._dal_telefono({"k": k})
+        cop = "https://i.ytimg.com/vi/Telefono001/mqdefault.jpg"
+        self.assertEqual(m.Caricamenti._dal_telefono({"tag": {"titolo": ""}, "copertina": cop}), {"copertina_url": cop})
+        # la copertina: di YouTube prima quella grande del video; del catalogo di Apple la stessa più grande, in JPEG
+        m.CONF["controllo_dir"] = os.path.join(self.base, "controllo")
+        os.makedirs(os.path.join(m.CONF["controllo_dir"], ".in arrivo"))
+        chieste = []
+
+        def finta(url, dest, siti=m.HOST_COPERTINE):
+            chieste.append(url)
+            if not m._sito_tra(url, siti) or "maxresdefault" in url:   # il video non ha l'immagine più grande
+                return False
+            with open(dest, "wb") as f:
+                f.write(b"\xff\xd8\xff" + b"0" * 200)
+            return True
+        m._scarica_immagine = finta
+        s = {"id": "0123456789abcdef", "tipo": "brano", "k": "yt:Telefono001", "copertina_url": cop}
+        p = m.Caricamenti._copertina_telefono(s)
+        self.assertTrue(p.endswith(".copertina.jpg") and os.path.isfile(p), p)
+        self.assertEqual(chieste, ["https://i.ytimg.com/vi/Telefono001/maxresdefault.jpg", "https://i.ytimg.com/vi/Telefono001/hq720.jpg"])
+        del chieste[:]
+        apple = "https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/dd/5c/e6/x/0060.rgb.jpg/300x300bb.webp"
+        self.assertEqual(m.Caricamenti._dal_telefono({"copertina": apple}), {"copertina_url": apple})
+        m.Caricamenti._copertina_telefono(dict(s, k="it:1440821643", copertina_url=apple))
+        self.assertEqual(chieste, ["https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/dd/5c/e6/x/0060.rgb.jpg/600x600bb.jpg"])
+        self.assertEqual(m.Caricamenti._copertina_telefono(dict(s, copertina_url="")), "")
 
 
 # ---------- La mia Volkswagen (x/auto.html, auto_vw.py, auto_ponte.py): le prove stanno in test_auto.py e girano qui

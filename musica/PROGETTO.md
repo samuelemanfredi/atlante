@@ -155,7 +155,8 @@ trovi». E: «Fallo cercare anche su mp3juice».
   lo scarica il Mac (svegliato subito) e il suo file arriva per primo; senza, dal cloud, e suona appena c'è. Con
   «Scarica tutta la musica» acceso arrivano da soli, uno alla volta, con l'app a schermo.
 - **Il Mac li prende tutti** nella libreria (`Cloud.condivisi` in `musica_libreria.py`): quello che la libreria ha già
-  (stesso titolo, artista e durata entro 3 s) si segna senza riscaricarlo; poi dal video, dal collegamento di
+  (stesso titolo, artista e durata entro 3 s) si segna senza riscaricarlo; quello che un telefono ha glielo carica il
+  telefono (sotto, «Il Mac torna»), e il Mac aspetta; poi dal video, dal collegamento di
   SoundCloud o cercando artista e titolo (la durata più vicina entro 5 s, mai la versione censurata). Quello che non si
   trova dopo tre prove si segna «non trovato»: non diventa un brano sbagliato. Segnato con il suo id, sul telefono il
   brano diventa quello della libreria (file spostato, preferito, ascolti, playlist).
@@ -196,6 +197,53 @@ acceso e raggiungibile, mi serve scaricare tutto in locale direttamente.»
   arriva sul telefono la prima volta che l'app si apre con il Mac raggiungibile, una volta sola; poi le versioni nuove
   arrivano anche da GitHub. Le istanze di Piped sono di volontari: se cadono entrambe resta il catalogo di Apple (e il
   file si cerca per nome). YouTube dal cloud va e viene (403, oppure oltre 6 s): per questo prima Piped.
+
+## Il Mac torna: i brani presi sul telefono gli arrivano da qui (24/12/2026)
+
+Samuele: «Dammi la possibilità di effettuare localmente il download della musica senza mac collegato, quando il mac si
+collega effettua l'upload della nuova musica non sul mac, ma nel mentre dammi la possibilità di effettuare il download
+su iPhone».
+
+- **Cosa si carica** (`condivisi.daCaricare`): i brani che ci sono solo sul telefono. Sono quelli aggiunti dal disco
+  (`d…`), quelli presi da internet con il Mac spento (`y…`, `q…`, `a…`) e quelli dell'elenco condiviso presi qui dal
+  cloud. Prima quelli dal disco, perché l'originale c'è solo qui; poi i più recenti. Non si carica il brano dal disco di
+  un altro dispositivo preso qui cercando il nome: qui c'è una copia diversa, e l'originale lo carica quel dispositivo.
+- **Come** (`condivisi.carica`): solo quando il Mac risponde, l'app è a schermo e chi la usa è Samuele. Un brano alla
+  volta, a pezzi di 2 MB, con `api/extra/caricamenti` (come «Carica nella libreria»). Con il file vanno la voce
+  dell'elenco (`k`), i nomi e la copertina che sa il telefono.
+  - Uno interrotto riprende da dove era arrivato il Mac. Se si è interrotta la rete e il Mac c'è ancora, riprende un
+    minuto dopo; se è l'app che va via, quando torna a schermo.
+  - È una catena a parte: i download sul telefono (dal Mac, dal cloud) vanno avanti intanto. Il riquadro «Sul telefono»
+    lo dice.
+  - La catena si richiama da sola quando scade l'attesa di un brano rimandato, anche se l'elenco condiviso è fermo.
+- **Sul Mac** (`Caricamenti`, `Cloud.prima_del_caricamento`): il brano entra subito nella libreria con i nomi del
+  telefono (in un file preso da internet possono mancare). La copertina arriva se il file non ne ha una sua: di
+  YouTube prima quella grande del video, del catalogo di Apple la stessa a 600×600. Poi il brano si segna preso
+  nell'elenco condiviso, e gli altri dispositivi lo prendono dalla libreria.
+  - Niente doppioni. Un brano che il Mac ha già non si carica, e il Mac dà il suo: vale se l'ha preso dall'elenco, se
+    l'ha caricato un altro telefono, o se nella libreria c'è lo stesso titolo e artista con la durata entro 3 s.
+  - Un brano che il Mac sta scaricando si aspetta per mezz'ora: uno scaricamento in corso non si interrompe mai. Uno
+    ancora in coda si toglie dalla coda e arriva dal telefono.
+  - Lo stesso file mandato di nuovo dopo la fine (la risposta all'ultimo pezzo si era persa) riceve il suo esito.
+  - Gli invitati non c'entrano: i loro brani vanno in «Da controllare» come sempre.
+- **Le attese del Mac** per le voci dell'elenco che un telefono ha (`da`):
+  - non le scarica da sé per una settimana se vengono dal disco (l'originale), per un giorno se vengono da internet;
+  - mai nella prima mezz'ora dopo l'avvio, così i telefoni aperti fanno in tempo a caricarle;
+  - una voce toccata per ascoltarla su un altro dispositivo si prende subito;
+  - una voce senza `da` (nessuno ha il file) si prende subito;
+  - un brano che un telefono sta caricando non si scarica, anche dopo un riavvio del Mac.
+  Quello che la libreria ha già si segna anche mentre aspetta.
+- **Sul telefono, dopo:** il brano di qui diventa quello della libreria con il suo file, senza riscaricarlo, con
+  preferito, ascolti e playlist.
+  - Se il Mac aveva già il suo file, quello sostituisce il file preso da internet (la qualità migliore). Un brano dal
+    disco resta com'è.
+  - Il Mac segna il brano nell'elenco condiviso al suo giro. Fino ad allora il telefono se lo ricorda
+    (`am-agganciati`), così la voce non torna «solo su un altro dispositivo».
+- **Le pause, dette chiare:**
+  - disco del Mac pieno, troppi caricamenti a metà o un Mac senza i caricamenti: tutto fermo per un'ora (403: un
+    giorno), e il riquadro lo dice;
+  - un file che il Mac non vuole (400, 413, 415): quel brano si salta per un giorno.
+  Questa versione arriva sul telefono quando l'app si apre (dal Mac, o da GitHub con il Mac spento: sopra).
 
 ## Telecomando tra dispositivi (app/telecomando.js)
 
@@ -239,7 +287,7 @@ acceso e raggiungibile, mi serve scaricare tutto in locale direttamente.»
 | `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca; il file sul telefono con la dissolvenza scritta |
 | `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3; Mac spento: dal cloud, poi sostituiti dal file del Mac) |
 | `app/disco.js` | «Aggiungi dal disco»: brani scelti dall'app File (un disco collegato al telefono) e copiati nell'app, senza Mac né rete; quelli del catalogo si agganciano al loro brano |
-| `app/condivisi.js` | l'elenco condiviso (una libreria sola su tutti i dispositivi) e, con il Mac spento, ricerca (cloud, YouTube Music dal telefono, catalogo di Apple), ascolto e brani da internet direttamente sul telefono |
+| `app/condivisi.js` | l'elenco condiviso (una libreria sola su tutti i dispositivi); con il Mac spento ricerca (cloud, YouTube Music dal telefono, catalogo di Apple), ascolto e brani da internet direttamente sul telefono; tornato il Mac, il caricamento dei brani presi qui |
 | `app/liste.js` | playlist, preferiti, sincronizzazione con l'account, playlist del Mac e di Atlante |
 | `app/testo.js` | testo sincronizzato; karaoke senza Mac (scorta, tag del file, LRCLIB dal telefono) |
 | `app/telecomando.js` | stato, comandi, telecomando, diario al Mac e al cloud, ascolti |
@@ -269,11 +317,18 @@ acceso e raggiungibile, mi serve scaricare tutto in locale direttamente.»
   preferito e playlist, il rifiutato che resta, tolti da un dispositivo e da tutti); il karaoke dei brani solo del
   telefono; il Mac spento (ricerca dal cloud, da YouTube Music dal telefono e dal catalogo di Apple, il brano scelto o
   dell'elenco che arriva sul telefono cercato per nome, l'ascolto prima di scaricare, la versione nuova da GitHub
-  aperta solo quando la musica non serve). Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
+  aperta solo quando la musica non serve); il Mac che torna (i brani presi qui gli arrivano a pezzi con i loro nomi e
+  la copertina, la ripresa dopo la rete persa e dopo l'app nascosta, intanto un download che arriva, il disco del Mac
+  pieno, quello che il Mac ha già o sta scaricando, l'originale di un altro dispositivo che non parte, l'aggancio
+  senza riscaricare anche prima che l'elenco lo sappia, la catena che si richiama da sola con il cloud in pausa). Ogni
+  correzione è stata provata rimettendo il guasto (la prova deve fallire).
 - `server/test_specchio.js`: `sw.js` com'è su un telefono finto, per la copia su GitHub: con il Mac che non risponde o
   dà un errore suo la versione nuova entra completa e con gli indirizzi del Mac (i moduli già nella copia rinnovati,
   nessuno aggiunto), l'app lo sa; una copia sbagliata non tocca niente e la volta dopo, sistemata, arriva; al più ogni
   10 minuti; con il Mac acceso o che chiede la password mai; il Mac e GitHub insieme una volta per volta.
+- `server/test_extra.py`, `TestCloudMusica.test_8_caricato_dal_telefono` e `TestCaricatiDalTelefono`: il Mac che riceve
+  i brani dei telefoni (le attese, la mezz'ora dopo l'avvio, «subito», niente doppioni, gli scaricamenti in coda o in
+  corso, i nomi e la copertina del telefono, gli invitati esclusi).
 - `server/test_sicurezza.js` e `server/test_condividi.js`: i pezzi dell'app uno per uno (copertine, nomi da fuori,
   gettone delle chiamate, indirizzo, controllo remoto solo verso Atlante Accessi, «Condividi l'app», copia offline).
 - Le prove girano sul Mac prima di ogni aggiornamento (`aggiorna.sh` → `test_extra.py`, con JavaScriptCore): se una

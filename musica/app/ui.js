@@ -425,6 +425,13 @@ function statoDownload() {
   if (!A.mac.su && s.cloud && s.dalCloud) r.push('<p>Il Mac non risponde: intanto scarico dal cloud i brani che ha (' + nBrani(s.dalCloud) + '); il resto quando torna il Mac.</p>');
   else if (!A.mac.su) r.push('<p>Il Mac non risponde: i download riprendono quando torna.</p>');
   if (A.mac.su && s.daCloud) r.push('<p>' + nBrani(s.daCloud) + ' presi dal cloud: li sostituisco con il file del Mac.</p>');
+  // i brani presi qui che il Mac non ha: glieli carica il telefono (condivisi.js), intanto i download vanno avanti
+  const c = A.condivisi && A.condivisi.stato().carica, ct = c && c.ora && A.lib.brano(c.ora);
+  if (c && c.gira) r.push('<p>Carico sul Mac i brani presi qui' + (ct ? ': adesso «' + esc(ct.title) + '»' : '') + (c.restano > 1 ? ' (ne restano ' + num(c.restano) + ')' : '') +
+    '. Intanto i download vanno avanti.</p>');
+  else if (c && c.ferma && c.perche) r.push('<p>Il caricamento sul Mac dei brani presi qui è in pausa: ' + esc(c.perche) + '.</p>');
+  else if (c && c.restano) r.push('<p>' + nBrani(c.restano) + ' presi qui da caricare sul Mac: partono da soli con l\'app aperta.</p>');
+  if (c && c.fatti) r.push('<p>' + nBrani(c.fatti) + ' caricati sul Mac da questo telefono: ora sono nella libreria.</p>');
   const k = A.testo && A.testo.scortaStato(), km = A.testo && A.testo.modo();
   if (km && km !== 'pieno') r.push('<p>Karaoke ' + (km === 'pausa' ? 'in pausa' : 'leggero') + ' fino ' + esc(A.testo.fino()) +
     ': iOS ha chiuso l\'app mentre era aperto. Intanto i testi per il karaoke senza rete non si raccolgono.</p>');
@@ -1018,6 +1025,7 @@ function avvia() {
   A.su('copertina', () => { clearTimeout(covT); covT = setTimeout(() => { ridisegnaV(); NP.cop = ''; disegnaLettore(); }, 250); });
   let dlT = 0;
   A.su('download', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
+  A.su('caricamento', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
   A.su('disco', () => { if (D.hidden) { daRifare = true; return; } const x = $('discoBox'); if (x) x.innerHTML = statoDisco(); });
   A.su('testi', () => { clearTimeout(dlT); dlT = setTimeout(pillola, 400); });
   A.su('modulo', k => { if (k) { chiudiLettore(); guardia(); } });
