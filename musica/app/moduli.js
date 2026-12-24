@@ -233,6 +233,16 @@ const AM = G.AM = {
     return L.length;
   },
   dopo(id) { const x = 'r' + id; if (!A.lib.T.has(x)) return false; A.motore.aggiungi([x], true); return true; },
+  // «Cerca e scarica» (24/12/2026): il brano appena scaricato dal Mac arriva subito su questo telefono (in testa alla coda)
+  prendi(ids) {
+    const L = (ids || []).map(x => 'r' + x).filter(x => A.lib.T.has(x) && !A.lib.sulTelefono(x));
+    if (L.length) A.scarica.metti(L, {davanti:true});
+    return L.length;
+  },
+  // con il Mac spento: la ricerca su mp3juice e il brano scelto, attraverso il cloud, direttamente sul telefono
+  cloudOk() { return !!(A.condivisi && A.cloudPronto() && !A.cloudGiu() && IO.ruolo !== 'invitato'); },
+  cercaRete(q) { return A.condivisi.cerca(q); },
+  scaricaRete(r) { return A.condivisi.scarica(r); },
   // l'editor dell'interfaccia non c'è più (PROGETTO.md): la Gestione lo dice invece di non fare niente
   interfaccia() { toast('L\'interfaccia di Atlante Musica è nuova e uguale per tutti: non si modifica più da qui'); },
   interfacciaRicarica() { },

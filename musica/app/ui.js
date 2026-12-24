@@ -387,7 +387,7 @@ PAG.atl1 = r => {
 };
 PAG.scaricati = r => {
   r.titolo = 'Sul telefono';
-  const tr = A.lib.braniOrdinati().filter(t => !t.remote || A.lib.saved.has(t.id)), l = lista(tr.map(t => t.id), 'Sul telefono');
+  const tr = A.lib.braniOrdinati().filter(t => A.lib.saved.has(t.id)), l = lista(tr.map(t => t.id), 'Sul telefono');
   dopo.push(() => listaBrani($('vlS'), tr, l));
   dopo.push(spazio);
   return barra('Sul telefono') + '<h1 class="lt">Sul telefono</h1><p class="sotto-lt">' + nBrani(tr.length) + ': suonano anche senza rete</p>' +
@@ -622,9 +622,27 @@ function suonaDa(l, i, opz) {
     A.rc.comanda('suona', {coda: sids, t: 0, da: L.da, shuffle: !!opz.mescola, repeat: M().stato().repeat});
     return;
   }
-  const id = L.ids[i];
+  const id = L.ids[i], t = A.lib.brano(id);
+  // un brano dell'elenco condiviso che è solo su un altro dispositivo: si prende da dove si trova, poi suona
+  if (!opz.tutti && t && t.cond && !A.fonti.raggiungibile(id)) { prendiCondiviso(id, () => M().suona(L.ids, i, {da: L.da, mescola: opz.mescola, caso: opz.caso})); return; }
   if (!opz.tutti && !A.fonti.raggiungibile(id)) { toast('Questo brano non è sul telefono e il Mac non risponde'); return; }
   M().suona(L.ids, i, {da: L.da, mescola: opz.mescola, caso: opz.caso});
+}
+// 24/12/2026 («le canzoni che non sono ancora salvate in locale, ma solo su un altro dispositivo ti autorizzo a
+// scaricarle da dove le trovi»): con il Mac acceso lo scarica il Mac (la qualità migliore) e il suo file arriva qui per
+// primo; con il Mac spento il cloud lo prende da internet (mp3juice) e suona appena è sul telefono
+function prendiCondiviso(id, poi) {
+  const t = A.lib.brano(id);
+  if (!t || !A.condivisi) return;
+  const prima = M().stato().id;
+  if (A.mac.su) { A.condivisi.prendi(id).catch(() => { }); toast('Lo scarica il Mac: tra poco è sul telefono'); return; }
+  if (!A.cloudPronto() || A.cloudGiu()) { A.condivisi.prendi(id).catch(() => { }); toast('È solo su ' + (t.da || 'un altro dispositivo') + ': arriva appena il Mac o il cloud rispondono'); return; }
+  toast('Lo prendo da internet…');
+  A.condivisi.prendi(id).then(ok => {
+    if (!ok) { toast('Non riesco a prenderlo adesso: riprovo da solo'); return; }
+    presto(50);
+    if (poi && M().stato().id === prima) poi(); else toast('«' + (t.title || 'Il brano') + '» è sul telefono');
+  }, e => toast('Non lo trovo: ' + String(e && e.message || e).slice(0, 120)));
 }
 function comando(az, dati) {
   if (RC()) { A.rc.comanda(az, dati); return; }
@@ -683,9 +701,14 @@ function menuBranoId(id, L, i) {
   if (t.remote) {
     if (A.lib.saved.has(id)) voci.push({t: 'Togli dal telefono', sotto: 'Resta sul Mac; non si riscarica da solo', i: 'trash', f: () => A.scarica.togli([id]).then(() => { toast('Tolto dal telefono'); presto(50); })});
     else if (!A.lib.sulTelefono(id)) voci.push({t: 'Scarica sul telefono', i: 'down', f: () => { A.scarica.metti([id], {davanti: true}); toast(A.mac.su ? 'Lo scarico adesso' : 'Lo scarico quando il Mac risponde'); }});
+  } else if (t.cond && !A.lib.saved.has(id) && !t.ext) {
+    voci.push({t: 'Scarica sul telefono', sotto: (t.errore ? 'Il Mac non l\'ha trovato: ' + t.errore : 'È solo su ' + (t.da || 'un altro dispositivo')), i: 'down', f: () => prendiCondiviso(id)});
   }
-  if (A.disco && !t.remote && !t.ext) voci.push({t: 'Elimina dal telefono', sotto: 'Aggiunto dal disco: non è sul Mac', i: 'trash', rosso: true, f: () =>
-    scheda('<div class="sh-t"><span class="tx"><b>Eliminare «' + esc(t.title) + '»?</b><span>Il file sul disco resta dov\'è: puoi aggiungerlo di nuovo.</span></span></div>',
+  const daRete = id.charAt(0) === 'y' || id.charAt(0) === 'q';
+  if (A.disco && !t.remote && !t.ext) voci.push({t: t.cond && !A.lib.saved.has(id) ? 'Togli dalla libreria' : 'Elimina dal telefono',
+    sotto: (daRete ? 'Da internet' : 'Aggiunto dal disco') + ': esce dalla libreria di tutti i dispositivi', i: 'trash', rosso: true, f: () =>
+    scheda('<div class="sh-t"><span class="tx"><b>Eliminare «' + esc(t.title) + '»?</b><span>' + (daRete ? 'Esce dalla libreria di tutti i dispositivi: puoi cercarlo e scaricarlo di nuovo.' :
+      'Esce dalla libreria di tutti i dispositivi. Il file sul disco resta dov\'è: puoi aggiungerlo di nuovo.') + '</span></span></div>',
       [{t: 'Elimina', i: 'trash', rosso: true, f: () => {
         if (M().stato().id === id) { toast('Sta suonando: passa a un altro brano, poi eliminalo'); return; }
         A.disco.elimina(id).then(() => { toast('Eliminato dal telefono'); presto(50); }, () => toast('Non riesco a eliminarlo'));

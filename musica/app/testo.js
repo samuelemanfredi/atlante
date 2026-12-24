@@ -614,19 +614,23 @@ function sincronia(passo) {   // ±0,1 s; null = di nuovo a zero
   X.riga = -2;
   return X.ritardo;
 }
-// il testo di un brano del Mac per la scorta: dal Mac se risponde, se no dal file o da LRCLIB. true: fatto (anche
-// «nessun testo» o strumentale); false: da riprovare (il Mac lo sta ancora cercando, LRCLIB non risponde)
+// il testo di un brano per la scorta: dal Mac se risponde (i brani della libreria per id, quelli solo sul telefono per
+// titolo e artista), se no dal file o da LRCLIB. true: fatto (anche «nessun testo» o strumentale); false: da riprovare
+// (il Mac lo sta ancora cercando, LRCLIB non risponde)
+const perScorta = t => ({id: t.id, sid: t.remote ? t.sid : '', titolo: t.title, artista: t.artist || '', album: t.album || '', durata: t.duration || 0});
 async function metti(t, presi) {
-  const k = 's:' + t.sid;
+  const b = perScorta(t), k = chiave(b);
   if (A.mac.su) {
     let j = null;
-    try { const x = await A.json(A.XAPI + 'testi/' + encodeURIComponent(t.sid), {}, 20000); j = x.ok && x.j; } catch (e) { }
+    const u = b.sid ? A.XAPI + 'testi/' + encodeURIComponent(b.sid) : A.XAPI + 'testi?titolo=' + encodeURIComponent(b.titolo) + '&artista=' +
+      encodeURIComponent(b.artista) + '&album=' + encodeURIComponent(b.album) + '&durata=' + Math.round(b.durata);
+    try { const x = await A.json(u, {}, 20000); j = x.ok && x.j; } catch (e) { }
     if (!j || FINITI.indexOf(j.stato) < 0 || j.allineamento === 'dal vivo') return false;   // «in arrivo»: al prossimo giro
     await A.archivio.salvaTesto(k, j);
     return true;
   }
   if (presi && presi.has(chiaveNo(k))) return true;   // il telefono l'ha già cercato: senza il Mac non c'è
-  const j = await senzaMac({id: t.id, sid: t.sid, titolo: t.title, artista: t.artist || '', album: t.album || '', durata: t.duration || 0});
+  const j = await senzaMac(b);
   if (!j) return false;
   await salvaTrovato(k, j);
   return true;
@@ -638,16 +642,17 @@ async function prossimi(ids) {
   try {
     for (const id of ids || []) {
       const t = A.lib.brano(id);
-      if (!t || !t.remote || X.avanti.has(id)) continue;
+      if (!t || t.ext || !t.title || X.avanti.has(id)) continue;
       X.avanti.add(id);
-      if (await A.archivio.testo('s:' + t.sid)) continue;
+      if (await A.archivio.testo(chiave(perScorta(t)))) continue;
       if (!A.mac.su && G.navigator.onLine === false && !A.lib.saved.has(id)) continue;
       await metti(t, null);
     }
   } finally { X.occupato = false; }
 }
 
-/* ---------- LA SCORTA: il testo di OGNI brano sul telefono, per il karaoke senza Mac e senza rete. Un brano alla
+/* ---------- LA SCORTA: il testo di OGNI brano sul telefono (24/12/2026: anche quelli solo sul telefono, dal disco o
+   scaricati da internet: «il karaoke su tutti i brani con voce»), per il karaoke senza Mac e senza rete. Un brano alla
    volta, con l'app a schermo (nascosta iOS la chiude se lavora troppo): dal Mac quando risponde (veloce: ha già i
    testi), se no dal file e da LRCLIB (un brano ogni 1,5 s: LRCLIB è gratuito, non va affollato). Prima i preferiti e
    i più ascoltati. Si spegne in «Sul telefono» (am-testi-scorta). ---------- */
@@ -663,8 +668,11 @@ async function scorta() {
   try {
     const presi = new Set(await A.archivio.chiaviTesti());
     const mac = A.mac.su;
-    const vuoti = Array.from(A.lib.saved).map(id => A.lib.brano(id))
-      .filter(t => t && t.remote && t.sid && !presi.has('s:' + t.sid) && (mac || !presi.has('n:' + t.sid)));
+    const vuoti = Array.from(A.lib.saved).map(id => A.lib.brano(id)).filter(t => {
+      if (!t || t.ext || !t.title || (t.remote && !t.sid)) return false;
+      const k = chiave(perScorta(t));
+      return !presi.has(k) && (mac || !presi.has(chiaveNo(k)));
+    });
     vuoti.sort((a, b) => (b.fav ? 1 : 0) - (a.fav ? 1 : 0) || (b.plays || 0) - (a.plays || 0));
     S.con = presi.size;
     S.mancano = rimasti = vuoti.length;
@@ -674,7 +682,7 @@ async function scorta() {
       if (!mac && G.navigator.onLine === false) break;
       if (await metti(t, presi)) {
         rimasti--; S.mancano--;
-        if (!presi.has('n:' + t.sid)) S.con++;
+        if (!presi.has(chiaveNo(chiave(perScorta(t))))) S.con++;
         if ((S.con & 15) === 0) A.emetti('testi');
       }
       await A.pausa(mac ? 120 : 1500);

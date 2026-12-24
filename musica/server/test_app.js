@@ -189,7 +189,10 @@ function mondo(dir, o) {
     altri: o.altri || [], testi: o.testi || {}, versione: 'Tue, 08 Dec 2026 10:00:00 GMT', ruolo: o.ruolo == null ? 'proprietario' : o.ruolo,
     cloudBrani: new Set(o.cloudBrani || []), blobs: new Map(), nBlob: 0, revocati: 0, storia: [], aperte: [],
     ricaricata: 0, scrittureNascoste: [], idbAttesa: [], idbMuto: !!o.idbMuto, audio: [], suonati: [], buco: 0, bucoMax: 0,
-    ponteMs: 0, diarioCloud: [], aggiornato: 1, vCat: 1, scaricatiCloud: [], chiestiLrclib: [], lrclib: o.lrclib || {}};
+    ponteMs: 0, diarioCloud: [], aggiornato: 1, vCat: 1, scaricatiCloud: [], chiestiLrclib: [], lrclib: o.lrclib || {},
+    // l'elenco condiviso del cloud (24/12/2026) e mp3juice attraverso il cloud
+    condivisi: (o.condivisi || []).map(v => Object.assign({sid: '', errore: '', t: 1}, v)), condivisiMandati: [], condivisiTolti: [],
+    sveglieCondivisi: 0, cercaMj: [], fileMj: [], mj: o.mj || {risultati: [], fonte: 'mj'}, mjGuasto: false};
   W.brani = new Map((o.brani || BRANI).map(b => [String(b.id), b]));
   if (o.ls) Object.keys(o.ls).forEach(k => memoria.ls.set(k, JSON.stringify(o.ls[k])));
   const errore = (nome, msg) => { const e = nome === 'TypeError' ? new TypeError(msg) : new Error(msg); if (nome !== 'TypeError') e.name = nome; e.finto = true; return e; };
@@ -793,6 +796,30 @@ function mondo(dir, o) {
         W.scaricatiCloud.push(sid);
         return b && W.cloudBrani.has(sid) ? {dove: 'cloud', stato: 200, blob: W.fileMac(b), testa: {'content-length': String(b.size || 1000)}} : {dove: 'cloud', stato: 404, json: {}};
       }
+      if (/^condivisi\?g=g-prova$/.test(p) && metodo === 'GET') return {dove: 'cloud', stato: 200, json: {voci: W.condivisi}};
+      if (/^condivisi\?g=g-prova$/.test(p) && metodo === 'POST') {
+        const c = JSON.parse(corpo), nuovi = [];
+        W.condivisiMandati.push(c);
+        for (const v of c.voci || []) {
+          if (!v || !v.k || !v.titolo || W.condivisi.some(x => x.k === v.k) || (o.rifiuta || []).indexOf(v.k) >= 0) continue;   // pieno, o non valido
+          W.condivisi.push(Object.assign({sid: '', errore: '', t: BASE + W.ora}, v)); nuovi.push(v.k);
+        }
+        return {dove: 'cloud', stato: 200, json: {ok: true, nuovi}};
+      }
+      if (/^condivisi\/togli\?g=g-prova$/.test(p) && metodo === 'POST') {
+        const c = JSON.parse(corpo);
+        W.condivisiTolti.push.apply(W.condivisiTolti, c.k || []);
+        W.condivisi = W.condivisi.filter(x => (c.k || []).indexOf(x.k) < 0);
+        return {dove: 'cloud', stato: 200, json: {ok: true}};
+      }
+      if ((x = /^mp3juice\/cerca\?q=([^&]*)&g=g-prova$/.exec(p))) { W.cercaMj.push(decodeURIComponent(x[1])); return {dove: 'cloud', stato: 200, json: W.mj}; }
+      if ((x = /^mp3juice\/file\?(v|sc)=([^&]*)&g=g-prova$/.exec(p))) {
+        const chi = x[1] + ':' + decodeURIComponent(x[2]);
+        W.fileMj.push(chi);
+        if (W.mjGuasto) return {dove: 'cloud', stato: 502, json: {errore: 'mp3juice non risponde: prova'}};
+        const f = new BlobF([], {type: 'audio/mpeg'}); f.size = 4321; f._durata = 200; f._mj = chi;
+        return {dove: 'cloud', stato: 200, blob: f, testa: {'content-length': '4321'}};
+      }
       W.sconosciute.push(metodo + ' ' + u);
       return {dove: 'cloud', stato: 404, json: {errore: 'non c\'è'}};
     }
@@ -828,6 +855,7 @@ function mondo(dir, o) {
     if ((x = /^testi\/([^?]+)(\?.*)?$/.exec(p))) { const sid = decodeURIComponent(x[1]); W.chiestiTesti.push(sid); return json(200, W.testi[sid] || {stato: 'nessuno'}); }
     if (/^testi\?titolo=/.test(p)) return json(200, {stato: 'nessuno'});
     if (p === 'ascoltati' && metodo === 'POST') { W.ascolti.push(c); return json(200, {ok: true}); }
+    if (p === 'cloud/condivisi' && metodo === 'POST') { W.sveglieCondivisi++; return json(200, {ok: true, attivo: true}); }
     if (p === 'cloud/gettone') return json(200, {gettone: 'g-prova', url: CLOUD, scade: Math.floor((BASE + W.ora) / 1000) + 90 * 86400});
     if (p === 'caricamenti') return json(200, {brani: []});
     if ((x = /^chiamate\/attendi\?disp=[\w-]+(&dopo=\d+&attesa=25)?$/.exec(p))) return x[1] ? {dove: 'mac', attesa: cb => attesaLunga(cb, {seq: 1, chiamate: []})} : json(200, {seq: 1, chiamate: []});
@@ -1651,6 +1679,140 @@ function run(argv) {
     ok(W.A.lib.saved.has(n.id) && W.A.lib.saved.has(s.id) && !W.A.lib.saved.has('r' + b.id), 'dopo «Cancella»: ' + Array.from(W.A.lib.saved));
     W.A.disco.elimina(s.id); W.avanza(500);
     ok(!T.has(s.id) && !W.A.lib.saved.has(s.id), 'eliminato e ancora lì');
+    pulito(W);
+  });
+
+  // 24/12/2026, Samuele: «Tieni solo un elenco della musica condiviso, le canzoni che non sono ancora salvate in locale,
+  // ma solo su un altro dispositivo ti autorizzo a scaricarle da dove le trovi»
+  prova('una libreria sola: i brani solo di questo telefono vanno nell\'elenco condiviso, quelli degli altri compaiono e a Mac spento arrivano da internet attraverso il cloud; poi diventano i brani del Mac', () => {
+    const ora = BASE / 1000;
+    const ls = Object.assign({'am-cloud': {url: CLOUD, g: 'g-prova', scade: ora + 80 * 86400, preso: BASE - 3600e3, disp: [], letto: BASE - 60e3, giu: 0},
+      'am-io': {ruolo: 'proprietario', persona: null}, 'am-testi-scorta': false, 'am-dev-nome': 'iPhone di prova'}, NON_TUTTO);
+    const mio = {id: 'd0123456789abcdef', src: 'disco|mia.mp3', title: 'Mia canzone', artist: 'Io', album: 'Casa', duration: 180, added: 50, size: 5000,
+      fav: false, plays: 0, last: 0, cover: null};
+    const fMio = {size: 5000, type: 'audio/mpeg', _durata: 180};
+    const rif = {id: 'd1111111111111111', src: 'disco|rif.mp3', title: 'Rifiutato', artist: 'Io', album: '', duration: 90, added: 50, size: 5000,
+      fav: false, plays: 0, last: 0, cover: null}, fRif = {size: 5000, type: 'audio/mpeg', _durata: 90};
+    const condivisi = [
+      {k: 'yt:AAAAAAAAAAA', titolo: 'Dal video', artista: 'Altro', album: '', durata: 200, fonte: 'yt', copertina: 'https://i.ytimg.com/vi/AAAAAAAAAAA/mqdefault.jpg', da: 'iPad'},
+      {k: 'd:fedcba9876543210', titolo: 'Dal disco altrui', artista: 'Qualcuno', durata: 150, fonte: 'disco', da: 'iPad'},
+      {k: 'sc:12345', titolo: 'Remix', artista: 'DJ', durata: 240, fonte: 'sc', url: 'https://s.thetacloud.org/d/?s=abc&t=DJ%20-%20Remix', da: 'iPad'},
+      {k: 'cattivo', titolo: 'Non valido'}];
+    const mj = {risultati: [{id: 'CCCCCCCCCCC', titolo: 'Dal disco altrui (dal vivo)', artista: 'Qualcuno', durata: 400, fonte: 'yt'},
+      {id: 'DDDDDDDDDDD', titolo: 'Dal disco altrui', artista: 'Qualcuno', durata: 151, fonte: 'yt', censurata: true},
+      {id: 'BBBBBBBBBBB', titolo: 'Dal disco altrui', artista: 'Qualcuno', durata: 152, fonte: 'yt'}], fonte: 'mj'};
+    const W = nuovo({memoria: memoriaCon(BRANI.map(metaDi).concat([mio, rif]), {[mio.id]: fMio, [rif.id]: fRif}, ls), mac: 'giu', cloudBrani: [], condivisi, mj,
+      rifiuta: ['d:1111111111111111']});
+    W.Blob.prototype.constructor = W.Blob;
+    Object.setPrototypeOf(fMio, W.Blob.prototype);
+    Object.setPrototypeOf(fRif, W.Blob.prototype);
+    W.carica();
+    W.avanza(20000);
+    const T = W.A.lib.T, saved = W.A.lib.saved;
+    // il brano solo di questo telefono è nell'elenco, con il nome del dispositivo
+    const mandati = [].concat(...W.condivisiMandati.map(c => c.voci || []));
+    const m = mandati.find(v => v.k === 'd:0123456789abcdef');
+    ok(m && m.titolo === 'Mia canzone' && m.artista === 'Io' && m.durata === 180 && m.fonte === 'disco' && m.da === 'iPhone di prova', 'il mio brano nell\'elenco: ' + JSON.stringify(mandati));
+    ok(mandati.map(v => v.k).sort().join() === 'd:0123456789abcdef,d:1111111111111111', 'mandati anche brani del Mac o degli altri: ' + JSON.stringify(mandati));
+    // quelli degli altri dispositivi sono in libreria, con la nuvola finché non arrivano
+    ['yAAAAAAAAAAA', 'dfedcba9876543210', 'q12345'].forEach(id => ok(T.has(id) && T.get(id).cond && !saved.has(id), 'brano dell\'elenco ' + id + ': ' + JSON.stringify(T.get(id))));
+    ok(!Array.from(T.values()).some(t => t.title === 'Non valido'), 'una voce non valida è entrata in libreria');
+    ok(T.get('yAAAAAAAAAAA').cover === 'u:https://i.ytimg.com/vi/AAAAAAAAAAA/mqdefault.jpg' && T.get('dfedcba9876543210').da === 'iPad', 'dati: ' + JSON.stringify(T.get('yAAAAAAAAAAA')));
+    ok(!W.fileMj.length, '«Scarica tutta la musica» spento, e si scarica lo stesso: ' + W.fileMj.join());
+    // rifiutato dal cloud (pieno, o non valido): resta sul telefono, e si riprova solo il giorno dopo
+    W.A.condivisi.sync(); W.avanza(3000);
+    const volte = () => W.condivisiMandati.filter(c => (c.voci || []).some(v => v.k === 'd:1111111111111111')).length;
+    ok(T.has('d1111111111111111') && saved.has('d1111111111111111') && volte() === 1, 'il brano rifiutato dal cloud: ' + volte() + ' ' + T.has('d1111111111111111'));
+    apriBrani(W);
+    ok(W.riga('dfedcba9876543210') && W.riga('dfedcba9876543210').querySelector('.nub'), 'il brano solo sull\'iPad non ha la nuvola');
+    W.tocca('#tabs button[data-t="libreria"]'); W.tocca('#view [data-p="scaricati"]'); W.avanza(300);
+    ok(W.riga('d0123456789abcdef') && !W.riga('dfedcba9876543210'), '«Sul telefono» mostra brani che non ci sono');
+    // toccato: lo cerca su mp3juice (artista e titolo; la durata più vicina, non il dal vivo né la censurata) e suona appena è qui
+    apriBrani(W);
+    W.tocca(W.riga('dfedcba9876543210'));
+    W.avanza(200);
+    ok(/Lo prendo da internet/.test(W.testo('#toast')), 'avviso: «' + W.testo('#toast') + '»');
+    ok(W.finche(() => W.suona() && W.id() === 'dfedcba9876543210', 5000) >= 0, 'non suona: ' + stato(W) + ' ' + W.fileMj.join());
+    ok(W.cercaMj[0] === 'Qualcuno Dal disco altrui' && W.fileMj[0] === 'v:BBBBBBBBBBB', 'cercato e preso: ' + W.cercaMj.join() + ' / ' + W.fileMj.join());
+    ok(saved.has('dfedcba9876543210') && T.get('dfedcba9876543210').daRete, 'non è rimasto sul telefono');
+    // SoundCloud: dal suo collegamento
+    W.A.condivisi.prendi('q12345'); W.avanza(2000);
+    ok(W.fileMj[1] === 'sc:https://s.thetacloud.org/d/?s=abc&t=DJ%20-%20Remix' && saved.has('q12345'), 'SoundCloud: ' + W.fileMj.join());
+    // il cloud che non ce la fa: non diventa un brano rotto, si riprova più tardi
+    W.mjGuasto = true;
+    W.A.condivisi.prendi('yAAAAAAAAAAA'); W.avanza(2000);
+    ok(!saved.has('yAAAAAAAAAAA') && W.fileMj[2] === 'v:AAAAAAAAAAA', 'col cloud guasto: ' + W.fileMj.join());
+    W.mjGuasto = false;
+    // «Scarica tutta la musica» acceso: il resto arriva da solo (passata l'ora di pausa dopo il guasto)
+    W.A.scarica.scegliTutto(true);
+    W.avanza(3700e3);
+    ok(saved.has('yAAAAAAAAAAA'), 'con «Scarica tutta la musica» non arriva da solo: ' + W.fileMj.join());
+    W.A.liste.preferito('yAAAAAAAAAAA', true);
+    const pl = W.A.liste.crea('Mista', ['r1', 'yAAAAAAAAAAA']);
+    // il Mac si accende, prende il brano (sid 7) e lo mette nella libreria: il brano di qui diventa quello del Mac
+    W.brani.set('7', {id: 7, title: 'Dal video', artist: 'Altro', album: '', duration: 200, size: 4321, added: 400});
+    W.vCat++;
+    W.condivisi.find(v => v.k === 'yt:AAAAAAAAAAA').sid = '7';
+    W.rete.mac = 'ok';
+    W.nascondi(); W.mostra();
+    W.avanza(90000);
+    ok(!T.has('yAAAAAAAAAAA') && T.has('r7') && saved.has('r7'), 'non agganciato al brano del Mac: ' + JSON.stringify(T.get('yAAAAAAAAAAA') || null) + ' ' + saved.has('r7'));
+    ok(T.get('r7').fav && W.A.liste.trova(pl.id).ids.join() === 'r1,r7', 'preferito e playlist: ' + T.get('r7').fav + ' ' + W.A.liste.trova(pl.id).ids.join());
+    ok(W.richieste.indexOf('GET api/musica/file/7') >= 0, 'il file da internet non diventa quello del Mac (la qualità migliore)');
+    // il Mac acceso: un brano nuovo degli altri dispositivi lo scarica lui (svegliato subito), poi arriva qui
+    W.condivisi.push({k: 'yt:EEEEEEEEEEE', titolo: 'Nuovo', artista: 'Altro', durata: 100, fonte: 'yt', sid: '', errore: '', t: 2});
+    W.A.condivisi.sync(); W.avanza(3000);
+    const sveglie = W.sveglieCondivisi;
+    apriBrani(W);
+    W.tocca(W.riga('yEEEEEEEEEEE')); W.avanza(300);
+    ok(/Lo scarica il Mac/.test(W.testo('#toast')) && W.sveglieCondivisi > sveglie && W.fileMj.indexOf('v:EEEEEEEEEEE') < 0, 'con il Mac acceso: «' + W.testo('#toast') + '» ' + W.fileMj.join());
+    // eliminato qui: esce dall'elenco di tutti; tolto da un altro dispositivo: esce da qui
+    W.A.disco.elimina('d0123456789abcdef'); W.avanza(3000);
+    ok(W.condivisiTolti.indexOf('d:0123456789abcdef') >= 0, 'eliminato qui e ancora nell\'elenco: ' + W.condivisiTolti.join());
+    W.condivisi = W.condivisi.filter(v => v.k !== 'sc:12345');
+    W.A.condivisi.sync(); W.avanza(3000);
+    ok(!T.has('q12345') && !saved.has('q12345'), 'tolto dall\'iPad e ancora qui');
+    ok(T.has('d1111111111111111') && saved.has('d1111111111111111') && volte() === 1, 'il brano rifiutato, un\'ora dopo (rimandato o tolto): ' + volte());
+    ok(T.has('dfedcba9876543210'), 'tolto un brano che è ancora nell\'elenco');
+    pulito(W);
+  });
+
+  prova('elenco condiviso senza rete: chi entra, chi si aggancia al brano del Mac, chi esce (un elenco vuoto non toglie niente)', () => {
+    const W = nuovo({ls: NON_TUTTO}).carica();
+    W.avanza(500);
+    const C = W.A.condivisi;
+    const T = new Map([['r9', {id: 'r9', remote: true, sid: '9', title: 'Nove'}], ['yAAAAAAAAAAA', {id: 'yAAAAAAAAAAA', cond: 'yt:AAAAAAAAAAA', title: 'A'}],
+      ['d0000000000000001', {id: 'd0000000000000001', title: 'Mio'}], ['d0000000000000002', {id: 'd0000000000000002', title: 'Mio 2'}],
+      ['d0000000000000003', {id: 'd0000000000000003', title: 'Mio, rifiutato dal cloud'}],
+      ['q77', {id: 'q77', cond: 'sc:77', title: 'Preso dal Mac', sidCond: '12'}]]);
+    const mandati = new Set(['d:0000000000000001', 'd:0000000000000002']);
+    const u = C.unisci([{k: 'yt:AAAAAAAAAAA', titolo: 'A', sid: '9'}, {k: 'd:0000000000000001', titolo: 'Mio'},
+      {k: 'yt:BBBBBBBBBBB', titolo: 'B', durata: 10, copertina: 'https://i.ytimg.com/vi/BBBBBBBBBBB/mqdefault.jpg'},
+      {k: 'yt:../../xx', titolo: 'cattivo'}, {k: 'd:1', titolo: 'corto'}, {k: 'sc:5'}], {T, saved: new Set(), mandati});
+    ok(JSON.stringify(u.collega) === '[["yAAAAAAAAAAA","r9"]]', 'agganciati: ' + JSON.stringify(u.collega));
+    ok(u.nuovi.length === 1 && u.nuovi[0].id === 'yBBBBBBBBBBB' && u.nuovi[0].cond === 'yt:BBBBBBBBBBB' &&
+      u.nuovi[0].cover === 'u:https://i.ytimg.com/vi/BBBBBBBBBBB/mqdefault.jpg' && u.nuovi[0].duration === 10, 'nuovi: ' + JSON.stringify(u.nuovi));
+    // via solo il mio che era nell'elenco; restano quello mai accettato dal cloud e quello già nella libreria del Mac
+    ok(JSON.stringify(u.togli) === '["d0000000000000002"]', 'tolti: ' + JSON.stringify(u.togli));
+    ok(!C.unisci([], {T, saved: new Set(), mandati}).togli.length, 'un elenco vuoto toglie i brani');
+    ok(C.idDi('sc:42') === 'q42' && C.idDi('d:0123456789abcdef') === 'd0123456789abcdef' && C.kDi('yAAAAAAAAAAA') === 'yt:AAAAAAAAAAA' &&
+      C.kDi('r5') === '' && C.kDi('d12') === '' && C.kDi('c12345') === '', 'id e chiavi (le copie degli invitati, c…, non sono di SoundCloud)');
+    pulito(W);
+  });
+
+  prova('karaoke su tutti i brani con voce: la scorta prende anche i testi dei brani solo del telefono (dal disco, da internet)', () => {
+    const mio = {id: 'd0123456789abcdef', src: 'disco|mia.mp3', title: 'Mia canzone', artist: 'Io', album: 'Casa', duration: 60, added: 50, size: 5000,
+      fav: false, plays: 0, last: 0, cover: null};
+    const f = {size: 5000, type: 'audio/mpeg', _durata: 60};
+    const W = nuovo({memoria: memoriaCon(BRANI.map(metaDi).concat([mio]), {[mio.id]: f}, NON_TUTTO), mac: 'giu', lrclib: {
+      'Mia canzone': {trackName: 'Mia canzone', duration: 60, syncedLyrics: '[00:01.00]La mia canzone\n[00:04.00]la canto io'}}});
+    W.Blob.prototype.constructor = W.Blob;
+    Object.setPrototypeOf(f, W.Blob.prototype);
+    W.carica();
+    W.avanza(40000);
+    const T = W.archivio('am-testi', 'testi'), j = (T.get('e:mia canzone|io') || {}).j || {};
+    ok(j.stato === 'ok' && j.righe && j.righe.length === 2, 'testo del brano dal disco: ' + JSON.stringify(Array.from(T.keys())) + ' ' + JSON.stringify(j).slice(0, 200));
+    ok(W.chiestiLrclib.some(u => /Mia%20canzone|Mia\+canzone/.test(u)), 'LRCLIB non chiesto: ' + W.chiestiLrclib.join(' '));
     pulito(W);
   });
 

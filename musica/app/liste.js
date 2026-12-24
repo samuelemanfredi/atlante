@@ -62,6 +62,12 @@ function sposta(id, da, a) {
 }
 
 /* ---------- Preferiti ---------- */
+// un brano dell'elenco condiviso è diventato quello della libreria del Mac (condivisi.js): nelle playlist l'id nuovo
+function cambiaId(da, a) {
+  let n = 0;
+  for (const p of P) if (p.ids.indexOf(da) >= 0) { p.ids = p.ids.map(x => (x === da ? a : x)); tocca(p); n++; }
+  return n;
+}
 function preferito(id, on) {
   const t = A.lib.brano(id); if (!t) return false;
   on = on == null ? !t.fav : !!on;
@@ -193,6 +199,6 @@ async function tematica(id) {   // i brani di una Playlist di Atlante (id del ca
   return {nome: x.j.nome || '', descrizione: x.j.descrizione || '', ids: x.j.brani.map(b => 'r' + b)};
 }
 
-A.liste = {P, avvia, inPlaylist, crea, trova, rinomina, elimina, aggiungi, togliBrano, sposta, preferito, preferiti,
+A.liste = {P, avvia, inPlaylist, crea, trova, rinomina, elimina, aggiungi, togliBrano, sposta, preferito, preferiti, cambiaId,
   sync, applica, delMac, tematica, DELMAC, SYNC};
 })(window);

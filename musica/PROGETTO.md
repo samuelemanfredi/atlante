@@ -65,6 +65,11 @@ trovato dal telefono si tiene a parte (`n:<id>`): con il Mac di nuovo collegato 
 telefono» (`am-testi-scorta`). Dal file si leggono solo le intestazioni e i riquadri del testo (qualche centinaio di
 byte): la copertina dentro il file (spesso 2-5 MB) e l'audio non entrano mai in memoria.
 
+**Karaoke su tutti i brani con voce (24/12/2026).** Sul Mac il lavoro dei testi (LRCLIB, e Whisper per quelli che non
+ci sono) è acceso di serie: una volta sola si accende anche dove era spento (`lavoro.json`, `v: 2`); una pausa voluta
+resta. Sul telefono la scorta prende anche i testi dei brani che sono solo lì (dal disco, da internet): per titolo,
+artista e durata, dal Mac o da LRCLIB (chiave `e:<titolo>|<artista>`).
+
 **La guardia del karaoke (12/12/2026).** Il karaoke resta sempre acceso; cambia solo se iOS chiude l'app di colpo
 mentre il karaoke è aperto e a schermo (la memoria del telefono finita). Lo dice la scatola nera (`am-vivo`, con
 `karaoke`: non `testo`, che la vecchia app scriveva per il suo), scritta ogni 3 s, all'apertura e alla chiusura del karaoke e a ogni cambio di schermo; le chiusure stanno in
@@ -113,6 +118,33 @@ ripartito») e il brano dopo veniva saltato. Questa non usa Web Audio e non tocc
 
 Non torna il «mix a tempo» (la dissolvenza allineata ai battiti, BPM): serviva Web Audio.
 
+## Una libreria sola e i download da dove vuoi (app/condivisi.js, 24/12/2026)
+
+Samuele: «Dammi una app che prenda le risorse localmente sul dispositivo, ma che possa fare il download esattamente
+come quella sul mac della risorsa che voglia presa da dove voglia … Tieni solo un elenco della musica condiviso, le
+canzoni che non sono ancora salvate in locale, ma solo su un altro dispositivo ti autorizzo a scaricarle da dove le
+trovi». E: «Fallo cercare anche su mp3juice».
+
+- **Suona dal telefono.** Come prima: prima il file sul telefono, poi il Mac, poi il cloud.
+- **Cerca e scarica da dove vuoi.** YouTube Music, YouTube e mp3juice (anche SoundCloud). Con il Mac acceso scarica il
+  Mac (yt-dlp, la qualità migliore) e il brano arriva subito sul telefono (`AM.prendi`). Con il Mac spento la ricerca e
+  il file passano dal cloud (mp3juice, attraverso il Worker) e il brano va direttamente sul telefono; tornato il Mac,
+  lo prende nella libreria e il telefono sostituisce la sua copia con il file del Mac (come i brani presi dal cloud).
+- **Un elenco solo.** I brani della libreria del Mac sono già di tutti. Quelli che sono solo su un dispositivo vanno
+  nell'elenco condiviso del cloud (`condivisi`, vedi `x/CONTRATTO.md`): gli altri dispositivi li vedono subito in
+  libreria, con la nuvola finché non arrivano. Lo stesso id dappertutto: `d<h>` (dal disco, come «Aggiungi dal
+  disco»), `y<video>` (YouTube), `q<numero>` (SoundCloud; non `c`, che è delle copie degli invitati). Toccato, un brano che è solo altrove si prende: con il Mac
+  lo scarica il Mac (svegliato subito) e il suo file arriva per primo; senza, dal cloud, e suona appena c'è. Con
+  «Scarica tutta la musica» acceso arrivano da soli, uno alla volta, con l'app a schermo.
+- **Il Mac li prende tutti** nella libreria (`Cloud.condivisi` in `musica_libreria.py`): quello che la libreria ha già
+  (stesso titolo, artista e durata entro 3 s) si segna senza riscaricarlo; poi dal video, dal collegamento di
+  SoundCloud o cercando artista e titolo (la durata più vicina entro 5 s, mai la versione censurata). Quello che non si
+  trova dopo tre prove si segna «non trovato»: non diventa un brano sbagliato. Segnato con il suo id, sul telefono il
+  brano diventa quello della libreria (file spostato, preferito, ascolti, playlist).
+- **Togliere.** «Elimina» su un brano solo del telefono lo toglie dall'elenco di tutti; tolto da un altro dispositivo,
+  esce anche da qui. Mai però: un brano che il cloud ha rifiutato (pieno, non valido) — resta sul telefono e si
+  riprova il giorno dopo; un brano che il Mac ha già nella libreria; e un elenco arrivato vuoto non toglie niente.
+
 ## Telecomando tra dispositivi (app/telecomando.js)
 
 - Ogni app aperta manda al Mac il suo stato (brano, posizione, coda) ogni 5 s mentre suona (10 s ferma, 30 s
@@ -155,6 +187,7 @@ Non torna il «mix a tempo» (la dissolvenza allineata ai battiti, BPM): serviva
 | `app/libreria.js` | catalogo del Mac (ETag), brani, album, artisti, ricerca; il file sul telefono con la dissolvenza scritta |
 | `app/scarica.js` | scaricamento sul telefono (tutta la libreria, prima i preferiti; nascosta solo i prossimi 3; Mac spento: dal cloud, poi sostituiti dal file del Mac) |
 | `app/disco.js` | «Aggiungi dal disco»: brani scelti dall'app File (un disco collegato al telefono) e copiati nell'app, senza Mac né rete; quelli del catalogo si agganciano al loro brano |
+| `app/condivisi.js` | l'elenco condiviso (una libreria sola su tutti i dispositivi) e, con il Mac spento, i brani da internet attraverso il cloud (mp3juice) |
 | `app/liste.js` | playlist, preferiti, sincronizzazione con l'account, playlist del Mac e di Atlante |
 | `app/testo.js` | testo sincronizzato; karaoke senza Mac (scorta, tag del file, LRCLIB dal telefono) |
 | `app/telecomando.js` | stato, comandi, telecomando, diario al Mac e al cloud, ascolti |
@@ -179,8 +212,10 @@ Non torna il «mix a tempo» (la dissolvenza allineata ai battiti, BPM): serviva
   pieno; la chiusura in tasca non conta); karaoke rotto; testo dal file senza leggere copertina e audio; Mac spento;
   archivio del telefono bloccato (anche senza Mac); chiusa da iOS mentre suonava; nessun modulo riaperto all'avvio; interfaccia rotta; niente codice da fuori nella pagina; aggiornamento solo
   quando la musica non serve; la dissolvenza tra MP3 sul telefono (il file scritto dalla libreria, il secondo lettore in
-  un'altra app, l'interruttore, le guardie, un file che non si lascia leggere). Ogni correzione è stata provata
-  rimettendo il guasto (la prova deve fallire).
+  un'altra app, l'interruttore, le guardie, un file che non si lascia leggere); una libreria sola (i miei brani
+  nell'elenco, quelli degli altri dispositivi da internet attraverso il cloud, agganciati poi al brano del Mac con
+  preferito e playlist, il rifiutato che resta, tolti da un dispositivo e da tutti); il karaoke dei brani solo del
+  telefono. Ogni correzione è stata provata rimettendo il guasto (la prova deve fallire).
 - `server/test_sicurezza.js` e `server/test_condividi.js`: i pezzi dell'app uno per uno (copertine, nomi da fuori,
   gettone delle chiamate, indirizzo, controllo remoto solo verso Atlante Accessi, «Condividi l'app», copia offline).
 - Le prove girano sul Mac prima di ogni aggiornamento (`aggiorna.sh` → `test_extra.py`, con JavaScriptCore): se una
