@@ -14847,8 +14847,9 @@ class TestCloudMusica(unittest.TestCase):
     def test_7_elenco_condiviso(self):
         """24/12/2026 (Samuele: «Tieni solo un elenco della musica condiviso … ti autorizzo a scaricarle da dove le
         trovi»): i brani che sono solo su un dispositivo il Mac li prende nella libreria e li segna presi (sid). Quello
-        che la libreria ha già non si riscarica; dal video di YouTube se si sa; dal disco di un telefono cercando artista
-        e titolo (la durata più vicina, entro 5 s); quello che non si trova non diventa un brano sbagliato."""
+        che la libreria ha già non si riscarica; dal video di YouTube se si sa; dal disco di un telefono, o dal catalogo di
+        Apple Music (scelto con il Mac spento quando il cloud non può cercare: solo il nome), cercando artista e titolo (la
+        durata più vicina, entro 5 s); quello che non si trova non diventa un brano sbagliato."""
         w = self.w.w
         self.assertTrue(aspetta(lambda: w.get("chiave"), 60))
         w["condivisi"] = {
@@ -14856,6 +14857,8 @@ class TestCloudMusica(unittest.TestCase):
             "yt:tqxRidAWER8": {"titolo": "Without Me", "artista": "Eminem", "album": "The Eminem Show", "durata": 291, "fonte": "yt",
                                "sid": "", "errore": ""},
             "d:2222222222222222": {"titolo": "Without Me", "artista": "Eminem", "durata": 290, "fonte": "disco", "sid": "", "errore": ""},
+            "it:1440821643": {"titolo": "Without Me", "artista": "Eminem", "album": "The Eminem Show", "durata": 290, "fonte": "it", "sid": "", "errore": "",
+                              "copertina": "https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/dd/5c/e6/x/0060.rgb.jpg/300x300bb.jpg"},
             "d:3333333333333333": {"titolo": "Niente di simile", "artista": "Nessuno", "durata": 100, "fonte": "disco", "sid": "", "errore": ""},
             "yt:YVkUvmDQ3HY": {"titolo": "Già preso", "artista": "X", "durata": 298, "fonte": "yt", "sid": "giapreso", "errore": ""}}
         w["condivisi_v"] = 50
@@ -14863,12 +14866,13 @@ class TestCloudMusica(unittest.TestCase):
         def segnati():
             self.s.json("POST", "/api/extra/cloud/condivisi", {})   # come l'app dopo aver messo un brano: il Mac rilegge ora
             return {x["k"]: x for x in w.get("fatti", [])}
-        self.assertTrue(aspetta(lambda: len(segnati()) >= 3, 90), (w.get("fatti"), self.s.leggi_log()[-3000:]))
+        self.assertTrue(aspetta(lambda: len(segnati()) >= 4, 90), (w.get("fatti"), self.s.leggi_log()[-3000:]))
         f = segnati()
         self.assertEqual(f["d:1111111111111111"], {"k": "d:1111111111111111", "sid": self.sid[1]})   # c'era già
         sid = f["yt:tqxRidAWER8"].get("sid")
         self.assertTrue(sid and sid not in self.sid, f)
         self.assertEqual(f["d:2222222222222222"].get("sid"), sid)   # lo stesso video: un brano solo, niente doppioni
+        self.assertEqual(f["it:1440821643"].get("sid"), sid)   # dal catalogo di Apple: cercato, lo stesso brano
         cat = self.s.json("GET", "/api/musica/catalogo")
         b = next(x for x in cat["brani"] if x["id"] == sid)
         self.assertEqual((b["title"], b["artist"]), ("Without Me", "Eminem"))

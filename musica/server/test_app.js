@@ -192,7 +192,8 @@ function mondo(dir, o) {
     ponteMs: 0, diarioCloud: [], aggiornato: 1, vCat: 1, scaricatiCloud: [], chiestiLrclib: [], lrclib: o.lrclib || {},
     // l'elenco condiviso del cloud (24/12/2026) e mp3juice attraverso il cloud
     condivisi: (o.condivisi || []).map(v => Object.assign({sid: '', errore: '', t: 1}, v)), condivisiMandati: [], condivisiTolti: [],
-    sveglieCondivisi: 0, cercaMj: [], fileMj: [], mj: o.mj || {risultati: [], fonte: 'mj'}, mjGuasto: false};
+    sveglieCondivisi: 0, cercaMj: [], fileMj: [], mj: o.mj || {risultati: [], fonte: 'mj'}, mjGuasto: false, mjCercaNo: '',
+    chiestiApple: [], apple: o.apple || {resultCount: 0, results: []}, appleStato: 200};
   W.brani = new Map((o.brani || BRANI).map(b => [String(b.id), b]));
   if (o.ls) Object.keys(o.ls).forEach(k => memoria.ls.set(k, JSON.stringify(o.ls[k])));
   const errore = (nome, msg) => { const e = nome === 'TypeError' ? new TypeError(msg) : new Error(msg); if (nome !== 'TypeError') e.name = nome; e.finto = true; return e; };
@@ -797,6 +798,7 @@ function mondo(dir, o) {
         return b && W.cloudBrani.has(sid) ? {dove: 'cloud', stato: 200, blob: W.fileMac(b), testa: {'content-length': String(b.size || 1000)}} : {dove: 'cloud', stato: 404, json: {}};
       }
       if (/^condivisi\?g=g-prova$/.test(p) && metodo === 'GET') return {dove: 'cloud', stato: 200, json: {voci: W.condivisi}};
+      if (/^condivisi\?g=g-prova$/.test(p) && metodo === 'POST' && W.condivisiErrore) return {dove: 'cloud', stato: W.condivisiErrore, json: {errore: 'Richiesta non leggibile'}};
       if (/^condivisi\?g=g-prova$/.test(p) && metodo === 'POST') {
         const c = JSON.parse(corpo), nuovi = [];
         W.condivisiMandati.push(c);
@@ -812,7 +814,12 @@ function mondo(dir, o) {
         W.condivisi = W.condivisi.filter(x => (c.k || []).indexOf(x.k) < 0);
         return {dove: 'cloud', stato: 200, json: {ok: true}};
       }
-      if ((x = /^mp3juice\/cerca\?q=([^&]*)&g=g-prova$/.exec(p))) { W.cercaMj.push(decodeURIComponent(x[1])); return {dove: 'cloud', stato: 200, json: W.mj}; }
+      if ((x = /^mp3juice\/cerca\?q=([^&]*)&g=g-prova$/.exec(p))) {
+        W.cercaMj.push(decodeURIComponent(x[1]));
+        // come in produzione: mp3juice e YouTube rifiutano Cloudflare (il Worker lo dice con «non accetta»)
+        if (W.mjCercaNo) return {dove: 'cloud', stato: 502, json: {errore: W.mjCercaNo}};
+        return {dove: 'cloud', stato: 200, json: W.mj};
+      }
       if ((x = /^mp3juice\/file\?(v|sc)=([^&]*)&g=g-prova$/.exec(p))) {
         const chi = x[1] + ':' + decodeURIComponent(x[2]);
         W.fileMj.push(chi);
@@ -831,6 +838,11 @@ function mondo(dir, o) {
       const rec = W.lrclib[q.track_name || q.q || ''];
       if (/\/api\/get\?/.test(u)) return rec ? {dove: 'lrclib', stato: 200, json: rec} : {dove: 'lrclib', stato: 404, json: {code: 404}};
       return {dove: 'lrclib', stato: 200, json: rec ? [rec] : []};
+    }
+    // il catalogo di Apple Music chiesto dal telefono (Mac spento, e il cloud non può cercare su internet): W.apple
+    if (u.indexOf('https://itunes.apple.com/search?') === 0 && metodo === 'GET') {
+      W.chiestiApple.push(u);
+      return {dove: 'apple', stato: W.appleStato, json: W.appleStato === 200 ? W.apple : {}};
     }
     if (/^[a-z]+:/i.test(u)) { W.sconosciute.push(metodo + ' ' + u); return {dove: 'fuori', stato: 404}; }   // nessun sito esterno
     if (u === 'index.html' && metodo === 'HEAD') return {dove: 'mac', stato: 200, testa: {'last-modified': W.versione, 'content-length': '20000'}};
@@ -1743,9 +1755,23 @@ function run(argv) {
     W.A.condivisi.prendi('yAAAAAAAAAAA'); W.avanza(2000);
     ok(!saved.has('yAAAAAAAAAAA') && W.fileMj[2] === 'v:AAAAAAAAAAA', 'col cloud guasto: ' + W.fileMj.join());
     W.mjGuasto = false;
-    // «Scarica tutta la musica» acceso: il resto arriva da solo (passata l'ora di pausa dopo il guasto)
+    // l'ora di pausa di internet dal cloud non ferma l'elenco condiviso: un brano nuovo di un altro dispositivo arriva
+    // lo stesso (prima la pausa fermava tutto l'elenco)
+    W.condivisi.push({k: 'yt:FFFFFFFFFFF', titolo: 'Arrivato nella pausa', artista: 'Altro', durata: 120, fonte: 'yt', sid: '', errore: '', t: 3});
+    W.A.condivisi.sync(); W.avanza(3000);
+    ok(T.has('yFFFFFFFFFFF') && T.get('yFFFFFFFFFFF').cond, 'mp3juice giù ferma anche l\'elenco condiviso');
+    // toccato nella pausa (come quando mp3juice non accetta il cloud): lo dice chiaro e lo lascia al Mac, senza
+    // chiedere di nuovo al cloud
+    const nFile = W.fileMj.length;
+    apriBrani(W);
+    W.tocca(W.riga('yFFFFFFFFFFF')); W.avanza(500);
+    ok(/^Dal cloud adesso non si scarica: lo prende il Mac appena si accende, poi arriva qui da solo/.test(W.testo('#toast')) && W.fileMj.length === nFile,
+      'toccato nella pausa: «' + W.testo('#toast') + '» ' + W.fileMj.join());
+    // «Scarica tutta la musica» acceso: nella pausa niente richieste al cloud; passata l'ora il resto arriva da solo
     W.A.scarica.scegliTutto(true);
-    W.avanza(3700e3);
+    W.avanza(600e3);
+    ok(W.fileMj.length === nFile, 'nella pausa si chiede lo stesso al cloud: ' + W.fileMj.join());
+    W.avanza(3100e3);
     ok(saved.has('yAAAAAAAAAAA'), 'con «Scarica tutta la musica» non arriva da solo: ' + W.fileMj.join());
     W.A.liste.preferito('yAAAAAAAAAAA', true);
     const pl = W.A.liste.crea('Mista', ['r1', 'yAAAAAAAAAAA']);
@@ -1774,6 +1800,71 @@ function run(argv) {
     ok(!T.has('q12345') && !saved.has('q12345'), 'tolto dall\'iPad e ancora qui');
     ok(T.has('d1111111111111111') && saved.has('d1111111111111111') && volte() === 1, 'il brano rifiutato, un\'ora dopo (rimandato o tolto): ' + volte());
     ok(T.has('dfedcba9876543210'), 'tolto un brano che è ancora nell\'elenco');
+    pulito(W);
+  });
+
+  // 24/12/2026, provato in produzione: mp3juice e YouTube rispondono 403 a Cloudflare. Con il Mac spento «Cerca e scarica»
+  // cerca allora nel catalogo di Apple Music dal telefono; il brano scelto va nell'elenco (solo il nome) e lo scarica il Mac
+  prova('Mac spento e cloud che non può cercare su internet: il catalogo di Apple Music dal telefono, e il brano scelto lo scarica il Mac', () => {
+    const ora = BASE / 1000;
+    const ls = Object.assign({'am-cloud': {url: CLOUD, g: 'g-prova', scade: ora + 80 * 86400, preso: BASE - 3600e3, disp: [], letto: BASE - 60e3, giu: 0},
+      'am-io': {ruolo: 'proprietario', persona: null}, 'am-testi-scorta': false, 'am-dev-nome': 'iPhone di prova'}, NON_TUTTO);
+    const COP = 'https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/dd/5c/e6/x/00602537526.rgb.jpg/';
+    const apple = {resultCount: 4, results: [
+      {wrapperType: 'track', kind: 'song', trackId: 1440821643, trackName: 'Without Me', artistName: 'Eminem', collectionName: 'The Eminem Show',
+        trackTimeMillis: 290120, trackExplicitness: 'cleaned', artworkUrl100: COP + '100x100bb.jpg'},
+      {wrapperType: 'track', kind: 'song', trackId: 1440723697, trackName: 'Without Me', artistName: 'Eminem', collectionName: 'Curtain Call: The Hits',
+        trackTimeMillis: 290400, trackExplicitness: 'cleaned', artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/Music126/v4/27/y/z.rgb.jpg/100x100bb.jpg'},
+      {wrapperType: 'track', kind: 'song', trackId: 1481418646, trackName: 'Without Me', artistName: 'Halsey', collectionName: 'Manic',
+        trackTimeMillis: 201661, trackExplicitness: 'explicit', artworkUrl100: 'javascript:alert(1)//100x100bb.jpg'},
+      {wrapperType: 'track', kind: 'music-video', trackId: 5, trackName: 'Video', artistName: 'Qualcuno', trackTimeMillis: 1000}]};
+    const W = nuovo({memoria: memoriaCon(BRANI.map(metaDi), {}, ls), mac: 'giu', cloudBrani: [], condivisi: [], apple});
+    W.mjCercaNo = 'mp3juice non accetta le richieste del cloud (403); YouTube non accetta le richieste del cloud (403)';
+    W.carica();
+    W.avanza(20000);
+    const T = W.A.lib.T, saved = W.A.lib.saved, AM = W.G.AM;
+    const aspetta = p => { let x = {fatto: false}; p.then(v => { x = {fatto: true, v}; }, e => { x = {fatto: true, e}; }); W.avanza(3000); return x; };
+    // la prima ricerca: il cloud dice che non può (una volta sola), allora il catalogo
+    let x = aspetta(AM.cercaRete('eminem without me'));
+    ok(x.fatto && x.v && x.v.fonte === 'it', 'ricerca con il cloud che non può: ' + JSON.stringify(x).slice(0, 300));
+    ok(W.cercaMj.length === 1 && W.chiestiApple.length === 1 && /[?&]term=eminem%20without%20me(&|$)/.test(W.chiestiApple[0]) &&
+      /[?&]country=it(&|$)/.test(W.chiestiApple[0]) && /[?&]entity=song(&|$)/.test(W.chiestiApple[0]), 'richieste: ' + W.cercaMj.join() + ' / ' + W.chiestiApple.join());
+    const R = x.v.risultati;
+    // lo stesso brano su due album una volta sola; i video no; la copertina grande di Apple, e nessun'altra
+    ok(R.map(r => r.id).join() === '1440821643,1481418646', 'risultati: ' + JSON.stringify(R));
+    ok(R[0].titolo === 'Without Me' && R[0].artista === 'Eminem' && R[0].album === 'The Eminem Show' && R[0].durata === 290 && R[0].fonte === 'it' &&
+      R[0].copertina === COP + '300x300bb.jpg' && !R[0].explicit && !R[0].censurata, 'brano del catalogo: ' + JSON.stringify(R[0]));
+    ok(R[1].copertina === '' && R[1].explicit === true, 'copertina che non è di Apple: ' + JSON.stringify(R[1]));
+    // per un'ora il cloud non si richiede: dritti al catalogo
+    x = aspetta(AM.cercaRete('halsey without me'));
+    ok(x.v && x.v.fonte === 'it' && W.cercaMj.length === 1 && W.chiestiApple.length === 2, 'seconda ricerca: ' + W.cercaMj.join() + ' / ' + W.chiestiApple.length);
+    // scelto (anche più di un'ora dopo, a pausa finita): nell'elenco condiviso con il nome e la copertina, senza chiedere
+    // niente al cloud (dal catalogo c'è solo il nome: lo cerca il Mac); in libreria con la nuvola
+    W.avanza(3700e3);
+    const nPost = W.condivisiMandati.length;
+    x = aspetta(AM.scaricaRete(R[0]));
+    ok(x.v && x.v.id === 'a1440821643' && x.v.inArrivo, 'scelto: ' + JSON.stringify(x));
+    ok(!W.fileMj.length && W.cercaMj.length === 1, 'chiesto al cloud per un brano del catalogo: ' + W.fileMj.join() + ' / ' + W.cercaMj.join());
+    const v = [].concat(...W.condivisiMandati.slice(nPost).map(c => c.voci || [])).find(y => y.k === 'it:1440821643');
+    ok(v && v.fonte === 'it' && v.titolo === 'Without Me' && v.artista === 'Eminem' && v.album === 'The Eminem Show' && v.durata === 290 &&
+      v.copertina === COP + '300x300bb.jpg', 'voce nell\'elenco: ' + JSON.stringify(v));
+    const t = T.get('a1440821643');
+    ok(t && t.cond === 'it:1440821643' && !saved.has('a1440821643') && t.cover === 'u:' + COP + '300x300bb.jpg', 'in libreria: ' + JSON.stringify(t));
+    W.A.condivisi.sync(); W.avanza(3000);
+    ok(T.has('a1440821643'), 'tolto dalla libreria al giro dopo');
+    // l'elenco che non lo prende: lo dice, e non resta in libreria un brano che non arriverà mai
+    W.condivisiErrore = 400;
+    x = aspetta(AM.scaricaRete(R[1]));
+    ok(x.e && /non riesco a passarlo al Mac/.test(x.e.message) && !T.has('a1481418646'), 'elenco che non lo prende: ' + JSON.stringify(x) + ' ' + T.has('a1481418646'));
+    W.condivisiErrore = 0;
+    // il Mac si accende, lo cerca (artista, titolo e durata) e lo scarica: il brano di qui diventa quello della libreria
+    W.brani.set('9', {id: 9, title: 'Without Me', artist: 'Eminem', album: 'The Eminem Show', duration: 290, size: 4321, added: 500});
+    W.vCat++;
+    W.condivisi.find(y => y.k === 'it:1440821643').sid = '9';
+    W.rete.mac = 'ok';
+    W.nascondi(); W.mostra();
+    W.avanza(90000);
+    ok(!T.has('a1440821643') && T.has('r9'), 'non agganciato al brano del Mac: ' + JSON.stringify(T.get('a1440821643') || null) + ' ' + T.has('r9'));
     pulito(W);
   });
 

@@ -642,7 +642,8 @@ function prendiCondiviso(id, poi) {
     if (!ok) { toast('Non riesco a prenderlo adesso: riprovo da solo'); return; }
     presto(50);
     if (poi && M().stato().id === prima) poi(); else toast('«' + (t.title || 'Il brano') + '» è sul telefono');
-  }, e => toast('Non lo trovo: ' + String(e && e.message || e).slice(0, 120)));
+  }, e => toast(e && e.soloMac ? 'Dal cloud adesso non si scarica: lo prende il Mac appena si accende, poi arriva qui da solo' :
+    'Non lo trovo: ' + String(e && e.message || e).slice(0, 120)));
 }
 function comando(az, dati) {
   if (RC()) { A.rc.comanda(az, dati); return; }
@@ -702,9 +703,10 @@ function menuBranoId(id, L, i) {
     if (A.lib.saved.has(id)) voci.push({t: 'Togli dal telefono', sotto: 'Resta sul Mac; non si riscarica da solo', i: 'trash', f: () => A.scarica.togli([id]).then(() => { toast('Tolto dal telefono'); presto(50); })});
     else if (!A.lib.sulTelefono(id)) voci.push({t: 'Scarica sul telefono', i: 'down', f: () => { A.scarica.metti([id], {davanti: true}); toast(A.mac.su ? 'Lo scarico adesso' : 'Lo scarico quando il Mac risponde'); }});
   } else if (t.cond && !A.lib.saved.has(id) && !t.ext) {
-    voci.push({t: 'Scarica sul telefono', sotto: (t.errore ? 'Il Mac non l\'ha trovato: ' + t.errore : 'È solo su ' + (t.da || 'un altro dispositivo')), i: 'down', f: () => prendiCondiviso(id)});
+    voci.push({t: 'Scarica sul telefono', sotto: (t.errore ? 'Il Mac non l\'ha trovato: ' + t.errore : t.cond.indexOf('it:') === 0 ?
+      'Dal catalogo di Apple Music: lo scarica il Mac appena si accende' : 'È solo su ' + (t.da || 'un altro dispositivo')), i: 'down', f: () => prendiCondiviso(id)});
   }
-  const daRete = id.charAt(0) === 'y' || id.charAt(0) === 'q';
+  const daRete = id.charAt(0) === 'y' || id.charAt(0) === 'q' || id.charAt(0) === 'a';
   if (A.disco && !t.remote && !t.ext) voci.push({t: t.cond && !A.lib.saved.has(id) ? 'Togli dalla libreria' : 'Elimina dal telefono',
     sotto: (daRete ? 'Da internet' : 'Aggiunto dal disco') + ': esce dalla libreria di tutti i dispositivi', i: 'trash', rosso: true, f: () =>
     scheda('<div class="sh-t"><span class="tx"><b>Eliminare «' + esc(t.title) + '»?</b><span>' + (daRete ? 'Esce dalla libreria di tutti i dispositivi: puoi cercarlo e scaricarlo di nuovo.' :

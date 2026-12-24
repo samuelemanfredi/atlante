@@ -8,9 +8,15 @@
    gli altri dispositivi li vedono subito in libreria (con la nuvola finché non arrivano) e li prendono da dove li
    trovano; il Mac li scarica nella libreria e li segna (sid): allora il brano di qui diventa quello della libreria
    (stesso file, preferito, ascolti e playlist). Lo stesso id su tutti i dispositivi: 'd:<h>' → 'd<h>' (come «Aggiungi
-   dal disco»), 'yt:<video>' → 'y<video>', 'sc:<numero>' → 'q<numero>' (non 'c': è delle copie degli invitati). Tolto da un dispositivo, esce da tutti.
+   dal disco»), 'yt:<video>' → 'y<video>', 'sc:<numero>' → 'q<numero>' (non 'c': è delle copie degli invitati),
+   'it:<numero>' → 'a<numero>' (un brano del catalogo di Apple Music, scelto con il Mac spento: non ha ancora un file da
+   nessuna parte, lo cerca e lo scarica il Mac). Tolto da un dispositivo, esce da tutti.
    DA DOVE: con il Mac acceso lo scarica il Mac (yt-dlp, la qualità migliore: il telefono prende poi il suo file); con il
    Mac spento dal cloud (mp3juice, vedi il Worker), e il Mac lo sostituisce con il suo file quando torna (am-dacloud).
+   IN PRODUZIONE (provato il 24/12/2026) mp3juice e YouTube rispondono 403 a Cloudflare: dal cloud non si cerca né si
+   scarica. Allora «Cerca e scarica» cerca nel catalogo di Apple Music dal telefono (risponde a tutte le app, come
+   LRCLIB per i testi; il limite di richieste è per indirizzo: quello del telefono, non quelli di Cloudflare, che sono
+   di tutti), e il brano scelto entra nell'elenco: lo scarica il Mac appena si accende, e arriva su tutti i dispositivi.
    Un brano alla volta, con l'app a schermo. Solo per Samuele: gli invitati hanno la loro copia dei brani che scaricano.
    unisci() decide senza rete: la provano le prove. */
 (function (G) {
@@ -18,17 +24,29 @@
 const A = G.A, ls = A.ls;
 const T = () => A.lib.T;
 const GIRO = 10 * 60000, RIPROVA = 30 * 60000, RIPROVA_MAX = 6 * 3600000, PAUSA_CLOUD = 3600000, LOTTO = 200;
-const idDi = k => (k.indexOf('yt:') === 0 ? 'y' + k.slice(3) : k.indexOf('sc:') === 0 ? 'q' + k.slice(3) : 'd' + k.slice(2));
+const idDi = k => (k.indexOf('yt:') === 0 ? 'y' + k.slice(3) : k.indexOf('sc:') === 0 ? 'q' + k.slice(3) : k.indexOf('it:') === 0 ? 'a' + k.slice(3) : 'd' + k.slice(2));
 const kDi = id => (/^y[A-Za-z0-9_-]{11}$/.test(id) ? 'yt:' + id.slice(1) : /^q\d{1,20}$/.test(id) ? 'sc:' + id.slice(1) :
-  /^d[0-9a-f]{16}$/.test(id) ? 'd:' + id.slice(1) : '');
-const RE_K = /^(?:yt:[A-Za-z0-9_-]{11}|sc:\d{1,20}|d:[0-9a-f]{16})$/;
+  /^a\d{1,15}$/.test(id) ? 'it:' + id.slice(1) : /^d[0-9a-f]{16}$/.test(id) ? 'd:' + id.slice(1) : '');
+const RE_K = /^(?:yt:[A-Za-z0-9_-]{11}|sc:\d{1,20}|it:\d{1,15}|d:[0-9a-f]{16})$/;
+const RE_COP_APPLE = /^https:\/\/is[1-5]-ssl\.mzstatic\.com\/image\/thumb\/[A-Za-z0-9._\/-]{1,400}\/\d{2,4}x\d{2,4}bb\.(?:jpg|png|webp)$/;   // come il Worker
 // mandati: i brani di qui che l'elenco ha (solo quelli visti nell'elenco: uno rifiutato dal cloud, pieno o non valido,
 // non si toglie mai da qui); rifiutati: si riprovano il giorno dopo; voluti: toccati per ascoltarli, arrivano per primi
+// no: il cloud non vuole (403, non è Samuele): niente elenco per un giorno. reteNo: il cloud adesso non scarica da internet
+// (mp3juice non accetta le richieste di Cloudflare, o non risponde): per un'ora i brani li prende il Mac, ma l'elenco va avanti
 const C = {mandati: new Set(ls.get('am-cond-mandati', [])), togli: ls.get('am-cond-togli', []), falliti: ls.get('am-cond-falliti', {}),
-  rifiutati: ls.get('am-cond-rifiutati', {}), voluti: new Set(), no: +ls.get('am-cond-no', 0) || 0, gira: false, t: 0, svegliato: 0,
+  rifiutati: ls.get('am-cond-rifiutati', {}), voluti: new Set(), no: +ls.get('am-cond-no', 0) || 0, reteNo: +ls.get('am-cond-rete-no', 0) || 0,
+  gira: false, t: 0, svegliato: 0,
   catalogo: 0, attesaSid: false, ora: '', letto: 0, voci: 0, presi: 0, inArrivo: 0};
 const salva = () => { ls.set('am-cond-mandati', Array.from(C.mandati)); ls.set('am-cond-togli', C.togli); ls.set('am-cond-falliti', C.falliti); ls.set('am-cond-rifiutati', C.rifiutati); };
 const suona = id => { try { return A.motore && A.motore.stato().id === id; } catch (e) { return false; } };
+// da internet attraverso il cloud non si può adesso (non è colpa del brano): il brano resta nell'elenco e lo prende il Mac
+const SENZA_RETE = /non accetta|non risponde|pagina di mp3juice/;
+const soloMac = () => Object.assign(new Error('Dal cloud adesso non si scarica: lo prende il Mac appena si accende'), {soloMac: true});
+function senzaRete(e) {
+  if (!SENZA_RETE.test(String(e && e.message || e))) return false;
+  C.reteNo = Date.now() + PAUSA_CLOUD; ls.set('am-cond-rete-no', C.reteNo);
+  return true;
+}
 
 /* ---------- che cosa cambia in libreria con l'elenco arrivato (senza rete) ----------
    voci: l'elenco del cloud; o = {T, saved}. Torna {nuovi: [meta], collega: [[id, 'r'+sid]], togli: [id]} */
@@ -74,7 +92,7 @@ function mieiNuovi() {
     const k = kDi(t.id);
     if (!k || t.remote || t.ext || t.gone || t.cond || C.mandati.has(k) || !A.lib.saved.has(t.id) || !t.title || C.rifiutati[k] > ora) continue;
     const v = {k, titolo: t.title, artista: t.artist || '', album: t.album || '', durata: Math.round(t.duration || 0),
-      fonte: k[0] === 'd' ? 'disco' : k[0] === 'y' ? 'yt' : 'sc', da: String(nome).slice(0, 40)};
+      fonte: k[0] === 'd' ? 'disco' : k[0] === 'y' ? 'yt' : k[0] === 'i' ? 'it' : 'sc', da: String(nome).slice(0, 40)};
     if (t.url) v.url = t.url;
     if (k[0] === 'y') v.copertina = 'https://i.ytimg.com/vi/' + k.slice(3) + '/mqdefault.jpg';
     L.push(v);
@@ -121,6 +139,35 @@ async function cerca(q) {
   if (x.status === 403) throw new Error('Con il Mac spento cerca e scarica solo Samuele');
   if (!x.ok || !x.j || !Array.isArray(x.j.risultati)) throw new Error((x.j && x.j.errore) || 'mp3juice non risponde dal cloud');
   return x.j;
+}
+/* il catalogo di Apple Music, chiesto dal telefono (CORS aperto a tutti, nessuna chiave). Solo nomi, durate e copertine:
+   lo stesso brano su due album (raccolte, edizioni) una volta sola. Le versioni «cleaned» non si segnano: il Mac cerca
+   artista, titolo e durata su YouTube Music e lascia stare le censurate */
+const APPLE = 'https://itunes.apple.com/search?entity=song&limit=25&country=it&term=';
+async function catalogo(q) {
+  const x = await A.json(APPLE + encodeURIComponent(String(q).slice(0, 100)), {credentials: 'omit'}, 15000);
+  if (x.status === 403 || x.status === 429) throw new Error('Il catalogo di Apple Music non risponde adesso: riprova tra un minuto');
+  if (!x.ok || !x.j || !Array.isArray(x.j.results)) throw new Error('Il catalogo di Apple Music non risponde (' + x.status + ')');
+  const L = [], visti = new Set();
+  for (const b of x.j.results) {
+    if (!b || b.kind !== 'song' || !/^\d{1,15}$/.test(String(b.trackId || '')) || !b.trackName) continue;
+    const titolo = String(b.trackName).slice(0, 300), artista = String(b.artistName || '').slice(0, 300);
+    const durata = Math.round((+b.trackTimeMillis || 0) / 1000), doppio = A.low(artista) + '|' + A.low(titolo) + '|' + durata;
+    if (visti.has(doppio)) continue;
+    visti.add(doppio);
+    const cop = String(b.artworkUrl100 || '').replace(/\/100x100bb\.(jpg|png|webp)$/, '/300x300bb.$1');
+    L.push({id: String(b.trackId), titolo, artista, album: String(b.collectionName || '').slice(0, 300), durata,
+      copertina: RE_COP_APPLE.test(cop) ? cop : '', explicit: b.trackExplicitness === 'explicit', fonte: 'it'});
+  }
+  return {risultati: L, fonte: 'it'};
+}
+// «Cerca e scarica» con il Mac spento: mp3juice (o YouTube) attraverso il cloud; se il cloud adesso non può cercare su
+// internet (non accetta, non risponde: per un'ora non si richiede), il catalogo di Apple Music dal telefono
+async function trova(q) {
+  if (!(C.reteNo > Date.now())) {
+    try { return await cerca(q); } catch (e) { if (!senzaRete(e)) throw e; }
+  }
+  return catalogo(q);
 }
 async function file(t) {   // il file dal cloud, o un errore (con il motivo)
   const k = t.cond || kDi(t.id);
@@ -218,6 +265,7 @@ async function prendiUno(id) {
   if (G.document.hidden || !A.archivio.pronto()) return false;
   if (A.mac.su) { sveglia(!!id); return false; }   // con il Mac lo scarica lui, alla qualità migliore
   const ora = Date.now();
+  if (C.reteNo > ora) { if (id) throw soloMac(); return false; }   // il cloud adesso non scarica: aspetta il Mac
   const L = id ? [T().get(id)].filter(t => t && !t.remote) : daPrendere().filter(t => !(C.falliti[t.cond] > ora))
     .sort((a, b) => (C.voluti.has(b.id) ? 1 : 0) - (C.voluti.has(a.id) ? 1 : 0));
   const t = L[0];
@@ -233,40 +281,49 @@ async function prendiUno(id) {
   } catch (e) {
     const prima = C.falliti[t.cond] ? Math.min(RIPROVA_MAX, 2 * Math.max(RIPROVA, C.falliti['p:' + t.cond] || RIPROVA)) : RIPROVA;
     C.falliti[t.cond] = ora + prima; C.falliti['p:' + t.cond] = prima; salva();
-    if (/mp3juice non risponde|non converte|convertitore|pagina di mp3juice/.test(String(e && e.message))) { C.no = ora + PAUSA_CLOUD; }
+    const giu = senzaRete(e);   // per un'ora niente internet dal cloud; l'elenco condiviso invece va avanti
     A.diario('elenco condiviso: non preso', {id: t.id, m: String(e && e.message || e).slice(0, 200)});
-    if (id) throw e;
+    if (id) throw giu ? soloMac() : e;
     return false;
   } finally { C.ora = ''; A.emetti('download', t.id); }
 }
 
 /* ---------- da «Cerca e scarica» (x/cerca.html), con il Mac spento: il brano scelto, dal cloud sul telefono ----------
-   r: un risultato della ricerca di mp3juice. Se il cloud non riesce a darlo, entra nell'elenco condiviso: lo prende il
-   Mac appena si accende, e arriva qui. */
+   r: un risultato della ricerca (mp3juice o YouTube attraverso il cloud, o il catalogo di Apple). Se il cloud non riesce
+   a darlo, o è del catalogo (solo il nome), entra nell'elenco condiviso: lo prende il Mac appena si accende, e arriva qui.
+   Se nemmeno l'elenco lo prende (il cloud non risponde), un errore: «lo scarica il Mac» non sarebbe vero */
 async function scarica(r) {
   if (!r || !r.id || !A.archivio.pronto()) throw new Error('L\'archivio del telefono non è pronto');
-  const k = r.fonte === 'sc' ? String(r.id) : 'yt:' + r.id;
+  const apple = r.fonte === 'it', k = apple ? 'it:' + r.id : r.fonte === 'sc' ? String(r.id) : 'yt:' + r.id;
   if (!RE_K.test(k)) throw new Error('Brano non valido');
   const id = idDi(k), gia = T().get(id);
   if (gia && A.lib.saved.has(id)) return {id, gia: true};
+  const cop = apple ? (RE_COP_APPLE.test(r.copertina || '') ? r.copertina : '') : r.fonte === 'sc' ? '' : 'https://i.ytimg.com/vi/' + r.id + '/mqdefault.jpg';
   const t = Object.assign({fav: false, plays: 0, last: 0}, gia || {}, {id, title: r.titolo || 'Senza titolo', artist: r.artista || '',
     album: r.album || '', duration: +r.durata || 0, added: Date.now(), size: 0, src: 'rete|' + k,
-    cover: r.copertina && /^https:\/\/i\.ytimg\.com\//.test(r.copertina) ? 'u:' + r.copertina : null, url: r.url || undefined});
+    cover: cop ? 'u:' + cop : null, url: r.url || undefined});
   delete t.cond;
   T().set(id, t);
   try {
+    if (apple) throw soloMac();   // dal catalogo c'è solo il nome: lo cerca e lo scarica il Mac
+    if (C.reteNo > Date.now()) throw soloMac();   // il cloud adesso non scarica: dritto nell'elenco, lo prende il Mac
     await inFila(async () => { C.ora = id; A.emetti('download', id); await prendiDaRete(t); });
     A.lib.cambiata();
     sync();   // nell'elenco condiviso: gli altri dispositivi lo vedono, il Mac lo prende nella libreria
     return {id};
   } catch (e) {
     // il cloud non ce la fa: nell'elenco condiviso come brano «in arrivo», lo scarica il Mac appena risponde
+    senzaRete(e);
     t.cond = k; t.errore = undefined;
-    await A.archivio.metti('meta', t).catch(() => { });
     try {
-      await manda('condivisi', {voci: [{k, titolo: t.title, artista: t.artist, album: t.album, durata: Math.round(t.duration), fonte: r.fonte === 'sc' ? 'sc' : 'yt',
-        url: t.url, copertina: r.fonte === 'sc' ? undefined : 'https://i.ytimg.com/vi/' + r.id + '/mqdefault.jpg'}]});
-    } catch (e2) { }
+      await manda('condivisi', {voci: [{k, titolo: t.title, artista: t.artist, album: t.album, durata: Math.round(t.duration),
+        fonte: apple ? 'it' : r.fonte === 'sc' ? 'sc' : 'yt', url: t.url, copertina: cop || undefined}]});
+    } catch (e2) {
+      if (gia) T().set(id, gia); else T().delete(id);
+      A.lib.cambiata();
+      throw new Error('Il cloud non risponde: non riesco a passarlo al Mac. Riprova tra poco');
+    }
+    await A.archivio.metti('meta', t).catch(() => { });
     A.lib.cambiata();
     return {id, inArrivo: true, perche: String(e && e.message || e)};
   } finally { C.ora = ''; A.emetti('download', id); }
@@ -291,6 +348,6 @@ setTimeout(sync, 15000);
 // toccato per ascoltarlo: con il Mac lo scarica lui (poi il suo file arriva per primo), senza dal cloud adesso
 function prendi(id) { C.voluti.add(id); return inFila(() => prendiUno(id)); }
 
-A.condivisi = {unisci, idDi, kDi, sync, cerca, scarica, tolto, prendi, collega,
-  stato: () => ({letto: C.letto, voci: C.voci, inArrivo: C.inArrivo, presi: C.presi, ora: C.ora, pausa: C.no > Date.now()})};
+A.condivisi = {unisci, idDi, kDi, sync, cerca, trova, catalogo, scarica, tolto, prendi, collega,
+  stato: () => ({letto: C.letto, voci: C.voci, inArrivo: C.inArrivo, presi: C.presi, ora: C.ora, pausa: C.no > Date.now(), soloMac: C.reteNo > Date.now()})};
 })(window);

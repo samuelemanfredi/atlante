@@ -241,7 +241,7 @@ const AM = G.AM = {
   },
   // con il Mac spento: la ricerca su mp3juice e il brano scelto, attraverso il cloud, direttamente sul telefono
   cloudOk() { return !!(A.condivisi && A.cloudPronto() && !A.cloudGiu() && IO.ruolo !== 'invitato'); },
-  cercaRete(q) { return A.condivisi.cerca(q); },
+  cercaRete(q) { return A.condivisi.trova(q); },   // mp3juice dal cloud o, se il cloud non può, il catalogo di Apple Music
   scaricaRete(r) { return A.condivisi.scarica(r); },
   // l'editor dell'interfaccia non c'è più (PROGETTO.md): la Gestione lo dice invece di non fare niente
   interfaccia() { toast('L\'interfaccia di Atlante Musica è nuova e uguale per tutti: non si modifica più da qui'); },

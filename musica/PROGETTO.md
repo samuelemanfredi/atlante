@@ -127,13 +127,31 @@ trovi». E: «Fallo cercare anche su mp3juice».
 
 - **Suona dal telefono.** Come prima: prima il file sul telefono, poi il Mac, poi il cloud.
 - **Cerca e scarica da dove vuoi.** YouTube Music, YouTube e mp3juice (anche SoundCloud). Con il Mac acceso scarica il
-  Mac (yt-dlp, la qualità migliore) e il brano arriva subito sul telefono (`AM.prendi`). Con il Mac spento la ricerca e
-  il file passano dal cloud (mp3juice, attraverso il Worker) e il brano va direttamente sul telefono; tornato il Mac,
-  lo prende nella libreria e il telefono sostituisce la sua copia con il file del Mac (come i brani presi dal cloud).
+  Mac (yt-dlp, la qualità migliore) e il brano arriva subito sul telefono (`AM.prendi`). Con il Mac spento la ricerca
+  passa dal cloud: mp3juice, e YouTube quando mp3juice non accetta il cloud. Il file arriva dal cloud direttamente sul
+  telefono se mp3juice lo dà; tornato il Mac, lo prende nella libreria e il telefono sostituisce la sua copia con il
+  file del Mac (come i brani presi dal cloud). Se no il brano va nell'elenco condiviso: lo scarica il Mac appena si
+  accende, e arriva sul telefono da solo. Quando il cloud non può cercare (in produzione: sotto), il telefono cerca nel
+  catalogo di Apple Music (`condivisi.catalogo`): nomi, album, durate e copertine, lo stesso brano su due album una
+  volta sola. Il brano scelto entra nell'elenco come `it:<numero>` e lo scarica il Mac, cercando artista, titolo e
+  durata su YouTube Music (come i brani dal disco degli altri). Se nemmeno l'elenco lo prende, lo dice: «lo scarica il
+  Mac» non sarebbe vero.
+- **Perché mp3juice dal cloud non basta (provato in produzione il 24/12/2026).** La pagina di mp3juice dà due gettoni
+  firmati da nginx (secure_link) e legati all'indirizzo che l'ha aperta. Da Cloudflare ogni richiesta può uscire da un
+  indirizzo diverso, e la ricerca e il convertitore rispondono 403. Dal Mac funziona: l'indirizzo di casa non cambia.
+  Il telefono non può leggere la pagina da solo, perché mp3juice non lo permette alle altre app. Falsificare
+  l'indirizzo per aggirare il blocco non si fa. Dopo un 403 il cloud va diretto a YouTube per un'ora (2 s in meno a
+  ricerca). Ma anche YouTube risponde 403 a Cloudflare (provato con `mp3juice/prova`, e ci mette fino a 8 s): dopo un
+  403, o oltre 6 s, per un'ora il cloud non lo chiede più e risponde subito «non accetta». Il catalogo di Apple lo
+  chiede il telefono, non il cloud: Apple limita le richieste per indirizzo, e quelli di Cloudflare li usano tutti (da
+  un indirizzo di un centro dati, alla seconda richiesta: 403).
+  Sul telefono, per un'ora, «da internet non si può» (`am-cond-rete-no`): la ricerca va dritta al catalogo, i brani
+  toccati dicono che li prende il Mac, e l'elenco condiviso va avanti lo stesso.
 - **Un elenco solo.** I brani della libreria del Mac sono già di tutti. Quelli che sono solo su un dispositivo vanno
   nell'elenco condiviso del cloud (`condivisi`, vedi `x/CONTRATTO.md`): gli altri dispositivi li vedono subito in
   libreria, con la nuvola finché non arrivano. Lo stesso id dappertutto: `d<h>` (dal disco, come «Aggiungi dal
-  disco»), `y<video>` (YouTube), `q<numero>` (SoundCloud; non `c`, che è delle copie degli invitati). Toccato, un brano che è solo altrove si prende: con il Mac
+  disco»), `y<video>` (YouTube), `q<numero>` (SoundCloud; non `c`, che è delle copie degli invitati), `a<numero>` (dal
+  catalogo di Apple Music: solo il nome, lo scarica il Mac). Toccato, un brano che è solo altrove si prende: con il Mac
   lo scarica il Mac (svegliato subito) e il suo file arriva per primo; senza, dal cloud, e suona appena c'è. Con
   «Scarica tutta la musica» acceso arrivano da soli, uno alla volta, con l'app a schermo.
 - **Il Mac li prende tutti** nella libreria (`Cloud.condivisi` in `musica_libreria.py`): quello che la libreria ha già

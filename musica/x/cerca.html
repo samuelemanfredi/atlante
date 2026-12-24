@@ -46,7 +46,7 @@ svg.i{width:20px;height:20px;display:block;flex:none}
     <button class="btn pri" type="submit">Cerca</button>
   </form>
   <div class="seg" id="fonti"><button type="button" data-a="fonte" data-f="ytm">YouTube Music</button><button type="button" data-a="fonte" data-f="yt">YouTube</button><button type="button" data-a="fonte" data-f="mj">mp3juice</button></div>
-  <div id="nomac" class="note" hidden>Il Mac non risponde: cerco su mp3juice attraverso il cloud e il brano scelto si scarica direttamente su questo telefono. Quando il Mac si riaccende lo mette nella libreria, e arriva su tutti i tuoi dispositivi.</div>
+  <div id="nomac" class="note" hidden>Il Mac non risponde: cerco attraverso il cloud (mp3juice o YouTube) e, quando il cloud non può, nel catalogo di Apple Music. Il brano scelto arriva su questo telefono dal cloud se ci riesce; se no lo scarica il Mac appena si accende, e arriva qui da solo e su tutti i tuoi dispositivi.</div>
 
   <div id="link" class="card" hidden>
     <b>Scarica dal link</b>
@@ -79,6 +79,7 @@ const ICON = {
   pause:'<svg class="i" viewBox="0 0 24 24" fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></svg>',
   down:'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg>',
   ok:'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>',
+  mac:'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="11" rx="1.5"/><path d="M2 19h20"/></svg>',
   wait:'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>',
   dopo:'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h11M4 11h11M4 16h7M17 14v6M14 17h6"/></svg>',
   x:'<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'
@@ -115,12 +116,14 @@ async function cerca(q) {
   // un link con il Mac spento: si cerca il video su mp3juice (un link di YouTube lo trova)
   if (!query || (eLink(query) && mac !== false)) { risultati = []; $('stato').textContent = ''; mostra(); return; }
   const n = ++nCerca, dalCloud = mac === false && cloudOk();
-  $('stato').textContent = dalCloud ? 'Il Mac non risponde: cerco su mp3juice attraverso il cloud…' : 'Cerco su ' + NOMI[fonte] + '…';
+  $('stato').textContent = dalCloud ? 'Il Mac non risponde: cerco attraverso il cloud…' : 'Cerco su ' + NOMI[fonte] + '…';
   try {
     const j = dalCloud ? await host.cercaRete(query) : await api('musica/cerca?fonte=' + fonte + '&q=' + encodeURIComponent(query), {timeout:90000});
     if (n !== nCerca) return;
     risultati = (j.risultati || []).map(b => Object.assign({}, b, {cloud:dalCloud}));
-    $('stato').textContent = risultati.length ? '' : 'Nessun brano trovato: prova con altre parole' + (dalCloud ? '.' : ' o con un\'altra fonte.');
+    $('stato').textContent = risultati.length ? (dalCloud && j.fonte === 'yt' ? 'mp3juice risponde solo al Mac: questi risultati vengono da YouTube' :
+      dalCloud && j.fonte === 'it' ? 'mp3juice e YouTube rispondono solo al Mac: questi brani vengono dal catalogo di Apple Music, e quello che scegli lo scarica il Mac appena si accende' : '') :
+      'Nessun brano trovato: prova con altre parole' + (dalCloud ? '.' : ' o con un\'altra fonte.');
   } catch (e) {
     if (n !== nCerca) return;
     // il Mac non risponde (spento, o fuori casa senza la VPN): la stessa ricerca su mp3juice, dal cloud
@@ -129,7 +132,7 @@ async function cerca(q) {
   }
   mostra();
 }
-// Mac spento: la ricerca è solo su mp3juice (attraverso il cloud), quindi niente scelta della fonte
+// Mac spento: la ricerca è quella del cloud (mp3juice, YouTube) o il catalogo di Apple, quindi niente scelta della fonte
 function nota() { $('nomac').hidden = mac !== false; $('fonti').hidden = mac === false; if (mac === false) $('link').hidden = true; }
 
 function riga(b) {
@@ -155,7 +158,9 @@ function rigaCloud(b) {
   const s = qui[b.id], meta = (s === 'fatto' ? '✓ Sul telefono · ' : s === 'attesa' ? 'Lo scarica il Mac appena si accende · ' : '') + (b.fonte === 'sc' ? 'SoundCloud · ' : '') + [b.artista, b.album, durata(b.durata)].filter(Boolean).join(' · ');
   const az = s === 'fatto' ? '<span class="round on" aria-label="Sul telefono">' + ICON.ok + '</span>'
     : s === 'in corso' ? '<span class="round spin" aria-label="Scarico…">' + ICON.wait + '</span>'
-    : '<button class="round" data-a="sultel" data-id="' + esc(b.id) + '" aria-label="Scarica «' + esc(b.titolo) + '» sul telefono">' + ICON.down + '</button>';
+    // passato al Mac: un segno fermo, non di nuovo il tasto (un secondo tocco lo rimanderebbe)
+    : s === 'attesa' ? '<span class="round" aria-label="Lo scarica il Mac appena si accende">' + ICON.mac + '</span>'
+    : '<button class="round" data-a="sultel" data-id="' + esc(b.id) + '" aria-label="' + (b.fonte === 'it' ? 'Fai scaricare «' + esc(b.titolo) + '» al Mac' : 'Scarica «' + esc(b.titolo) + '» sul telefono') + '">' + ICON.down + '</button>';
   return '<div class="row' + (b.censurata ? ' cens' : '') + '">' + (b.copertina ? '<img src="' + esc(b.copertina) + '" alt="" loading="lazy" referrerpolicy="no-referrer">' : '<div class="ph"></div>') +
     '<div class="tx"><b>' + esc(b.titolo) + '</b><span>' + (b.explicit ? '<span class="e" title="Explicit">E</span>' : '') + esc(meta) + '</span>' +
     (s && s !== 'fatto' && s !== 'attesa' && s !== 'in corso' ? '<span class="err">Non scaricato: ' + esc(s) + '</span>' : '') + '</div>' +
@@ -163,11 +168,11 @@ function rigaCloud(b) {
 }
 async function sulTelefono(b) {
   qui[b.id] = 'in corso'; mostra();
-  toast('Scarico «' + b.titolo + '» sul telefono: mp3juice può metterci un minuto');
+  if (b.fonte !== 'it') toast('Scarico «' + b.titolo + '» sul telefono: mp3juice può metterci un minuto');   // dal catalogo: solo il nome, va al Mac
   try {
     const x = await host.scaricaRete(b);
     qui[b.id] = x && x.inArrivo ? 'attesa' : 'fatto';
-    toast(x && x.inArrivo ? 'Il cloud non ci riesce adesso: lo scarica il Mac appena si accende' : '«' + b.titolo + '» è sul telefono');
+    toast(x && x.inArrivo ? 'Lo scarica il Mac appena si accende, poi arriva qui da solo' : '«' + b.titolo + '» è sul telefono');
   } catch (e) { qui[b.id] = String(e && e.message || e).slice(0, 160); }
   mostra();
 }
