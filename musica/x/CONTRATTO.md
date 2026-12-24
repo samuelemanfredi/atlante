@@ -95,6 +95,13 @@ Playlist dell'account: `GET api/extra/liste?dopo=<seq>` e `POST api/extra/liste 
 `playExternal(items, start, from)`, `toggle()`, `next()`, `prev()`, `seek(sec)`,
 `now()` → `{id,title,artist,album,cover,playing,ext,t,d}` oppure `null`, `onChange(cb)` → funzione per smettere, `toast(msg)`, `close()`,
 `libreria()` → Promise (rilegge il catalogo del Mac), `suona(ids, start, from)` e `dopo(id)` per i brani della libreria (id del catalogo, es. `brano` di `musica`).
+Dal 24/12/2026, per «Cerca e scarica»: `prendi(ids)` → quanti (i brani della libreria appena scaricati dal Mac vanno sul
+telefono, in testa alla coda dei download); con il Mac spento `cloudOk()` → true se il cloud c'è ed è Samuele,
+`cercaRete(q)` → Promise `{risultati, fonte:'mj'|'yt'|'it'}` (mp3juice attraverso il cloud; `'yt'`: risultati di
+YouTube, perché mp3juice non accetta il cloud; `'it'`: il cloud non può cercare, e i risultati vengono dal catalogo di
+Apple Music, chiesto dal telefono: solo nomi, durate e copertine) e `scaricaRete(r)` → Promise `{id}` (il brano sul
+telefono) o `{id, inArrivo:true}` (il cloud non ce l'ha fatta, o il brano è del catalogo: è nell'elenco condiviso e lo
+scarica il Mac appena si accende); un errore se nemmeno l'elenco lo prende.
 
 ## Moduli
 | File | Contenuto |
@@ -324,6 +331,24 @@ risponde, suona da lì i brani che ci sono (`fileUrl` in index.html).
 | GET | `cloud/conferma?n=<nonce>` | per il Worker, da Internet senza biscotto: `{ok, impronta}` solo per il nonce appena mandato, se no 403 |
 | GET | `cloud/gettone` | Samuele, chi è in casa e gli invitati: `{gettone, url, scade}` — il gettone (firmato con la chiave dell'abbinamento, 400 giorni) per leggere dal cloud; 503 se non ancora abbinato |
 | GET | `cloud/stato` | solo Samuele: `{fase, testo, caricati, byte, liberi, giro, errore, abbinato}` |
+| POST | `cloud/condivisi` | solo Samuele: `{ok, attivo}` — il Mac rilegge adesso l'elenco condiviso (sotto) |
 
 Dal cloud l'app legge, con `?g=<gettone>`: `catalogo`, `disponibili` (`{brani:[id del Mac]}`), `file/<id>` (Range) e
 `copertina/<chiave>`.
+
+**Una libreria sola: l'elenco condiviso (24/12/2026).** I brani che sono solo su un dispositivo (aggiunti dal disco,
+scaricati da internet con il Mac spento) stanno nell'elenco condiviso del Worker: gli altri dispositivi li vedono in
+libreria e li prendono da dove si trovano; il Mac li scarica nella libreria (dal video di YouTube, dal collegamento di
+SoundCloud, o cercando artista e titolo con la durata entro 5 s) e li segna con il suo id: allora su ogni dispositivo
+diventano il brano della libreria (stesso file, preferito, ascolti, playlist). Solo Samuele (gettone `p`).
+
+| Metodo | Percorso (Worker, `?g=`) | Risposta |
+|---|---|---|
+| GET | `condivisi` | `{voci:[{k, titolo, artista, album, durata, fonte, url?, copertina?, da, sid, errore, t}]}`, con ETag (304 se uguale) |
+| POST | `condivisi` (testo semplice: `{voci}`) | `{ok, nuovi}` — quante voci nuove (al più 200 per volta, 5000 in tutto); `k` è `d:<16 esadecimali>`, `yt:<video>`, `sc:<numero>` o `it:<numero>` (dal catalogo di Apple Music: lo cerca il Mac); `fonte` è `disco`, `yt`, `sc` o `it`; `copertina` solo di `i.ytimg.com` o di `isN-ssl.mzstatic.com` |
+| POST | `condivisi/togli` (`{k:[…]}`) | `{ok, tolti}` — tolto da un dispositivo, esce da tutti |
+| GET | `mp3juice/cerca?q=` | `{risultati, fonte}` come `musica/cerca?fonte=mj` del Mac; `fonte:'yt'` se mp3juice non accetta il cloud (403) o non risponde: allora YouTube (youtubei, come il Mac). 502 `{errore}` con «non accetta» o «non risponde» se nemmeno YouTube (in produzione rispondono 403 tutti e due): dopo un 403 (o 6 s senza risposta) il servizio resta in pausa per un'ora, e la ricerca risponde subito |
+| GET | `mp3juice/file?v=<video>` o `?sc=<collegamento>` | il file audio (mp3juice lo converte: fino a 100 s); 502 «non accetta le richieste del cloud» se mp3juice rifiuta Cloudflare |
+
+Il Mac legge l'elenco con la firma (`GET condivisi?v=`, «uguale» se non è cambiato) e segna quello che ha preso
+(`POST condivisi/fatto`, `{voci:[{k, sid}|{k, errore}]}`).

@@ -39,6 +39,9 @@ from urllib.parse import parse_qs, quote as _quote, urlsplit
 QUI =os.path.dirname(os.path.abspath(__file__))
 # le altre fonti dei testi (NetEase, lyrics.ovh): nelle prove mai i siti veri (TestTestiAltreFonti ne dà uno finto)
 os.environ.setdefault("ATLANTE_TESTI_ALTRE", "0")
+# il lavoro dei testi su tutta la libreria è acceso di serie (24/12/2026): nelle prove resta spento finché una prova non
+# lo accende (TestKaraokeAccensione) o non prova proprio l'accensione di serie (test_acceso_di_serie)
+os.environ.setdefault("ATLANTE_TESTI_LAVORO", "0")
 SERVER = os.path.join(QUI, "musica_libreria.py")
 
 FINTO_YTDLP = r'''
@@ -361,6 +364,53 @@ class FintoYouTube(http.server.BaseHTTPRequestHandler):
         pass
 
 
+# ----- mp3juice finto: la pagina con i due gettoni e la ricerca (YouTube e SoundCloud), come v1.mp3juice.sc -----
+class FintoMp3juice(http.server.BaseHTTPRequestHandler):
+    richieste = []
+    gettone = "Gettone2buono,9999999999"   # il secondo gettone della pagina: quello che la ricerca vuole
+
+    def rispondi(self, codice, corpo=b"", tipo="application/json"):
+        self.send_response(codice)
+        self.send_header("Content-Type", tipo)
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def do_GET(self):
+        u = urlsplit(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        FintoMp3juice.richieste.append(self.path)
+        if u.path == "/":
+            self.rispondi(200, ("<html><head><script>var token=['Gettone1,9999999999','%s'];</script></head></html>"
+                                % FintoMp3juice.gettone).encode("utf-8"), "text/html")
+            return
+        if u.path != "/api/v1/search" or self.headers.get("Referer") != "http://%s/" % self.headers.get("Host"):
+            self.rispondi(404)
+            return
+        if q.get("token") != FintoMp3juice.gettone:   # scaduto o di un altro indirizzo: come quello vero, 403
+            self.rispondi(403, b"<html>403 Forbidden</html>", "text/html")
+            return
+        testo = urllib.parse.unquote(base64.b64decode(q.get("q", "")).decode("ascii"))
+        if "guasto" in testo:
+            self.rispondi(500)
+            return
+        if "niente" in testo:
+            j = {"count": 0}
+        elif q.get("s") == "s":
+            j = {"count": 2, "ytCount": 0, "yt": [], "scCount": 2, "sc": [
+                {"id": 12345, "stream": "Str3am_x/y", "title": "Eminem - Without Me (Remix)", "duration": 201},
+                {"id": "x y", "stream": "zzz", "title": "id strano", "duration": "1:00"}]}
+        else:
+            j = {"count": 3, "ytCount": 3, "yt": [
+                {"id": "MjYouTube01", "title": "Eminem - Without Me (Official Video)", "duration": "4:58"},
+                {"id": "non va!", "title": "id non valido", "duration": "1:00"},
+                {"id": "MjYouTube02", "title": "Without Me (Explicit)", "duration": "1:04:25"}], "scCount": 0, "sc": []}
+        self.rispondi(200, json.dumps(j).encode("utf-8"))
+
+    def log_message(self, *x):
+        pass
+
+
 def porta_libera():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -430,6 +480,8 @@ class Server:
         env.setdefault("ATLANTE_CLOUD_MUSICA", "0")
         if self.c.get("youtubei"):
             env["ATLANTE_YOUTUBEI"] = self.c["youtubei"]
+        # mai il mp3juice vero: solo dove una prova dà il suo finto
+        env["ATLANTE_MP3JUICE"] = self.c.get("mp3juice") or chiuso + "/"
         for k, v in self.ambiente.items():
             if v is None:
                 env.pop(k, None)
@@ -518,12 +570,16 @@ class TestExtra(unittest.TestCase):
         cls.yt = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoYouTube)
         threading.Thread(target=cls.yt.serve_forever, daemon=True).start()
         cls.c["youtubei"] = "http://127.0.0.1:%d" % cls.yt.server_address[1]
+        cls.mj = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoMp3juice)
+        threading.Thread(target=cls.mj.serve_forever, daemon=True).start()
+        cls.c["mp3juice"] = "http://127.0.0.1:%d/" % cls.mj.server_address[1]
         cls.s = Server(cls.base, cls.c).avvia()
 
     @classmethod
     def tearDownClass(cls):
         cls.s.ferma()
         cls.yt.shutdown()
+        cls.mj.shutdown()
         shutil.rmtree(cls.base, ignore_errors=True)
 
     def lavoro(self, tipo, id_):
@@ -747,6 +803,39 @@ class TestExtra(unittest.TestCase):
         self.assertEqual(corpo["context"]["client"]["clientName"], "WEB_REMIX")
         self.assertEqual(corpo["context"]["client"]["hl"], "it")
         self.assertTrue(corpo["params"])   # filtro «Brani»
+
+    def test_musica_cerca_mp3juice(self):
+        """24/12/2026 (Samuele: «Fallo cercare anche su mp3juice»): la ricerca di mp3juice fatta dal Mac. I gettoni della
+        pagina valgono solo dall'indirizzo che l'ha aperta (per questo cerca il Mac, con l'indirizzo di casa): letti una
+        volta e riletti quando la ricerca li rifiuta. I brani di YouTube con artista e titolo dal titolo del video; quelli
+        di SoundCloud con il collegamento diretto di mp3juice per scaricarli; gli id strani si scartano."""
+        FintoMp3juice.richieste.clear()
+        FintoMp3juice.gettone = "Gettone2buono,9999999999"
+        j = self.s.json("GET", "/api/extra/musica/cerca?fonte=mj&q=" + quote("eminem   without me"))
+        self.assertEqual(j["fonte"], "mj")
+        r = j["risultati"]
+        self.assertEqual([x["id"] for x in r], ["MjYouTube01", "MjYouTube02", "sc:12345"])   # l'ordine di mp3juice
+        self.assertEqual(r[0], {"id": "MjYouTube01", "titolo": "Without Me", "artista": "Eminem", "album": "", "durata": 298,
+                                "copertina": "https://i.ytimg.com/vi/MjYouTube01/mqdefault.jpg", "explicit": False,
+                                "censurata": False, "fonte": "yt"})
+        self.assertEqual((r[1]["durata"], r[1]["explicit"]), (3865, True))
+        self.assertEqual({k: r[2][k] for k in ("titolo", "artista", "durata", "fonte", "copertina")},
+                         {"titolo": "Without Me (Remix)", "artista": "Eminem", "durata": 201, "fonte": "sc", "copertina": ""})
+        self.assertEqual(r[2]["url"], "https://s.thetacloud.org/d/?s=Str3am_x/y&t=Eminem%20-%20Without%20Me%20(Remix)")
+        # una pagina sola per tutte e due le ricerche (YouTube e SoundCloud); la domanda in base64 dell'encodeURIComponent
+        self.assertEqual(sum(1 for x in FintoMp3juice.richieste if x == "/"), 1)
+        cerche = [parse_qs(urlsplit(x).query) for x in FintoMp3juice.richieste if x.startswith("/api/v1/search")]
+        self.assertEqual(sorted(c["s"][0] for c in cerche), ["s", "y"])
+        self.assertEqual({urllib.parse.unquote(base64.b64decode(c["q"][0]).decode()) for c in cerche}, {"eminem without me"})
+        # la stessa pagina vale per la ricerca dopo; un gettone rifiutato: la pagina si rilegge una volta, poi si cerca
+        FintoMp3juice.gettone = "Gettone2nuovo,9999999999"
+        r = self.s.json("GET", "/api/extra/musica/cerca?fonte=mj&q=" + quote("eminem"))["risultati"]
+        self.assertEqual(len(r), 3)
+        self.assertEqual(sum(1 for x in FintoMp3juice.richieste if x == "/"), 2)
+        # niente trovato: un elenco vuoto, non un errore; mp3juice guasto: 502 con il motivo
+        self.assertEqual(self.s.json("GET", "/api/extra/musica/cerca?fonte=mj&q=niente")["risultati"], [])
+        self.assertIn("mp3juice", self.s.json("GET", "/api/extra/musica/cerca?fonte=mj&q=guasto", codice=502)["errore"])
+        self.assertIn("mj", self.s.json("GET", "/api/extra/musica/cerca?fonte=zz&q=eminem", codice=400)["errore"])
 
     def test_musica_cerca_youtube_music_senza_brani(self):
         """18/11/2026: YouTube Music senza accesso non dà più brani. Il primo risultato ufficiale e i video ufficiali di
@@ -8859,6 +8948,27 @@ class TestTesti(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.base, ignore_errors=True)
 
+    def test_acceso_di_serie(self):
+        """24/12/2026 (Samuele: «metti il karaoke su tutti i brani con voce»): il lavoro su tutta la libreria, con Whisper,
+        si accende da solo una volta anche dove era spento o senza Whisper; poi resta la scelta fatta in Gestione."""
+        m, cart = self.m, os.path.join(self.base, "testi-di-serie")
+        os.makedirs(cart)
+        m._scrivi_json(os.path.join(cart, "lavoro.json"), {"acceso": False, "whisper": False})   # spento a mano, prima
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_TESTI_LAVORO": "1"}):
+            t = m.Testi(cart)
+            self.assertEqual((t.acceso, t.con_whisper), (True, True))
+            self.assertEqual(m._leggi_json(os.path.join(cart, "lavoro.json"), {}), {"acceso": True, "whisper": True, "v": 2})
+            t.riprendi = lambda: None   # niente lavori in sottofondo in questa prova
+            t.imposta(acceso=False)     # in pausa da Gestione: resta in pausa, anche dopo un riavvio
+            self.assertEqual(m._leggi_json(os.path.join(cart, "lavoro.json"), {})["v"], 2)
+            self.assertEqual((m.Testi(cart).acceso, m.Testi(cart).con_whisper), (False, True))
+        # senza lavoro.json (appena installato): acceso
+        vuota = os.path.join(self.base, "testi-nuovi")
+        with unittest.mock.patch.dict(os.environ, {"ATLANTE_TESTI_LAVORO": "1"}):
+            self.assertTrue(m.Testi(vuota).acceso)
+        # ATLANTE_TESTI_LAVORO=0 (le prove): il modo di prima, spento finché non lo si accende
+        self.assertFalse(m.Testi(os.path.join(self.base, "testi-prove")).acceso)
+
     def test_lrc_righe(self):
         r = self.m.leggi_lrc("[ar:Ava Max]\n[ti:Kings & Queens]\n[offset:+500]\n"
                              "[00:01.48] If all of the kings\r\n[00:04.96][01:04.5]We would pop champagne\n"
@@ -14517,6 +14627,14 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
         if self.path == "/atlante-cloud/rapporto" and self._firmata(corpo):
             w.setdefault("rapporti", []).append(json.loads(corpo))
             return self._manda(200, {"ok": True})
+        if self.path == "/atlante-cloud/condivisi/fatto" and self._firmata(corpo):   # l'elenco condiviso (come il Worker)
+            for x in json.loads(corpo)["voci"]:
+                w.setdefault("fatti", []).append(x)
+                v = w.get("condivisi", {}).get(x["k"])
+                if v is not None:
+                    v.update({"sid": x["sid"], "errore": ""} if x.get("sid") else {"errore": x["errore"]})
+            w["condivisi_v"] = w.get("condivisi_v", 1) + 1
+            return self._manda(200, {"ok": True})
         self._manda(403, {"errore": "Firma del Mac non valida"})
 
     def do_GET(self):
@@ -14531,6 +14649,13 @@ class FintoWorker(http.server.BaseHTTPRequestHandler):
                 return self._manda(200, {"uguale": True, "versione": w.get("versione", 1), "liberi": w["liberi"]})
             return self._manda(200, {"brani": {k: {"byte": v["byte"], "firma": v["firma"], "completo": len(v["pezzi"]) == v["di"]}
                                                for k, v in w.get("brani", {}).items()}, "liberi": w["liberi"], "versione": w.get("versione", 1)})
+        if u.path == "/atlante-cloud/condivisi" and self._firmata(b""):
+            v = parse_qs(u.query).get("v", [None])[0]
+            w.setdefault("letture_condivisi", []).append(v)
+            if v is not None and v == str(w.get("condivisi_v", 1)):
+                return self._manda(200, {"uguale": True, "versione": w.get("condivisi_v", 1)})
+            return self._manda(200, {"versione": w.get("condivisi_v", 1),
+                                     "voci": [dict(x, k=k) for k, x in w.get("condivisi", {}).items()]})
         self._manda(403, {"errore": "Firma del Mac non valida"})
 
     def do_PUT(self):
@@ -14589,6 +14714,9 @@ class TestCloudMusica(unittest.TestCase):
         cls.w = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoWorker)
         cls.w.w = {"liberi": 10 ** 9}
         threading.Thread(target=cls.w.serve_forever, daemon=True).start()
+        cls.yt = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FintoYouTube)   # per i brani dell'elenco condiviso
+        threading.Thread(target=cls.yt.serve_forever, daemon=True).start()
+        cls.c["youtubei"] = "http://127.0.0.1:%d" % cls.yt.server_address[1]
         cls.s = Server(cls.base, cls.c)
         cls.s.ambiente.update({"ATLANTE_CLOUD_MUSICA": "1", "ATLANTE_CLOUD_URL": "http://127.0.0.1:%d/atlante-cloud/" % cls.w.server_address[1],
                                "ATLANTE_CLOUD_MAC": "http://127.0.0.1:%d/" % cls.s.porta})
@@ -14599,6 +14727,7 @@ class TestCloudMusica(unittest.TestCase):
         cls.s.ferma()
         cls.w.shutdown()
         cls.w.server_close()
+        cls.yt.shutdown()
         shutil.rmtree(cls.base, ignore_errors=True)
 
     def test_1_abbinamento_e_caricamento(self):
@@ -14714,6 +14843,62 @@ class TestCloudMusica(unittest.TestCase):
         # passata l'ora, si riparte
         w["pausa_fino"] = 0
         self.assertIn("brani", c.inventario())
+
+    def test_7_elenco_condiviso(self):
+        """24/12/2026 (Samuele: «Tieni solo un elenco della musica condiviso … ti autorizzo a scaricarle da dove le
+        trovi»): i brani che sono solo su un dispositivo il Mac li prende nella libreria e li segna presi (sid). Quello
+        che la libreria ha già non si riscarica; dal video di YouTube se si sa; dal disco di un telefono, o dal catalogo di
+        Apple Music (scelto con il Mac spento quando il cloud non può cercare: solo il nome), cercando artista e titolo (la
+        durata più vicina, entro 5 s); quello che non si trova non diventa un brano sbagliato."""
+        w = self.w.w
+        self.assertTrue(aspetta(lambda: w.get("chiave"), 60))
+        w["condivisi"] = {
+            "d:1111111111111111": {"titolo": "Secondo", "artista": "Artista", "album": "", "durata": 0, "fonte": "disco", "sid": "", "errore": ""},
+            "yt:tqxRidAWER8": {"titolo": "Without Me", "artista": "Eminem", "album": "The Eminem Show", "durata": 291, "fonte": "yt",
+                               "sid": "", "errore": ""},
+            "d:2222222222222222": {"titolo": "Without Me", "artista": "Eminem", "durata": 290, "fonte": "disco", "sid": "", "errore": ""},
+            "it:1440821643": {"titolo": "Without Me", "artista": "Eminem", "album": "The Eminem Show", "durata": 290, "fonte": "it", "sid": "", "errore": "",
+                              "copertina": "https://is1-ssl.mzstatic.com/image/thumb/Music118/v4/dd/5c/e6/x/0060.rgb.jpg/300x300bb.jpg"},
+            "d:3333333333333333": {"titolo": "Niente di simile", "artista": "Nessuno", "durata": 100, "fonte": "disco", "sid": "", "errore": ""},
+            "yt:YVkUvmDQ3HY": {"titolo": "Già preso", "artista": "X", "durata": 298, "fonte": "yt", "sid": "giapreso", "errore": ""}}
+        w["condivisi_v"] = 50
+
+        def segnati():
+            self.s.json("POST", "/api/extra/cloud/condivisi", {})   # come l'app dopo aver messo un brano: il Mac rilegge ora
+            return {x["k"]: x for x in w.get("fatti", [])}
+        self.assertTrue(aspetta(lambda: len(segnati()) >= 4, 90), (w.get("fatti"), self.s.leggi_log()[-3000:]))
+        f = segnati()
+        self.assertEqual(f["d:1111111111111111"], {"k": "d:1111111111111111", "sid": self.sid[1]})   # c'era già
+        sid = f["yt:tqxRidAWER8"].get("sid")
+        self.assertTrue(sid and sid not in self.sid, f)
+        self.assertEqual(f["d:2222222222222222"].get("sid"), sid)   # lo stesso video: un brano solo, niente doppioni
+        self.assertEqual(f["it:1440821643"].get("sid"), sid)   # dal catalogo di Apple: cercato, lo stesso brano
+        cat = self.s.json("GET", "/api/musica/catalogo")
+        b = next(x for x in cat["brani"] if x["id"] == sid)
+        self.assertEqual((b["title"], b["artist"]), ("Without Me", "Eminem"))
+        self.assertNotIn("d:3333333333333333", f)   # niente di vicino: non si scarica un brano qualsiasi
+        self.assertNotIn("yt:YVkUvmDQ3HY", f)
+        lavori = self.s.json("GET", "/api/extra/musica")["lavori"]
+        self.assertEqual(sorted(l["yt"] for l in lavori), ["tqxRidAWER8"])
+        # l'elenco non cambiato si rilegge con la versione (una riga nel Worker)
+        n = len(w["letture_condivisi"])
+        self.assertTrue(aspetta(lambda: len(segnati()) and len(w["letture_condivisi"]) > n + 1, 30))
+        self.assertTrue(w["letture_condivisi"][-1], w["letture_condivisi"][-3:])
+        # tanti brani da scaricare: al più 5 in corso insieme (la coda resta libera per «Cerca e scarica»), anche con il
+        # Mac svegliato più volte e il giro ravvicinato mentre scarica
+        for n in range(7):
+            w["condivisi"]["yt:lento%06d" % n] = {"titolo": "Lento %d" % n, "artista": "Prova", "durata": 0, "fonte": "yt", "sid": "", "errore": ""}
+        w["condivisi_v"] += 1
+
+        def lenti():
+            return [x for x in self.s.json("GET", "/api/extra/musica")["lavori"] if str(x.get("yt")).startswith("lento") and x["stato"] in ("in coda", "in corso")]
+        self.assertTrue(aspetta(lambda: self.s.json("POST", "/api/extra/cloud/condivisi", {}) and len(lenti()) >= 5, 30), lenti())
+        for _ in range(3):
+            self.s.json("POST", "/api/extra/cloud/condivisi", {})
+            time.sleep(1.5)
+        self.assertEqual(len(lenti()), 5, lenti())
+        for x in lenti():
+            self.s.json("POST", "/api/extra/musica/%s/annulla" % x["id"], {})
 
 
 # ---------- La mia Volkswagen (x/auto.html, auto_vw.py, auto_ponte.py): le prove stanno in test_auto.py e girano qui

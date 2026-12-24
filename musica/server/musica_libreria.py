@@ -56,8 +56,9 @@ Oracle Cloud. Prima copia dal Mac (api/extra/trasloco, nella rete Tailscale) sta
 prende il nome del Mac nella rete Tailscale e parte con le sue stesse opzioni: l'app non cambia indirizzo.
 
 Testi e karaoke (api/extra/testi, vedi x/CONTRATTO.md): il testo a tempo del brano che suona, dal file o da LRCLIB.
-Il lavoro su tutta la libreria (i testi di tutti i brani e, con Whisper, le parole a tempo dalla voce) parte solo da
-Gestione → Testi e karaoke, a bassa priorità e un brano alla volta; da lì si mette anche in pausa.
+Il lavoro su tutta la libreria (i testi di tutti i brani e, con Whisper, le parole a tempo dalla voce e i testi trascritti)
+è acceso di serie dal 24/12/2026 (karaoke su tutti i brani con voce), a bassa priorità e un brano alla volta; da
+Gestione → Testi e karaoke si mette in pausa. Cerca e scarica: YouTube Music, YouTube e mp3juice (cerca_mp3juice).
 """
 import argparse
 import array
@@ -2624,8 +2625,10 @@ def cerca_musica(q, fonte):
     q = " ".join(str(q or "").split())[:200]
     if not q:
         raise ErroreExtra(400, "Scrivi cosa cercare")
+    if fonte == "mj":
+        return cerca_mp3juice(q)
     if fonte not in YOUTUBEI:
-        raise ErroreExtra(400, "Fonte non valida: ytm (YouTube Music) o yt (YouTube)")
+        raise ErroreExtra(400, "Fonte non valida: ytm (YouTube Music), yt (YouTube) o mj (mp3juice)")
     risultati, voci, errore = [], None, ""
     try:
         d = _youtubei(fonte, q)
@@ -2647,6 +2650,122 @@ def cerca_musica(q, fonte):
             visti.add(r["id"])
             unici.append(r)
     return {"risultati": _ordina(unici[:30]), "fonte": fonte}
+
+
+# ----- mp3juice (24/12/2026, Samuele: «Fallo cercare anche su mp3juice») -----
+# Un motore di ricerca di musica su YouTube e SoundCloud (mp3juice.sc, che rimanda a v1.mp3juice.sc). La sua pagina porta
+# due gettoni ['<firma>,<scadenza>', …] (circa 4 ore) che valgono solo dall'indirizzo che l'ha aperta: per questo cerca
+# il Mac (l'indirizzo di casa resta lo stesso), non il telefono (la ricerca di mp3juice non risponde alle altre pagine).
+#   GET <pagina>api/v1/search?token=<secondo gettone>&s=y|s&q=<base64 dell'encodeURIComponent>&t=<ms>
+#   → {count, ytCount, yt:[{id, title, duration}], scCount, sc:[{id, stream, title, duration}]}   (403: gettone rifiutato)
+# I brani di YouTube si scaricano come quelli della ricerca di YouTube (yt-dlp, alla qualità massima); quelli di
+# SoundCloud dal collegamento diretto di mp3juice (MP3 a 128 kbit/s), come un link. Il Mac legge solo il testo della
+# pagina e la risposta della ricerca: le pubblicità ingannevoli del sito non si aprono mai.
+MP3JUICE = "https://mp3juice.sc/"
+MP3JUICE_SC = "https://s.thetacloud.org/d/"
+MP3JUICE_TEMPO = 15
+RE_MJ_GETTONI = re.compile(r"var\s+token\s*=\s*\[\s*'([A-Za-z0-9_-]{6,128},\d{9,12})'\s*,\s*'([A-Za-z0-9_-]{6,128},(\d{9,12}))'\s*\]")
+_MJ = {"base": "", "t1": "", "scade": 0.0}
+_MJ_BLOCCO = threading.Lock()
+
+
+def _mj_sito(url):
+    """La pagina di mp3juice (o, nelle prove, il suo finto): i rimandi verso altri siti non si seguono."""
+    u, prova = urlsplit(url), os.environ.get("ATLANTE_MP3JUICE")
+    if prova:
+        return u.netloc == urlsplit(prova).netloc
+    h = (u.hostname or "").lower()
+    return u.scheme == "https" and (h == "mp3juice.sc" or h.endswith(".mp3juice.sc"))
+
+
+class _RimandiMp3juice(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _mj_sito(newurl):
+            raise urllib.error.HTTPError(newurl, code, "rimando fuori da mp3juice", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_MJ_APRI = urllib.request.build_opener(_RimandiMp3juice).open
+
+
+def _mj_gettoni(nuovi=False):
+    """La pagina di mp3juice (dopo i rimandi) e il gettone della ricerca: riletti quando scadono o sono rifiutati."""
+    with _MJ_BLOCCO:
+        if nuovi or not _MJ["t1"] or _MJ["scade"] - time.time() < 300:
+            base = os.environ.get("ATLANTE_MP3JUICE") or MP3JUICE
+            r = urllib.request.Request(base, headers={"User-Agent": BROWSER, "Accept": "text/html",
+                                                      "Accept-Language": "it-IT,it;q=0.9"})
+            with _MJ_APRI(r, timeout=MP3JUICE_TEMPO) as f:
+                dove, testo = f.geturl(), f.read(512 * 1024).decode("utf-8", "replace")
+            m = RE_MJ_GETTONI.search(testo)
+            if not m or not _mj_sito(dove):
+                raise ValueError("la pagina di mp3juice è cambiata")
+            u = urlsplit(dove)
+            _MJ.update(base="%s://%s/" % (u.scheme, u.netloc), t1=m.group(2), scade=float(m.group(3)))
+        return dict(_MJ)
+
+
+def _mj_chiedi(q, s):
+    for prova in (0, 1):
+        g = _mj_gettoni(nuovi=prova == 1)
+        url = g["base"] + "api/v1/search?" + urlencode({"token": g["t1"], "s": s, "t": int(time.time() * 1000),
+                                                         "q": base64.b64encode(quote(q, safe="-_.!~*'()").encode()).decode()})
+        r = urllib.request.Request(url, headers={"User-Agent": BROWSER, "Accept": "*/*", "Referer": g["base"]})
+        try:
+            with _MJ_APRI(r, timeout=MP3JUICE_TEMPO) as f:
+                return json.loads(f.read(4 * 1024 * 1024).decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code not in (401, 403) or prova:
+                raise
+    return {}
+
+
+def _mj_durata(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return int(v) if 0 < v < 86400 else 0
+    s = str(v or "").strip()
+    return int(s) if s.isdigit() and int(s) < 86400 else _secondi(s)
+
+
+def cerca_mp3juice(q):
+    """La ricerca di mp3juice: prima i brani di YouTube, poi quelli di SoundCloud (stesso formato di cerca_musica, con
+    «fonte» 'yt' o 'sc'; per SoundCloud anche «url», il collegamento diretto da scaricare)."""
+    vid = _id_da_link(q)
+    domanda = "https://www.youtube.com/watch?v=" + vid if vid else q[:64]   # mp3juice cerca al più 64 lettere
+    if not vid and len(domanda) < 2:
+        raise ErroreExtra(400, "Su mp3juice si cerca con almeno 2 lettere")
+    yt, sc, errori, visti = [], [], [], set()
+    for s in ("y",) if vid else ("y", "s"):
+        try:
+            j = _mj_chiedi(domanda, s)
+        except (OSError, ValueError) as e:   # anche urllib.error.URLError e HTTPError
+            errori.append(str(e))
+            continue
+        for x in (j.get("yt") if isinstance(j, dict) else None) or []:
+            v = str(x.get("id") or "") if isinstance(x, dict) else ""
+            if not ID_YT.match(v) or v in visti:
+                continue
+            visti.add(v)
+            artista, titolo = _da_titolo_video(str(x.get("title") or ""), "")
+            yt.append({"id": v, "titolo": titolo[:300], "artista": artista[:300], "album": "", "durata": _mj_durata(x.get("duration")),
+                       "copertina": "https://i.ytimg.com/vi/%s/mqdefault.jpg" % v,
+                       "explicit": bool(EXPLICIT_TITOLO.search(str(x.get("title") or ""))), "fonte": "yt"})
+        for x in (j.get("sc") if isinstance(j, dict) else None) or []:
+            if not isinstance(x, dict):
+                continue
+            n, flusso, nome = str(x.get("id") or ""), x.get("stream"), str(x.get("title") or "").strip()
+            if not re.match(r"^\d{1,20}$", n) or "sc:" + n in visti or not isinstance(flusso, str) or \
+                    not re.match(r"^[\x21-\x7e]{1,2000}$", flusso):
+                continue
+            visti.add("sc:" + n)
+            artista, titolo = _da_titolo_video(nome, "")
+            sc.append({"id": "sc:" + n, "titolo": titolo[:300], "artista": artista[:300], "album": "",
+                       "durata": _mj_durata(x.get("duration")), "copertina": "", "explicit": False, "fonte": "sc",
+                       # come il sito (e il Worker): il flusso com'è, il titolo come encodeURIComponent
+                       "url": MP3JUICE_SC + "?s=" + flusso + "&t=" + quote(nome[:300], safe="-_.!~*'()")})
+    if not yt and not sc and errori:
+        raise ErroreExtra(502, "mp3juice non risponde: %s" % errori[0][:200])
+    return {"risultati": _ordina(yt[:30]) + _ordina(sc[:30]), "fonte": "mj"}
 
 
 def _id_da_link(url):
@@ -6997,6 +7116,7 @@ def tempi_righe_libere(righe):
 # ----- parole dalla voce: Whisper (whisper.cpp) sul Mac -----
 
 TESTI_V = 1                      # schede e lavoro di Whisper: cambia quando cambia il modo di fare le parole (si rifà)
+TESTI_LAVORO_V = 2               # lavoro.json: con questa versione il lavoro su tutta la libreria si è acceso da solo
 TESTI_RIPROVA = 30 * 86400       # lavoro su tutta la libreria: un brano senza testo si cerca di nuovo dopo un mese
 TESTI_RIPROVA_ERRORE = 3600      # LRCLIB o la rete non rispondevano: dopo un'ora
 TESTI_PAUSA_RETE = 600           # LRCLIB non risponde: il lavoro su tutta la libreria aspetta 10 minuti
@@ -7887,10 +8007,12 @@ class Traduttore:
         return out
 
 
-# ----- testi: il lavoro su tutta la libreria, solo se acceso da Gestione -----
+# ----- testi: il lavoro su tutta la libreria, acceso di serie -----
 #
-# Spento finché Samuele non lo accende da Gestione → Testi e karaoke (da lì si rimette in pausa; la scelta resta in
-# <cache>/testi/lavoro.json anche dopo un riavvio): appena installato non parte niente di pesante. Acceso, cerca il testo
+# Acceso, con Whisper (24/12/2026, Samuele: «metti il karaoke su tutti i brani con voce»): con la versione
+# TESTI_LAVORO_V si è acceso da solo una volta anche dove era spento; da Gestione → Testi e karaoke si rimette in pausa e
+# la scelta resta in <cache>/testi/lavoro.json anche dopo un riavvio. Prima era spento finché Samuele non lo accendeva,
+# e il karaoke c'era solo sui brani ascoltati. ATLANTE_TESTI_LAVORO=0 (le prove) tiene il modo di prima. Acceso, cerca il testo
 # di ogni brano (come quando lo si ascolta: stessa cache, una richiesta a LRCLIB alla volta, al più una al secondo) e,
 # con Whisper, ascolta la voce dei brani che non hanno i tempi delle parole: un brano alla volta, con nice, e a metà si
 # ferma se lo si mette in pausa. Whisper e il suo modello (574 MB) si installano da soli (Homebrew, Hugging Face) solo
@@ -7923,6 +8045,16 @@ class Testi:
         self.blocco = threading.RLock()
         self.schede = _leggi_json(os.path.join(cartella, "schede.json"), {}).get("brani") or {}
         lavoro = _leggi_json(os.path.join(cartella, "lavoro.json"), {})
+        if lavoro.get("v") != TESTI_LAVORO_V and os.environ.get("ATLANTE_TESTI_LAVORO") != "0":
+            # 24/12/2026, Samuele: «metti il karaoke su tutti i brani con voce». Il lavoro su tutta la libreria (i testi da
+            # LRCLIB e, con Whisper, le parole dalla voce e i testi trascritti) si accende una volta da solo, anche dove
+            # era spento o senza Whisper; dopo resta quello che si sceglie in Gestione
+            lavoro = {"acceso": True, "whisper": True, "v": TESTI_LAVORO_V}
+            try:
+                os.makedirs(cartella, exist_ok=True)
+                _scrivi_json(os.path.join(cartella, "lavoro.json"), lavoro)
+            except OSError:
+                pass
         self.acceso, self.con_whisper = lavoro.get("acceso") is True, lavoro.get("whisper") is not False
         self.trad = Traduttore()
         self.vivi = {}                                 # Whisper dal vivo: id → il brano che si ascolta, a pezzi
@@ -8037,7 +8169,8 @@ class Testi:
                 self.acceso = acceso
             if whisper is not None:
                 self.con_whisper = whisper
-            _scrivi_json(os.path.join(self.dir, "lavoro.json"), {"acceso": self.acceso, "whisper": self.con_whisper})
+            _scrivi_json(os.path.join(self.dir, "lavoro.json"), {"acceso": self.acceso, "whisper": self.con_whisper,
+                                                                 "v": TESTI_LAVORO_V})
         print("Testi: lavoro su tutta la libreria %s, Whisper %s" % ("acceso" if self.acceso else "in pausa",
                                                                       "compreso" if self.con_whisper else "escluso"),
               flush=True)
@@ -20148,6 +20281,12 @@ CLOUD_GIRO = 600                    # secondi tra un giro e l'altro
 CLOUD_RAPPORTO = 6 * 3600           # i numeri della libreria al Worker al più ogni 6 ore
 CLOUD_GETTONE_GIORNI = 400
 CLOUD_MARGINE = 30 * 1024 * 1024    # spazio che resta libero nel cloud
+CLOUD_CONDIVISI = int(os.environ.get("ATLANTE_CLOUD_CONDIVISI") or 180)   # secondi tra due letture dell'elenco condiviso
+CONDIVISI_RIPROVA = 6 * 3600        # un brano dell'elenco condiviso non scaricato: si riprova dopo 6 ore
+CONDIVISI_PROVE = 3                 # al più 3 volte, poi si segna «non trovato» nell'elenco
+CONDIVISI_GIRO = 5                  # scaricamenti dell'elenco in corso insieme (la coda resta libera per «Cerca e scarica»)
+CONDIVISI_PRESTO = 15               # con brani dell'elenco in scaricamento si guarda presto se sono finiti (un telefono li aspetta)
+_norma_cond = lambda s: re.sub(r"\W+", " ", str(s or "").lower()).strip()   # noqa: E731  titoli e artisti a confronto
 CLOUD_NONCE_VALE = 600              # secondi per confermare un abbinamento
 
 
@@ -20173,6 +20312,7 @@ class Cloud:
         self.nonce, self.nonce_t, self.nonce_chiave = None, 0.0, None
         self.stato = {"fase": "avvio", "testo": "", "caricati": 0, "byte": 0, "liberi": None, "giro": 0, "errore": ""}
         self._inv = None   # (versione, brani) dell'ultimo inventario intero (vedi inventario)
+        self._sveglia_c = threading.Event()   # l'elenco condiviso si rilegge subito (l'app ha messo un brano)
         self._apri = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                  urllib.request.HTTPSHandler(context=ssl.create_default_context())).open
         os.makedirs(cartella, exist_ok=True)
@@ -20493,8 +20633,139 @@ class Cloud:
                 self._fase("errore", "Errore nel caricamento nel cloud", errore=str(e))
             ferma.wait(attesa)
 
+    # ----- l'elenco condiviso (24/12/2026, Samuele: «Tieni solo un elenco della musica condiviso … ti autorizzo a
+    # scaricarle da dove le trovi») -----
+    # Nel Worker (condivisi) ogni dispositivo mette i brani che ha solo lui. Il Mac li scarica nella libreria con yt-dlp,
+    # alla qualità massima: dal video di YouTube o dal collegamento di SoundCloud se si sa (k 'yt:' e 'sc:'), se no
+    # cercando artista e titolo su YouTube Music (il risultato con la durata più vicina, entro 5 s). Un brano che la
+    # libreria ha già (stesso titolo e artista, durata entro 3 s) non si riscarica. Poi lo segna preso (sid): da lì è
+    # un brano della libreria come gli altri, su tutti i dispositivi (e nel cloud). Un thread a parte, ogni 3 minuti (il
+    # giro del caricamento può durare ore): una lettura di una riga sola se l'elenco non è cambiato.
+    def sveglia_condivisi(self):
+        self._sveglia_c.set()
+
+    def _in_libreria(self, v, indice):
+        t, a, d = _norma_cond(v.get("titolo")), _norma_cond(v.get("artista")), v.get("durata") or 0
+        for i, aa, dd in indice.get(t, ()):
+            if (a and aa == a or not a and d) and (not d or not dd or abs(dd - d) <= 3):
+                return i
+        return None
+
+    def _da_cercare(self, v):
+        q = " ".join(x for x in (v.get("artista"), v.get("titolo")) if x)
+        d = v.get("durata") or 0
+        for fonte in ("ytm", "yt"):
+            try:
+                r = [x for x in cerca_musica(q, fonte)["risultati"] if not x.get("censurata")]
+            except (ErroreExtra, OSError, ValueError):
+                continue
+            if d:
+                r = sorted((x for x in r if x.get("durata") and abs(x["durata"] - d) <= 5), key=lambda x: abs(x["durata"] - d))
+            if r:
+                return r[0]
+        return None
+
+    def _scarica_condiviso(self, k, v):
+        tag = {"titolo": v.get("titolo") or "", "artista": v.get("artista") or "", "album": v.get("album") or ""}
+        if k.startswith("yt:"):
+            return _nuova_musica(dict(tag, id=k[3:], copertina=v.get("copertina") or ""), samuele=True)
+        if k.startswith("sc:") and v.get("url"):
+            return _nuova_musica(dict(tag, url=v["url"]), samuele=True)
+        r = self._da_cercare(v)
+        if not r:
+            raise ErroreExtra(404, "non trovato su YouTube")
+        return _nuova_musica({"id": r["id"], "titolo": tag["titolo"] or r["titolo"], "artista": tag["artista"] or r["artista"],
+                              "album": tag["album"] or r.get("album") or "", "copertina": r.get("copertina") or "",
+                              "explicit": bool(r.get("explicit"))}, samuele=True)
+
+    def condivisi(self):
+        """Un giro dell'elenco condiviso: segna presi i brani scaricati, legge l'elenco, scarica i nuovi. Quanti segnati."""
+        if LIB is None or not self.chiave():
+            return 0
+        d = self.leggi()
+        st = d.get("condivisi") or {}   # k → {"v": voce, "l": lavoro, "p": prove fallite, "t": quando riprovare, "sid"}
+        coda, ora, fatti = _coda("musica"), time.time(), []
+        for k, s in st.items():
+            if s.get("sid") or not s.get("l"):
+                continue
+            l = coda.lavori.get(s["l"])
+            if l and l.get("stato") == "fatto" and l.get("brano"):
+                s["sid"], s["l"] = l["brano"], ""
+                fatti.append({"k": k, "sid": l["brano"]})
+            elif not l or l.get("stato") == "errore":
+                s.update(l="", p=s.get("p", 0) + 1, t=ora + CONDIVISI_RIPROVA, e=str((l or {}).get("errore") or "non scaricato")[:200])
+                if s["p"] >= CONDIVISI_PROVE:
+                    fatti.append({"k": k, "errore": s["e"]})
+        if fatti:
+            self._richiesta("POST", "condivisi/fatto", {"voci": fatti}, tempo=30)
+        v0 = d.get("condivisi_v")
+        j = self._richiesta("GET", "condivisi" + ("?v=%d" % v0 if v0 and not fatti else ""), tempo=30)
+        if isinstance(j.get("voci"), list):
+            remoti = {x["k"]: x for x in j["voci"] if isinstance(x, dict) and isinstance(x.get("k"), str)}
+            for k in [k for k in st if k not in remoti or remoti[k].get("sid")]:
+                del st[k]   # tolto dall'elenco, o già preso: non serve più ricordarlo
+            for k, x in remoti.items():
+                if not x.get("sid") and not x.get("errore") and k not in st:
+                    st[k] = {"v": {c: x.get(c) for c in ("titolo", "artista", "album", "durata", "url", "copertina")}, "p": 0, "t": 0}
+        nuovi = [k for k, s in st.items() if not s.get("sid") and not s.get("l") and s.get("p", 0) < CONDIVISI_PROVE and s.get("t", 0) <= ora]
+        if nuovi:
+            gia = []
+            da_vedere = [k for k in nuovi if not st[k].get("c")]   # nella libreria si guarda una volta sola per brano
+            if da_vedere:
+                indice = collections.defaultdict(list)
+                with LIB.blocco:
+                    for i, b in LIB.brani.items():
+                        indice[_norma_cond(b.get("title"))].append((i, _norma_cond(b.get("artist") or b.get("albumArtist")), b.get("duration") or 0))
+                for k in da_vedere:
+                    sid = self._in_libreria(st[k]["v"], indice)
+                    if sid:
+                        st[k]["sid"] = sid
+                        gia.append({"k": k, "sid": sid})
+                    else:
+                        st[k]["c"] = 1
+            # al più CONDIVISI_GIRO scaricamenti dell'elenco in corso insieme: la coda resta libera per «Cerca e scarica»
+            avviati = sum(1 for x in st.values() if x.get("l"))
+            for k in nuovi:
+                s = st[k]
+                if s.get("sid"):
+                    continue
+                if avviati >= CONDIVISI_GIRO:
+                    break
+                try:
+                    s["l"] = self._scarica_condiviso(k, s["v"])
+                    avviati += 1
+                except ErroreExtra as e:
+                    s.update(p=s.get("p", 0) + 1, t=ora + CONDIVISI_RIPROVA, e=str(e)[:200])
+                    if s["p"] >= CONDIVISI_PROVE or e.codice == 404 and s["p"] >= 2:
+                        s["p"] = CONDIVISI_PROVE
+                        gia.append({"k": k, "errore": s["e"]})
+            if gia:
+                self._richiesta("POST", "condivisi/fatto", {"voci": gia}, tempo=30)
+                fatti += gia
+        self.scrivi(condivisi=st, condivisi_v=None if fatti else j.get("versione"))
+        with self.blocco:
+            self.stato["condivisi"] = {"in_corso": sum(1 for s in st.values() if s.get("l")), "segnati": len(fatti)}
+        return len(fatti)
+
+    def lavora_condivisi(self, ferma=None):
+        ferma = ferma or threading.Event()
+        while not ferma.is_set():
+            attesa = CLOUD_CONDIVISI
+            try:
+                self.condivisi()
+                if (self.stato.get("condivisi") or {}).get("in_corso"):
+                    attesa = min(attesa, CONDIVISI_PRESTO)
+            except ErroreCloud as e:
+                if e.pausa_fino and e.pausa_fino > time.time():
+                    attesa = min(e.pausa_fino - time.time() + 60, 86400)
+            except Exception as e:   # noqa: BLE001  l'elenco condiviso non ferma il server
+                print("Cloud: elenco condiviso: %s" % e, flush=True)
+            self._sveglia_c.wait(attesa)
+            self._sveglia_c.clear()
+
     def avvia(self):
         threading.Thread(target=self.lavora, daemon=True, name="atlante-cloud").start()
+        threading.Thread(target=self.lavora_condivisi, daemon=True, name="atlante-cloud-condivisi").start()
         return self
 
 
@@ -20531,6 +20802,12 @@ def _cloud_rotte(h, metodo, resto, corpo):
         if chi["ruolo"] != "proprietario":
             raise ErroreExtra(403, "Solo per Samuele")
         return _json(h, CLOUD.vedi() if CLOUD else {"attivo": False})
+    if resto == ["condivisi"] and metodo == "POST":   # l'app ha messo un brano nell'elenco condiviso: il Mac lo rilegge ora
+        if chi["ruolo"] != "proprietario":
+            raise ErroreExtra(403, "Solo per Samuele")
+        if CLOUD:
+            CLOUD.sveglia_condivisi()
+        return _json(h, {"ok": True, "attivo": bool(CLOUD)})
     raise ErroreExtra(404, "Richiesta sconosciuta")
 
 

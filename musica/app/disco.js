@@ -264,6 +264,7 @@ async function aggiungi(lista) {   // lista: i File scelti. Altri scelti mentre 
 async function elimina(id) {   // un brano proprio del telefono: qui è l'unica copia dell'app (l'originale resta sul disco)
   const t = T().get(id);
   if (!t || t.remote) return false;
+  if (A.condivisi) A.condivisi.tolto(id);   // esce anche dall'elenco condiviso: dagli altri dispositivi
   await A.archivio.togli('files', id);
   await A.archivio.togli('meta', id).catch(() => { });
   T().delete(id); A.lib.saved.delete(id);

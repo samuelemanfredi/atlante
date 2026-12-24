@@ -77,7 +77,8 @@ function gemelli() {
 function gemelloSalvato(id) {
   if (saved.has(id)) return null;
   const g = gemelli().get(id); if (!g) return null;
-  for (const x of g) if (x !== id) { const t = T.get(x); if (t && (!t.remote || saved.has(x))) return x; }
+  // solo un file che c'è davvero: un brano dell'elenco condiviso può essere in libreria e non ancora sul telefono
+  for (const x of g) if (x !== id && saved.has(x) && T.has(x)) return x;
   return null;
 }
 const sulTelefono = id => saved.has(id) || !!gemelloSalvato(id);

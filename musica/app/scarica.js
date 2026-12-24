@@ -39,7 +39,7 @@ function ordina(brani, o) {
   const gm = o.gemelli, presi = new Set(), scelti = [];
   for (const t of tr) {
     const g = gm.get(t.id);
-    if (g && g.some(x => x !== t.id && (presi.has(x) || o.inCoda.has(x) || o.tolti.has(x) || o.saved.has(x) || !(o.brano(x) || {}).remote))) continue;
+    if (g && g.some(x => x !== t.id && (presi.has(x) || o.inCoda.has(x) || o.tolti.has(x) || o.saved.has(x)))) continue;
     presi.add(t.id); scelti.push(t.id);
   }
   return scelti;
@@ -222,6 +222,14 @@ function dalDisco(id) {
   const k = D.coda.indexOf(id); if (k >= 0) D.coda.splice(k, 1);
   ls.set('am-tolti', Array.from(D.tolti)); salva();
 }
+// il file di questo brano è arrivato da internet o dal cloud (condivisi.js, con il Mac spento): con il Mac collegato si
+// sostituisce con il suo file (la qualità migliore), come quelli presi dal cloud
+function daRete(id) {
+  D.tolti.delete(id); D.auto.delete(id); D.daCloud.add(id);
+  const k = D.coda.indexOf(id); if (k >= 0) D.coda.splice(k, 1);
+  ls.set('am-tolti', Array.from(D.tolti)); salva();
+  if (A.mac.su) setTimeout(gira, 1000);   // il Mac c'è: il suo file adesso
+}
 // «Ferma i download»: la coda si svuota (anche i «Scarica» toccati a mano) e «Scarica tutta la musica» si spegne
 function ferma() {
   const n = D.coda.length;
@@ -251,7 +259,7 @@ A.su('cloud', () => { if (!A.mac.su) { tutto(); gira(); } });
 // il Mac di nuovo collegato: la coda riparte subito (prima aspettava di riaprire l'app)
 A.su('mac', su => { if (su) setTimeout(gira, 1000); });
 
-A.scarica = {ordina, tutto, metti, scegliTutto, tieni, prossimi, gira, togli, ferma, cancella, dalDisco, D,
+A.scarica = {ordina, tutto, metti, scegliTutto, tieni, prossimi, gira, togli, ferma, cancella, dalDisco, daRete, D,
   stato: () => ({coda: D.coda.length, ora: D.ora, attesa: D.attesa, disco: D.disco, tutto: D.tutto, pieno: pieno(), fatti: D.fatti,
     cloud: !A.mac.su && cloudSu(), dalCloud: !A.mac.su && cloudSu() ? D.coda.filter(x => { const t = T().get(x); return t && A.cloudHa(t.sid); }).length : 0,
     daCloud: D.daCloud.size})};
