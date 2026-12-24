@@ -47,7 +47,7 @@ svg.i{width:20px;height:20px;display:block;flex:none}
     <button class="btn pri" type="submit">Cerca</button>
   </form>
   <div class="seg" id="fonti"><button type="button" data-a="fonte" data-f="ytm">YouTube Music</button><button type="button" data-a="fonte" data-f="yt">YouTube</button><button type="button" data-a="fonte" data-f="mj">mp3juice</button></div>
-  <div id="nomac" class="note" hidden>Il Mac non risponde: cerco su YouTube Music attraverso il cloud, e il brano che scegli arriva direttamente su questo telefono (puoi anche ascoltarlo prima). Se il cloud non può cercare, cerco dal telefono su YouTube Music o nel catalogo di Apple Music. Solo se il cloud non dà il file, il brano lo scarica il Mac quando si accende, e poi arriva qui da solo.</div>
+  <div id="nomac" class="note" hidden>Il Mac non risponde: cerco su YouTube Music attraverso il cloud, e il brano che scegli arriva direttamente su questo telefono (puoi anche ascoltarlo prima). Se il cloud non può cercare, cerco dal telefono su YouTube Music o nel catalogo di Apple Music. Quando il Mac torna raggiungibile, i brani scaricati qui glieli carica il telefono. Solo se il cloud non dà il file, il brano lo scarica il Mac quando si accende, e poi arriva qui da solo.</div>
 
   <div id="link" class="card" hidden>
     <b>Scarica dal link</b>
@@ -193,7 +193,7 @@ async function sulTelefono(b) {
   try {
     const x = await host.scaricaRete(b);
     qui[b.id] = x && x.inArrivo ? 'attesa' : 'fatto';
-    toast(x && x.inArrivo ? 'Dal cloud adesso non arriva: lo scarica il Mac appena si accende, poi arriva qui da solo' : '«' + b.titolo + '» è sul telefono');
+    toast(x && x.inArrivo ? 'Dal cloud adesso non arriva: lo scarica il Mac appena si accende, poi arriva qui da solo' : '«' + b.titolo + '» è sul telefono: al Mac lo carico io quando torna raggiungibile');
   } catch (e) { qui[b.id] = String(e && e.message || e).slice(0, 160); }
   mostra();
 }

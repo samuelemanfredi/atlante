@@ -11156,6 +11156,12 @@ SCADE_FILM = 30 * 86400             # un film a metà dopo un mese senza pezzi n
 TITOLO_FILM_MAX = 120
 TIPI_FILM = (".mp4", ".m4v", ".mov", ".mkv", ".webm")
 ID_CARICO = re.compile(r"^[0-9a-f]{16}$")
+# un brano dell'elenco condiviso caricato dal telefono di Samuele (come RE_CONDIVISO del Worker) e la copertina che il
+# telefono gli mostra: di YouTube o del catalogo di Apple Music, e nient'altro (il Mac non scarica da un indirizzo qualsiasi)
+RE_CONDIVISO = re.compile(r"^(?:yt:[A-Za-z0-9_-]{11}|sc:\d{1,20}|it:\d{1,15}|d:[0-9a-f]{16})$")
+RE_COP_TELEFONO = re.compile(r"^https://(?:i\.ytimg\.com/vi/[A-Za-z0-9_-]{11}/(?:mq|hq|sd|maxres)default\.jpg|is[1-5]-ssl\.mzstatic\.com/"
+                             r"image/thumb/[A-Za-z0-9._/-]{1,400}/\d{2,4}x\d{2,4}bb\.(?:jpg|png|webp))$")
+CARICA_FERMO = 3600                 # un caricamento del telefono senza pezzi nuovi da un'ora non ferma più lo scaricamento
 GESTIONE_CARICA = ("controllo", "film", "contenuti")
 CONF.update(controllo_dir="~/Music/Atlante Da controllare", film_dir="~/Movies/Atlante Film",
             tolti_dir="~/Music/Atlante Tolti")
@@ -11573,6 +11579,21 @@ class Caricamenti:
         x["pezzo"] = PEZZO
         return x
 
+    def finito(self, di, corpo):
+        """Lo stesso brano già arrivato tutto da chi lo manda di nuovo (la risposta all'ultimo pezzo si era persa): il suo
+        esito, non «il Mac ce l'ha già» (il telefono tiene il suo file: è quello della libreria). None se non c'è."""
+        try:
+            chiave = (di, "brano", _nome_file(corpo.get("nome"), 200), int(corpo.get("dimensione") or 0),
+                      int(corpo["modificato"]) if corpo.get("modificato") is not None else None)
+        except (TypeError, ValueError, ErroreExtra):
+            return None
+        with self.blocco:
+            for s in self.c.values():
+                if (s["di"], s["tipo"], s["nome"], s["dimensione"], s.get("modificato")) == chiave and s.get("k") == corpo.get("k") \
+                        and s["stato"] == "fatto" and s.get("brano"):
+                    return self.pubblico(s)
+        return None
+
     def _riallinea(self, s):
         """La parte arrivata è quella sul disco e nell'elenco insieme: un pezzo scritto a metà (Mac spento) si toglie."""
         if s["stato"] not in ("in arrivo", "consentito"):
@@ -11635,6 +11656,7 @@ class Caricamenti:
                 raise ErroreExtra(400, "Serve il titolo del film")
         if not _programma("ffprobe"):
             raise ErroreExtra(503, "ffprobe non è installato sul Mac: brew install ffmpeg")
+        extra = self._dal_telefono(corpo) if tipo == "brano" and di == "p" else {}
         self.pulisci()
         stati = ("in arrivo",) if tipo == "brano" else ("richiesta", "consentito")
         with self.blocco:
@@ -11660,6 +11682,7 @@ class Caricamenti:
         s = {"id": secrets.token_hex(8), "tipo": tipo, "di": di, "chi_nome": chi_nome, "nome": nome, "titolo": titolo,
              "dimensione": dim, "modificato": modificato, "ricevuti": 0, "creato": ora, "aggiornato": ora, "errore": "",
              "stato": "in arrivo" if tipo == "brano" else "richiesta"}
+        s.update(extra)
         if tipo == "film" and di == "p":   # il film di Samuele non chiede il permesso a nessuno, ma lo spazio serve
             self._spazio_film(s)
             s["stato"] = "consentito"
@@ -11668,6 +11691,35 @@ class Caricamenti:
             self._salva()
         print("Atlante: %s carica %s «%s» (%s)" % (chi_nome, tipo, titolo or nome, _misura(dim)), flush=True)
         return self.pubblico(s)
+
+    @staticmethod
+    def _dal_telefono(corpo):
+        """Un brano preso sul telefono di Samuele (app/condivisi.js): la sua voce dell'elenco condiviso (k), il titolo,
+        l'artista e l'album che sa il telefono (quelli scritti in un file preso da internet possono essere sbagliati) e
+        la copertina che gli mostra. Quello che non va si lascia fuori, il resto del caricamento va avanti uguale."""
+        x = {}
+        k = corpo.get("k")
+        if k is not None:
+            if not isinstance(k, str) or not RE_CONDIVISO.match(k):
+                raise ErroreExtra(400, "Brano dell'elenco condiviso non valido")
+            x["k"] = k
+        t = corpo.get("tag")
+        if isinstance(t, dict):
+            t = {c: " ".join(str(t.get(c) or "").split())[:300] for c in ("titolo", "artista", "album")}
+            if t["titolo"]:
+                x["tag"] = t
+        c = corpo.get("copertina")
+        if isinstance(c, str) and RE_COP_TELEFONO.match(c):
+            x["copertina_url"] = c
+        return x
+
+    def in_arrivo(self):
+        """Le voci dell'elenco condiviso che un telefono sta caricando adesso (un pezzo nell'ultima ora): il Mac non le
+        scarica da internet."""
+        ora = time.time()
+        with self.blocco:
+            return {s["k"] for s in self.c.values() if s.get("k") and s["stato"] == "in arrivo"
+                    and ora - s.get("aggiornato", s.get("creato", 0)) < CARICA_FERMO}
 
     @staticmethod
     def _spazio_film(s):
@@ -11802,18 +11854,66 @@ class Caricamenti:
             _cancella(p)
             return self._esito(s, stato="errore", errore="Il file non è un file audio: l'ho tolto")
         with _blocco_controllo:
-            CTRL.registra(p, s["id"], {"origine": "caricato", "chi": s["di"], "chi_nome": s["chi_nome"], "nome": s["nome"],
-                                       "_sonda": info})
+            sc = CTRL.registra(p, s["id"], {"origine": "caricato", "chi": s["di"], "chi_nome": s["chi_nome"], "nome": s["nome"],
+                                            "_sonda": info})
+            if s.get("tag"):   # i nomi che sa il telefono (quelli scritti in un file preso da internet possono mancare)
+                sc["tag"].update({c: v for c, v in s["tag"].items() if v})
+                CTRL.scrivi(sc)
+        # la copertina che mostra il telefono, se il file non ne ha una sua (fuori dal blocco: si aspetta la rete)
+        cop = "" if sc.get("copertina") else self._copertina_telefono(s)
+        if cop:
+            with _blocco_controllo:
+                x = CTRL.scheda(s["id"], ("attesa",))
+                if x:
+                    x["copertina_nuova"] = s["id"] + "-telefono" + os.path.splitext(cop)[1]
+                    os.replace(cop, os.path.join(x["_dir"], x["copertina_nuova"]))
+                    CTRL.scrivi(x)
+            _cancella(cop)
         campi = {"stato": "fatto", "elemento": s["id"]}
         if s["di"] == "p":   # Samuele: entra subito nella libreria (i tag si correggono in Contenuti)
+            k = s.get("k") if CLOUD is not None else None
+            gia = k and CLOUD.sid_di(k)
+            if gia:   # intanto il Mac l'aveva preso da sé: niente doppione (il file arrivato va in «Scartati»)
+                with _blocco_controllo:
+                    x = CTRL.scheda(s["id"], ("attesa",))
+                    if x:
+                        CTRL.sposta(x, "scartato", True)
+                campi.update(brano=gia, gia=True)
+                return self._esito(s, **campi)
             try:
                 r = _approva(s["id"], forza=True)
                 campi.update(brano=r["brano"], finale=r["nome"])
                 if r.get("doppioni"):
                     campi["avviso"] = "C'era già un brano con lo stesso artista e titolo"
+                if k and r["brano"]:
+                    CLOUD.caricato(k, r["brano"])   # preso anche per gli altri dispositivi
             except ErroreExtra as e:
                 campi["avviso"] = "È in «Da controllare»: %s" % e.testo
         return self._esito(s, **campi)
+
+    @staticmethod
+    def _copertina_telefono(s):
+        """La copertina che il telefono mostra per il brano (YouTube: prima quella grande del video), in un file accanto
+        al caricamento: "" se non c'è o non arriva (il brano entra lo stesso)."""
+        u = s.get("copertina_url")
+        if not u:
+            return ""
+        k = s.get("k") or ""
+        if "mzstatic.com/" in u:   # il catalogo di Apple dà la stessa immagine della misura e nel formato chiesti
+            u = re.sub(r"/\d{2,4}x\d{2,4}bb\.(?:jpg|png|webp)$", "/600x600bb.jpg", u)
+        prove = (["https://i.ytimg.com/vi/%s/%s.jpg" % (k[3:], n) for n in ("maxresdefault", "hq720")] if k.startswith("yt:") else []) + [u]
+        tmp = os.path.join(os.path.dirname(Caricamenti._parziale(s)), s["id"] + ".copertina")
+        for x in prove:
+            if _scarica_immagine(x, tmp, siti=HOST_COPERTINE + ("mzstatic.com",)):
+                try:
+                    with open(tmp, "rb") as f:
+                        est = _immagine(f.read())
+                except (OSError, ErroreExtra):
+                    continue
+                os.replace(tmp, tmp + est)
+                return tmp + est
+        _cancella(tmp)
+        return ""
 
     def _esito(self, s, **campi):
         with self.blocco:
@@ -12225,6 +12325,18 @@ def _caricamenti(h, metodo, resto, corpo):
     try:
         if not resto:
             if metodo == "POST":
+                k = corpo.get("k") if isinstance(corpo, dict) and corpo.get("tipo") == "brano" and di == "p" else None
+                if CLOUD is not None and isinstance(k, str) and RE_CONDIVISO.match(k):
+                    t = corpo.get("tag") if isinstance(corpo.get("tag"), dict) else {}
+                    try:
+                        durata = float(corpo.get("durata") or 0)
+                    except (TypeError, ValueError):
+                        durata = 0
+                    x = CARIC.finito(di, corpo) or \
+                        CLOUD.prima_del_caricamento(k, {"titolo": str(t.get("titolo") or "")[:300], "artista": str(t.get("artista") or "")[:300],
+                                                        "durata": durata if 0 < durata < 86400 else 0})
+                    if x:   # arrivato già da qui; il Mac ce l'ha già, o lo sta scaricando: il caricamento non serve
+                        return _json(h, x)
                 return _json(h, CARIC.nuovo(di, nome, corpo))
             if metodo != "GET":
                 raise ErroreExtra(405, "Metodo %s non permesso qui" % metodo)
@@ -20286,6 +20398,18 @@ CONDIVISI_RIPROVA = 6 * 3600        # un brano dell'elenco condiviso non scarica
 CONDIVISI_PROVE = 3                 # al più 3 volte, poi si segna «non trovato» nell'elenco
 CONDIVISI_GIRO = 5                  # scaricamenti dell'elenco in corso insieme (la coda resta libera per «Cerca e scarica»)
 CONDIVISI_PRESTO = 15               # con brani dell'elenco in scaricamento si guarda presto se sono finiti (un telefono li aspetta)
+# 24/12/2026 (Samuele: «quando il mac si collega effettua l'upload della nuova musica non sul mac»): un brano che un
+# telefono ha (la voce ha «da», il nome del dispositivo che l'ha messa) arriva dal telefono stesso, con i caricamenti
+# (app/condivisi.js). Il Mac lo scarica da sé solo se non arriva: dal disco di un telefono (l'originale c'è solo lì: su
+# internet troverebbe un'altra versione) dopo una settimana da quando lo vede, preso da internet dopo un giorno; e mai
+# nella prima mezz'ora dopo il suo avvio (il telefono aperto ha il tempo di caricarlo). Le voci senza «da» (nessun
+# dispositivo ha il file: il cloud non l'ha dato) e quelle toccate per ascoltarle su un altro dispositivo, subito.
+# ATLANTE_CONDIVISI_ATTESA (secondi): la stessa attesa per tutte (nelle prove)
+_ATTESA = os.environ.get("ATLANTE_CONDIVISI_ATTESA", "")
+CONDIVISI_ATTESA_DISCO = int(_ATTESA) if _ATTESA.isdigit() else 7 * 86400
+CONDIVISI_ATTESA_RETE = int(_ATTESA) if _ATTESA.isdigit() else 86400
+CONDIVISI_ATTESA_AVVIO = int(_ATTESA) if _ATTESA.isdigit() else 1800
+CONDIVISI_PRESI_MAX = 10000         # voci dell'elenco già prese, ricordate con il loro brano (niente doppioni dai telefoni)
 _norma_cond = lambda s: re.sub(r"\W+", " ", str(s or "").lower()).strip()   # noqa: E731  titoli e artisti a confronto
 CLOUD_NONCE_VALE = 600              # secondi per confermare un abbinamento
 
@@ -20313,6 +20437,13 @@ class Cloud:
         self.stato = {"fase": "avvio", "testo": "", "caricati": 0, "byte": 0, "liberi": None, "giro": 0, "errore": ""}
         self._inv = None   # (versione, brani) dell'ultimo inventario intero (vedi inventario)
         self._sveglia_c = threading.Event()   # l'elenco condiviso si rilegge subito (l'app ha messo un brano)
+        # i brani dell'elenco tra Mac e telefoni (in memoria): il Mac avvia uno scaricamento suo e un telefono comincia a
+        # caricare lo stesso brano sotto lo stesso blocco, così non succedono tutti e due
+        self.avvio = time.time()
+        self._blocco_c = threading.Lock()
+        self._lavori_c = {}    # k → lavoro avviato da questo processo
+        self._telefono = {}    # k → quando un telefono ha cominciato a caricarlo
+        self._subito = {}      # k → quando un dispositivo l'ha chiesto per ascoltarlo
         self._apri = urllib.request.build_opener(urllib.request.ProxyHandler({}),
                                                  urllib.request.HTTPSHandler(context=ssl.create_default_context())).open
         os.makedirs(cartella, exist_ok=True)
@@ -20641,8 +20772,83 @@ class Cloud:
     # libreria ha già (stesso titolo e artista, durata entro 3 s) non si riscarica. Poi lo segna preso (sid): da lì è
     # un brano della libreria come gli altri, su tutti i dispositivi (e nel cloud). Un thread a parte, ogni 3 minuti (il
     # giro del caricamento può durare ore): una lettura di una riga sola se l'elenco non è cambiato.
-    def sveglia_condivisi(self):
+    def sveglia_condivisi(self, subito=()):
+        """`subito`: voci toccate per ascoltarle su un dispositivo: il Mac non aspetta che arrivino da un telefono."""
+        if subito:
+            ora = time.time()
+            with self._blocco_c:
+                for k in subito:
+                    self._subito[k] = ora
         self._sveglia_c.set()
+
+    def _recente(self, quando, k, durata=CARICA_FERMO):
+        return time.time() - quando.get(k, 0) < durata
+
+    def sid_di(self, k):
+        """Il brano della libreria per una voce dell'elenco, se il Mac ce l'ha già (scaricato da sé, trovato nella libreria
+        o arrivato da un telefono): "" se no, o se il brano non c'è più."""
+        d = self.leggi()
+        s = (d.get("condivisi") or {}).get(k) or {}
+        sid = (d.get("caricati") or {}).get(k) or s.get("sid") or (d.get("presi") or {}).get(k) or ""
+        l = self._lavori_c.get(k) or s.get("l")
+        if not sid and l:
+            x = _coda("musica").lavori.get(l) or {}
+            if x.get("stato") == "fatto" and x.get("brano"):
+                sid = x["brano"]
+        if sid and LIB is not None:
+            with LIB.blocco:
+                if sid not in LIB.brani:
+                    return ""
+        return sid
+
+    def prima_del_caricamento(self, k, v=None):
+        """Un telefono sta per caricare un brano dell'elenco (v: titolo, artista e durata che sa). Se il Mac l'ha già
+        (anche solo nella libreria: stesso titolo e artista, durata entro 3 s), il brano: niente caricamento, e la voce si
+        segna presa. Se lo sta scaricando adesso, «attesa» (uno scaricamento non si interrompe mai: il telefono lo aggancia
+        quando è finito); se lo scaricamento è solo in coda si toglie, e il brano arriva dal telefono."""
+        with self._blocco_c:
+            sid = self.sid_di(k)
+            if not sid and v and v.get("titolo") and LIB is not None:
+                sid = self._in_libreria(v, self._indice())
+                if sid:
+                    self.caricato(k, sid)
+            if sid:
+                return {"stato": "fatto", "brano": sid, "gia": True}
+            l = self._lavori_c.get(k) or ((self.leggi().get("condivisi") or {}).get(k) or {}).get("l")
+            coda = _coda("musica")
+            x = coda.lavori.get(l) or {} if l else {}
+            if x.get("stato") == "in corso":
+                return {"stato": "attesa", "errore": "Il Mac lo sta scaricando adesso: arriva da lì"}
+            if x.get("stato") == "in coda":
+                coda.annulla(l)
+            self._telefono[k] = time.time()
+        return None
+
+    def caricato(self, k, sid):
+        """Un brano dell'elenco arrivato da un telefono è nella libreria: preso, anche per gli altri dispositivi (il giro
+        lo segna subito nel cloud)."""
+        with self.blocco:
+            c = self.leggi().get("caricati") or {}
+            c[k] = sid
+            self.scrivi(caricati=c)
+        self._telefono.pop(k, None)
+        self._sveglia_c.set()
+
+    def _attesa(self, k, s):
+        """Fino a quando il Mac aspetta che una voce arrivi dal telefono che ce l'ha (0: non aspetta)."""
+        v = s.get("v") or {}
+        if not v.get("da") or self._recente(self._subito, k):
+            return 0
+        attesa = CONDIVISI_ATTESA_DISCO if k.startswith("d:") else CONDIVISI_ATTESA_RETE
+        return max(s.get("visto", 0) + attesa, self.avvio + CONDIVISI_ATTESA_AVVIO)
+
+    @staticmethod
+    def _indice():
+        indice = collections.defaultdict(list)
+        with LIB.blocco:
+            for i, b in LIB.brani.items():
+                indice[_norma_cond(b.get("title"))].append((i, _norma_cond(b.get("artist") or b.get("albumArtist")), b.get("duration") or 0))
+        return indice
 
     def _in_libreria(self, v, indice):
         t, a, d = _norma_cond(v.get("titolo")), _norma_cond(v.get("artista")), v.get("durata") or 0
@@ -20665,26 +20871,41 @@ class Cloud:
                 return r[0]
         return None
 
-    def _scarica_condiviso(self, k, v):
+    def _da_scaricare(self, k, v):
+        """Che cosa scaricare per una voce (i campi di _nuova_musica): un brano con solo il nome si cerca qui."""
         tag = {"titolo": v.get("titolo") or "", "artista": v.get("artista") or "", "album": v.get("album") or ""}
         if k.startswith("yt:"):
-            return _nuova_musica(dict(tag, id=k[3:], copertina=v.get("copertina") or ""), samuele=True)
+            return dict(tag, id=k[3:], copertina=v.get("copertina") or "")
         if k.startswith("sc:") and v.get("url"):
-            return _nuova_musica(dict(tag, url=v["url"]), samuele=True)
+            return dict(tag, url=v["url"])
         r = self._da_cercare(v)
         if not r:
             raise ErroreExtra(404, "non trovato su YouTube")
-        return _nuova_musica({"id": r["id"], "titolo": tag["titolo"] or r["titolo"], "artista": tag["artista"] or r["artista"],
-                              "album": tag["album"] or r.get("album") or "", "copertina": r.get("copertina") or "",
-                              "explicit": bool(r.get("explicit"))}, samuele=True)
+        return {"id": r["id"], "titolo": tag["titolo"] or r["titolo"], "artista": tag["artista"] or r["artista"],
+                "album": tag["album"] or r.get("album") or "", "copertina": r.get("copertina") or "", "explicit": bool(r.get("explicit"))}
+
+    def _scarica_condiviso(self, k, v):
+        """Avvia lo scaricamento di una voce: "" se intanto un telefono ha cominciato a caricarla (arriva da lì)."""
+        campi = self._da_scaricare(k, v)
+        with self._blocco_c:
+            if self._recente(self._telefono, k):
+                return ""
+            l = self._lavori_c[k] = _nuova_musica(campi, samuele=True)
+        return l
 
     def condivisi(self):
         """Un giro dell'elenco condiviso: segna presi i brani scaricati, legge l'elenco, scarica i nuovi. Quanti segnati."""
         if LIB is None or not self.chiave():
             return 0
         d = self.leggi()
-        st = d.get("condivisi") or {}   # k → {"v": voce, "l": lavoro, "p": prove fallite, "t": quando riprovare, "sid"}
+        # k → {"v": voce, "l": lavoro, "p": prove fallite, "t": quando riprovare, "sid", "visto": la prima volta}
+        st = d.get("condivisi") or {}
         coda, ora, fatti = _coda("musica"), time.time(), []
+        caricati = dict(d.get("caricati") or {})   # arrivati da un telefono (vedi caricato)
+        for k, sid in caricati.items():
+            fatti.append({"k": k, "sid": sid})
+            if k in st:
+                st[k].update(sid=sid, l="")
         for k, s in st.items():
             if s.get("sid") or not s.get("l"):
                 continue
@@ -20692,10 +20913,14 @@ class Cloud:
             if l and l.get("stato") == "fatto" and l.get("brano"):
                 s["sid"], s["l"] = l["brano"], ""
                 fatti.append({"k": k, "sid": l["brano"]})
+            elif l and l.get("stato") == "errore" and self._recente(self._telefono, k):
+                s["l"] = ""   # tolto dalla coda perché arriva da un telefono: non è un tentativo fallito
             elif not l or l.get("stato") == "errore":
                 s.update(l="", p=s.get("p", 0) + 1, t=ora + CONDIVISI_RIPROVA, e=str((l or {}).get("errore") or "non scaricato")[:200])
                 if s["p"] >= CONDIVISI_PROVE:
                     fatti.append({"k": k, "errore": s["e"]})
+            if not s.get("l"):
+                self._lavori_c.pop(k, None)
         if fatti:
             self._richiesta("POST", "condivisi/fatto", {"voci": fatti}, tempo=30)
         v0 = d.get("condivisi_v")
@@ -20706,16 +20931,14 @@ class Cloud:
                 del st[k]   # tolto dall'elenco, o già preso: non serve più ricordarlo
             for k, x in remoti.items():
                 if not x.get("sid") and not x.get("errore") and k not in st:
-                    st[k] = {"v": {c: x.get(c) for c in ("titolo", "artista", "album", "durata", "url", "copertina")}, "p": 0, "t": 0}
-        nuovi = [k for k, s in st.items() if not s.get("sid") and not s.get("l") and s.get("p", 0) < CONDIVISI_PROVE and s.get("t", 0) <= ora]
-        if nuovi:
+                    st[k] = {"v": {c: x.get(c) for c in ("titolo", "artista", "album", "durata", "url", "copertina", "da")}, "p": 0, "t": 0,
+                             "visto": ora}
+        aperte = [k for k, s in st.items() if not s.get("sid") and not s.get("l") and s.get("p", 0) < CONDIVISI_PROVE and s.get("t", 0) <= ora]
+        if aperte:
             gia = []
-            da_vedere = [k for k in nuovi if not st[k].get("c")]   # nella libreria si guarda una volta sola per brano
+            da_vedere = [k for k in aperte if not st[k].get("c")]   # nella libreria si guarda una volta sola per brano
             if da_vedere:
-                indice = collections.defaultdict(list)
-                with LIB.blocco:
-                    for i, b in LIB.brani.items():
-                        indice[_norma_cond(b.get("title"))].append((i, _norma_cond(b.get("artist") or b.get("albumArtist")), b.get("duration") or 0))
+                indice = self._indice()
                 for k in da_vedere:
                     sid = self._in_libreria(st[k]["v"], indice)
                     if sid:
@@ -20723,9 +20946,11 @@ class Cloud:
                         gia.append({"k": k, "sid": sid})
                     else:
                         st[k]["c"] = 1
-            # al più CONDIVISI_GIRO scaricamenti dell'elenco in corso insieme: la coda resta libera per «Cerca e scarica»
+            # al più CONDIVISI_GIRO scaricamenti dell'elenco in corso insieme: la coda resta libera per «Cerca e scarica».
+            # Non quelli che un telefono sta caricando, né quelli che ha e può ancora caricare (_attesa)
+            arrivano = CARIC.in_arrivo() if CARIC is not None else set()
             avviati = sum(1 for x in st.values() if x.get("l"))
-            for k in nuovi:
+            for k in [k for k in aperte if k not in arrivano and not self._recente(self._telefono, k) and self._attesa(k, st[k]) <= ora]:
                 s = st[k]
                 if s.get("sid"):
                     continue
@@ -20733,7 +20958,7 @@ class Cloud:
                     break
                 try:
                     s["l"] = self._scarica_condiviso(k, s["v"])
-                    avviati += 1
+                    avviati += 1 if s["l"] else 0
                 except ErroreExtra as e:
                     s.update(p=s.get("p", 0) + 1, t=ora + CONDIVISI_RIPROVA, e=str(e)[:200])
                     if s["p"] >= CONDIVISI_PROVE or e.codice == 404 and s["p"] >= 2:
@@ -20742,7 +20967,20 @@ class Cloud:
             if gia:
                 self._richiesta("POST", "condivisi/fatto", {"voci": gia}, tempo=30)
                 fatti += gia
-        self.scrivi(condivisi=st, condivisi_v=None if fatti else j.get("versione"))
+        with self.blocco:   # i caricati segnati escono (non quelli arrivati intanto); le voci prese si ricordano
+            d = self.leggi()
+            c = d.get("caricati") or {}
+            for k, sid in caricati.items():
+                if c.get(k) == sid:
+                    del c[k]
+            presi = d.get("presi") or {}
+            for x in fatti:
+                if x.get("sid"):
+                    presi.pop(x["k"], None)
+                    presi[x["k"]] = x["sid"]
+            for k in list(presi)[:max(0, len(presi) - CONDIVISI_PRESI_MAX)]:
+                del presi[k]
+            self.scrivi(condivisi=st, condivisi_v=None if fatti else j.get("versione"), caricati=c, presi=presi)
         with self.blocco:
             self.stato["condivisi"] = {"in_corso": sum(1 for s in st.values() if s.get("l")), "segnati": len(fatti)}
         return len(fatti)
@@ -20806,7 +21044,8 @@ def _cloud_rotte(h, metodo, resto, corpo):
         if chi["ruolo"] != "proprietario":
             raise ErroreExtra(403, "Solo per Samuele")
         if CLOUD:
-            CLOUD.sveglia_condivisi()
+            subito = corpo.get("subito") if isinstance(corpo, dict) else None
+            CLOUD.sveglia_condivisi([k for k in subito[:50] if isinstance(k, str) and RE_CONDIVISO.match(k)] if isinstance(subito, list) else ())
         return _json(h, {"ok": True, "attivo": bool(CLOUD)})
     raise ErroreExtra(404, "Richiesta sconosciuta")
 
